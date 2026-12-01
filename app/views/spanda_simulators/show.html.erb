@@ -1,0 +1,54 @@
+<div class="min-h-screen bg-slate-950 text-slate-100 p-8 flex flex-col items-center justify-center font-sans">
+  <div class="max-w-2xl w-full bg-slate-900/80 border border-slate-800 rounded-2xl p-8 shadow-2xl backdrop-blur">
+    <h1 class="text-3xl font-bold tracking-tight bg-gradient-to-r from-amber-300 via-pink-400 to-purple-400 bg-clip-text text-transparent">
+      Saanskara Spanda Engine
+    </h1>
+    <p class="text-slate-400 text-sm mt-1 mb-6">
+      C Kernel + Rust FFI + Rails 8 • Real-Time Advaita Field Calculator
+    </p>
+
+    <%= form_with url: spanda_simulator_path, method: :post,
+                  data: { turbo_frame: "spanda_output", controller: "auto-submit" },
+                  class: "space-y-5" do |f| %>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <label class="block">
+          <span class="text-xs uppercase tracking-wider text-slate-400">Ego A (Ahamkara):</span>
+          <%= f.range_field :ego_a, value: 0.5, min: 0.001, max: 3.0, step: 0.01,
+                            class: "w-full accent-pink-500 mt-1",
+                            data: { action: "input->auto-submit#submit" } %>
+        </label>
+
+        <label class="block">
+          <span class="text-xs uppercase tracking-wider text-slate-400">Ego B (Ahamkara):</span>
+          <%= f.range_field :ego_b, value: 0.5, min: 0.001, max: 3.0, step: 0.01,
+                            class: "w-full accent-pink-500 mt-1",
+                            data: { action: "input->auto-submit#submit" } %>
+        </label>
+
+        <label class="block">
+          <span class="text-xs uppercase tracking-wider text-slate-400">Phase Difference (Δθ rad):</span>
+          <%= f.range_field :phase_diff, value: 0.1, min: 0.0, max: 3.14159, step: 0.05,
+                            class: "w-full accent-amber-400 mt-1",
+                            data: { action: "input->auto-submit#submit" } %>
+        </label>
+
+        <label class="block">
+          <span class="text-xs uppercase tracking-wider text-slate-400">Shared Samskara Time (t):</span>
+          <%= f.range_field :years, value: 10, min: 1, max: 50, step: 1,
+                            class: "w-full accent-purple-400 mt-1",
+                            data: { action: "input->auto-submit#submit" } %>
+        </label>
+      </div>
+
+      <%= f.hidden_field :kappa, value: 1.2 %>
+      <%= f.hidden_field :gamma, value: 0.01 %>
+      <%= f.hidden_field :dharma, value: 1.5 %>
+      <%= f.hidden_field :vulnerability, value: 0.8 %>
+    <% end %>
+
+    <div class="mt-8 pt-6 border-t border-slate-800">
+      <%= render "result", result: @result %>
+    </div>
+  </div>
+</div>

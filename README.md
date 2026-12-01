@@ -37,7 +37,11 @@ def enable_shared_array_buffer_headers!
     response.set_header("Cross-Origin-Resource-Policy", "same-origin")
 end
 ```
-
+5. Install Cargo + Grass
+```aiignore
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+cargo install grass
+```
 
 # Helpers
 
@@ -60,7 +64,7 @@ bin/rails runner "load 'db/cache_schema.rb'"
 
 When making bin/<file_name> files, make sure to run:
 ```bash
-ruby -i -pe 'gsub(/\r$/, "")' bin/*
+ruby -i -pe 'gsub(/\r$/, "")' bin/<file_name>
 
 # Example
 ruby -i -pe 'gsub(/\r$/, "")' bin/css-pipeline
@@ -101,12 +105,51 @@ app/assets/scss/
 ```
 
 
+## Connect to Saanskara Server Local SupaBase
+Spin up a SupaBase resource. Select connect to a predefined coolify network.
+
+Find the uid of the supabase-db container:
+```
+docker ps | grep supabase-db
+```
+
+Find the docker uid for the postgres db for supabase and run:
+```
+docker exec -i supabase-db-<uid> psql -U supabase_admin -d postgres -c "
+  GRANT ALL ON SCHEMA public TO postgres;
+  GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres;
+  GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO postgres;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO postgres;
+"
+```
+
+Run this as well:
+```
+docker exec -i supabase-db-<uid> psql -U supabase_admin -d postgres -c "
+  ALTER ROLE postgres WITH SUPERUSER CREATEDB;
+  GRANT ALL ON SCHEMA public TO postgres;
+"
+```
+
+Add the environment variables in production:
+```
+database:
+  prod_local_supabase:
+    host: supabase-db-<uid>
+    port: <port>
+    username: <username>
+    database: <database_name>
+    password: <password>
+```
+
+Push the changes to your branch and restart the SupaBase resource.
 
 
 
-
-
-
+# Synth Sounds
+### Settings: 
+Zygo Zayano - [{root_hz: 20.0Hz, jawari_buzz: 1.00, resonance: 0.00}]
 
 
 

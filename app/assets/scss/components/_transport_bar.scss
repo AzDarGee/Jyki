@@ -1,27 +1,146 @@
 // app/assets/scss/components/_transport_bar.scss
 @use "../abstracts" as *;
 
+// Zone A: Global Top Header Bar, Theme Toggle Pill, Mode Switcher & Auth Badge
+[data-zone="header"] {
+  @include workstation-zone-surface("bg-obsidian", "border-subtle", "text-secondary");
+
+  [data-workstation-target="themeButton"] {
+    background-color: theme("bg-card") !important;
+    border-color: theme("border-card") !important;
+    color: theme("text-secondary") !important;
+    transition: background-color $jaku-theme-transition, border-color $jaku-theme-transition, color $jaku-theme-transition;
+
+    &:hover {
+      border-color: theme("border-bronze") !important;
+      color: theme("text-primary") !important;
+    }
+
+    [data-workstation-target="themeIcon"] {
+      color: theme("accent-amber") !important;
+    }
+  }
+
+  [role="tablist"] {
+    background-color: theme("bg-panel") !important;
+    border-color: theme("border-card") !important;
+  }
+
+  [data-workstation-target="modeTab"][aria-selected="true"] {
+    background-color: theme("bg-active") !important;
+    border-color: theme("border-bronze") !important;
+    color: theme("accent-amber") !important;
+  }
+
+  [data-workstation-target="modeTab"][aria-selected="false"] {
+    color: theme("text-muted") !important;
+
+    &:hover {
+      color: theme("text-primary") !important;
+    }
+  }
+
+  #top_bar_auth_badge button {
+    background-color: theme("bg-card") !important;
+    border-color: theme("border-card") !important;
+    color: theme("text-secondary") !important;
+
+    &:hover {
+      border-color: theme("border-bronze") !important;
+    }
+  }
+}
+
+// Zone B: Master Meter / Global Spectrogram & LUFS Strip
+[data-zone="master-meter"] {
+  @include workstation-zone-surface("bg-surface", "border-subtle", "text-secondary");
+}
+
+// Zone C: Primary Transport & Sub-Mode Toolbar
+[data-zone="transport"] {
+  @include workstation-zone-surface("bg-panel", "border-subtle", "text-secondary");
+
+  [data-workstation-target="submodeTab"][aria-selected="true"] {
+    background-color: theme("bg-active") !important;
+    border-color: theme("border-bronze") !important;
+    color: theme("accent-amber") !important;
+  }
+
+  [data-workstation-target="submodeTab"][aria-selected="false"] {
+    color: theme("text-muted") !important;
+
+    &:hover {
+      color: theme("text-primary") !important;
+    }
+  }
+}
+
+// Workspace Control Sub-Bar (Auto Lanes, Mixer Toggle, WebGPU/WebGL2/2D Renderer Switcher, Zoom)
+[data-zone="workspace-subbar"] {
+  @include workstation-zone-surface("bg-panel", "border-subtle", "text-secondary");
+
+  [data-workstation-target="rendererButton"][aria-checked="true"] {
+    background-color: theme("bg-active") !important;
+    border-color: theme("border-bronze") !important;
+    color: theme("accent-amber") !important;
+  }
+}
+
 .daw-transport-bar {
   background-color: theme("bg-surface");
   border-bottom: 1px solid theme("border-subtle");
-  @apply flex flex-wrap items-center justify-between px-6 py-3 gap-4;
+  @apply flex flex-wrap items-center justify-between px-3 sm:px-6 py-2.5 sm:py-3 gap-2.5 sm:gap-4;
 }
 
 .daw-lcd-readout {
   background-color: theme("bg-canvas");
   border: 1px solid theme("border-subtle");
   color: theme("accent-primary");
-  @apply flex items-center gap-4 px-4 py-1.5 rounded-md font-mono text-sm tracking-wider shadow-inner;
+  @apply flex flex-wrap items-center gap-2 sm:gap-4 px-2.5 sm:px-4 py-1.5 rounded-md font-mono text-xs sm:text-sm tracking-wider shadow-inner max-w-full;
 }
 
 .theme-pill-btn {
   background-color: theme("bg-panel");
   border: 1px solid theme("border-subtle");
   color: theme("text-muted");
-  @apply px-3 py-1.5 rounded-md text-xs font-semibold tracking-wide cursor-pointer transition-all;
+  @apply px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold tracking-wide cursor-pointer transition-all whitespace-nowrap;
 
-  &:hover, &[aria-pressed="true"] {
+  &:hover, &[aria-pressed="true"], &[aria-selected="true"] {
     color: theme("text-main");
     @include glow-ring("accent-primary");
+  }
+}
+
+.crdt-connection-badge {
+  background-color: theme("bg-canvas");
+  border: 1px solid theme("border-subtle");
+  color: theme("accent-primary");
+  @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold;
+
+  .crdt-status-dot {
+    background-color: #10b981;
+    box-shadow: 0 0 6px #10b981;
+    @apply w-2 h-2 rounded-full inline-block;
+  }
+
+  &[data-status="offline"] {
+    color: theme("accent-alert");
+
+    .crdt-status-dot {
+      background-color: theme("accent-alert");
+      box-shadow: 0 0 6px theme("accent-alert");
+    }
+  }
+}
+
+.crdt-peer-pill {
+  background-color: theme("bg-canvas");
+  border: 1px solid theme("border-subtle");
+  color: theme("text-main");
+  @apply inline-flex items-center gap-1.5 pr-2 pl-1 py-0.5 rounded-full text-[10px] font-mono;
+
+  .crdt-peer-avatar {
+    color: #0b0a09;
+    @apply w-4 h-4 rounded-full font-bold text-[9px] inline-flex items-center justify-center;
   }
 }

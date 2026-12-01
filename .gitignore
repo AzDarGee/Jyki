@@ -40,3 +40,7 @@
 # Ignore key files for decrypting credentials and more.
 /config/credentials/*.key
 
+research/*.dylib
+/public/wasm/*
+
+/ext/spanda_engine/target/*

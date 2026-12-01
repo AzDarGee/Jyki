@@ -1,0 +1,14 @@
+<%= turbo_frame_tag "spanda_output" do %>
+  <div class="flex items-center justify-between">
+    <div>
+      <div class="text-xs uppercase tracking-widest text-slate-500">Current Emotional Essence (Rasa)</div>
+      <div class="text-2xl font-bold <%= result[:ui_color] %>"><%= result[:rasa] %></div>
+      <div class="text-sm text-slate-400"><%= result[:subtitle] %></div>
+    </div>
+    <div class="text-right">
+      <div class="text-xs uppercase tracking-widest text-slate-500">Field Magnitude ℒ(t)</div>
+      <div class="text-3xl font-mono font-extrabold text-white"><%= number_with_delimiter(result[:magnitude]) %></div>
+      <div class="text-xs font-mono text-slate-500">Lila: <%= result[:lila_vector] %></div>
+    </div>
+  </div>
+<% end %>
