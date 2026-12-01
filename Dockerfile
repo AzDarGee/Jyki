@@ -87,6 +87,11 @@ RUN bundle install && \
 COPY . .
 COPY --from=wasm-build /out/* ./public/wasm/
 
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+RUN bundle exec rails spanda:compile
+
 # Precompile bootsnap code for faster boot times.
 RUN bundle exec bootsnap precompile -j 1 app/ lib/
 
