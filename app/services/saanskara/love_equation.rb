@@ -32,7 +32,9 @@ module Saanskara
     end
 
     def compute
-      magnitude, lila_re, lila_im = SpandaEngine.integrate_love_field(
+      SpandaLoader.load! unless Object.const_defined?(:SpandaEngine)
+
+      magnitude, lila_re, lila_im = ::SpandaEngine.integrate_love_field(
         @samskaras, @kappa, @gamma, @omega
       )
 
@@ -44,6 +46,7 @@ module Saanskara
         rasa: rasa[:name],
         subtitle: rasa[:subtitle],
         ui_color: rasa[:color],
+        backend: ::SpandaEngine.respond_to?(:backend) ? ::SpandaEngine.backend : :native_rust_c,
         advaita_singularity: magnitude >= 10_000
       }
     end

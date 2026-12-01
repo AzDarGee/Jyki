@@ -12,7 +12,6 @@ development:
     username: <%= Rails.application.credentials.dig(:database, :dev, :username) %>
     password: <%= Rails.application.credentials.dig(:database, :dev, :password) %>
     database: <%= Rails.application.credentials.dig(:database, :dev, :database) %>
-#    database: jyki_development
     sslmode: prefer
   cache:
     <<: *primary_development
