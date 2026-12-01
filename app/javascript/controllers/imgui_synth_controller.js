@@ -11,7 +11,7 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
     this.jawari      = 0.42;
     this.resonance   = 0.68;
     this.drive       = 1.65;
-    this.meendMs     = 180.0; // Portamento glide time in milliseconds (0..1200ms)
+    this.meendMs     = 180.0;
     this.morph       = 0.75;
     this.meendRatio  = 1.0;
     this.noteHeld    = false;
@@ -58,7 +58,6 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
         this.stopped     = false;
         this.droneActive = Boolean(msg.active);
       } else if (msg.type === "stop") {
-        // HARD KILL SWITCH: Zero out all envelopes & silence the processor immediately!
         this.stopped     = true;
         this.droneActive = false;
         this.noteHeld    = false;
@@ -76,7 +75,6 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
     const outR = output.length > 1 ? output[1] : null;
     const frames = outL.length;
 
-    // If stopped, output pure 0.0 silence with zero oscillator work!
     if (this.stopped) {
       for (let i = 0; i < frames; i++) {
         outL[i] = 0.0;
@@ -89,7 +87,6 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
     const TWO_PI = 6.283185307179586;
     const targetLeadHz = this.rootHz * this.meendRatio;
 
-    // Calculate sample-accurate exponential Meend glide coefficient from meendMs (0..1200ms)
     const meendCoeff = this.meendMs <= 2.0
       ? 1.0
       : (1.0 - Math.exp(-1000.0 / (Math.max(2.0, this.meendMs * 0.35) * sampleRate)));
@@ -172,12 +169,16 @@ const KEYBOARD_SWARA_MAP = {
 }
 
 const SWARA_NAMES = ["Sa", "re", "Re", "ga", "Ga", "Ma", "Ma#", "Pa", "dha", "Dha", "ni", "Ni"]
+const LOOP_TICKS = 7680 // 2 Bars @ 960 PPQN
 
 export default class extends Controller {
-    static targets = ["canvas", "readout", "audioBtn", "stopBtn", "paramInput", "midiStatus", "swaraBtn"]
+    static targets = [
+        "canvas", "readout", "audioBtn", "stopBtn",
+        "seqPlayBtn", "seqRecBtn", "paramInput", "midiStatus", "swaraBtn"
+    ]
 
     async connect() {
-        this.droneEnabled = false
+        this.droneEnabled = true
         this.audioCtx = null
         this.workletNode = null
         this.workletReady = null
@@ -186,6 +187,20 @@ export default class extends Controller {
         this.currentSemitone = 0
         this.pitchBendSemitones = 0
         this.heldKeys = new Set()
+
+        // 2-Bar (7680-tick) Internal MIDI Clip Sequencer State
+        this.seqPlaying   = false
+        this.seqRecording = false
+        this.seqBpm       = 120.0
+        this.playheadTick = 0
+        this.lastSeqTime  = performance.now()
+        this.activeRecNote = null
+        this.recordedNotes = [
+            { startTick: 0,    durationTicks: 720, semitone: 0,  velocity: 0.95 },
+            { startTick: 1920, durationTicks: 720, semitone: 3,  velocity: 0.85 },
+            { startTick: 3840, durationTicks: 960, semitone: 7,  velocity: 0.95 },
+            { startTick: 5760, durationTicks: 960, semitone: 12, velocity: 0.90 }
+        ]
 
         window.saanskaraOnImGuiParamChanged = (param, value) => {
             if (this.hasReadoutTarget) {
@@ -222,13 +237,123 @@ export default class extends Controller {
         this.bindKeyboardAndMidi()
         this.observeThemeChanges()
         this.updateAudioButtonUI()
+        this.startSequencerLoop()
     }
 
     // ==========================================================================
-    // ⏹ HARD STOP / PANIC KILL SWITCH (Stops Any Signal Going to AudioWorklet!)
+    // 🎹 LIVE 2-BAR MIDI CLIP RECORDER & SEQUENCER ENGINE (960 PPQN)
     // ==========================================================================
+    startSequencerLoop() {
+        const step = (now) => {
+            const dtSec = (now - this.lastSeqTime) / 1000.0
+            this.lastSeqTime = now
+
+            if (this.seqPlaying && this.wasm) {
+                const ticksPerSec = (this.seqBpm / 60.0) * 960.0
+                const prevTick = this.playheadTick
+                const nextTick = (prevTick + dtSec * ticksPerSec) % LOOP_TICKS
+                this.playheadTick = nextTick
+
+                // If a note is currently held down during recording, grow its duration live!
+                if (this.seqRecording && this.activeRecNote) {
+                    let dur = Math.round(nextTick - this.activeRecNote.startTick)
+                    if (dur < 0) dur += LOOP_TICKS
+                    this.activeRecNote.durationTicks = Math.max(180, dur)
+                    this.wasm._synth_seq_update_note_duration?.(this.activeRecNote.cIndex, this.activeRecNote.durationTicks)
+                }
+
+                // Trigger any recorded MIDI notes crossed in this tick window!
+                this.recordedNotes.forEach((n) => {
+                    const crossed = (nextTick >= prevTick)
+                        ? (n.startTick >= prevTick && n.startTick < nextTick)
+                        : (n.startTick >= prevTick || n.startTick < nextTick)
+
+                    if (crossed && n !== this.activeRecNote) {
+                        this.triggerSwaraSemitone(n.semitone, n.velocity, null, false, true)
+                    }
+                })
+
+                this.wasm._synth_seq_set_state?.(1, this.seqRecording ? 1 : 0, Math.floor(this.playheadTick))
+            }
+
+            this.seqRafId = requestAnimationFrame(step)
+        }
+        this.seqRafId = requestAnimationFrame(step)
+    }
+
+    async toggleSeqPlay() {
+        await this.ensureAudioEngine()
+        this.seqPlaying = !this.seqPlaying
+        if (!this.seqPlaying) {
+            this.seqRecording = false
+            this.activeRecNote = null
+        }
+        this.lastSeqTime = performance.now()
+        this.wasm?._synth_seq_set_state?.(this.seqPlaying ? 1 : 0, this.seqRecording ? 1 : 0, Math.floor(this.playheadTick))
+        this.updateSeqButtonsUI()
+    }
+
+    async toggleSeqRecord() {
+        await this.ensureAudioEngine()
+        this.seqRecording = !this.seqRecording
+        if (this.seqRecording && !this.seqPlaying) {
+            this.seqPlaying = true
+            this.lastSeqTime = performance.now()
+        }
+        this.wasm?._synth_seq_set_state?.(this.seqPlaying ? 1 : 0, this.seqRecording ? 1 : 0, Math.floor(this.playheadTick))
+        this.updateSeqButtonsUI()
+    }
+
+    clearMidiClip() {
+        this.recordedNotes = []
+        this.activeRecNote = null
+        this.wasm?._synth_seq_clear_notes?.()
+        if (this.hasReadoutTarget) {
+            this.readoutTarget.textContent = "🗑️ MIDI Clip Cleared (0 notes)"
+        }
+    }
+
+    exportMidiClipToDaw() {
+        const events = this.recordedNotes.map((n) => ({
+            t: Math.round(n.startTick),
+            d: Math.round(n.durationTicks),
+            n: this.midiRootNote + n.semitone,
+            semitone_from_sa: n.semitone,
+            v: Math.round(n.velocity * 127)
+        }))
+
+        // Dispatch DOM event so parent Studio/Workstation controller can add or persist the MidiClip!
+        this.element.dispatchEvent(new CustomEvent("imgui:midi-clip-recorded", {
+            bubbles: true,
+            detail: {
+                name: `Jawari Raga Phrase (${events.length} notes)`,
+                length_ticks: LOOP_TICKS,
+                note_count: events.length,
+                events_jsonb: events
+            }
+        }))
+
+        if (this.hasReadoutTarget) {
+            this.readoutTarget.textContent = `💾 Saved MIDI Clip (${events.length} Swaras @ 960 PPQN)`
+        }
+    }
+
+    updateSeqButtonsUI() {
+        if (this.hasSeqPlayBtnTarget) {
+            this.seqPlayBtnTarget.textContent = this.seqPlaying ? "⏸ Pause Loop" : "▶ Play Loop"
+            this.seqPlayBtnTarget.setAttribute("aria-pressed", this.seqPlaying ? "true" : "false")
+        }
+        if (this.hasSeqRecBtnTarget) {
+            this.seqRecBtnTarget.textContent = this.seqRecording ? "🔴 REC: ARMED" : "⏺ Record MIDI"
+            this.seqRecBtnTarget.setAttribute("aria-pressed", this.seqRecording ? "true" : "false")
+        }
+    }
+
     async stopAudio() {
         this.droneEnabled = false
+        this.seqPlaying   = false
+        this.seqRecording = false
+        this.activeRecNote = null
         this.heldKeys.clear()
         this.wasm?._synth_stop_all?.()
         this.workletNode?.port.postMessage({ type: "stop" })
@@ -238,12 +363,13 @@ export default class extends Controller {
         }
 
         this.updateAudioButtonUI()
+        this.updateSeqButtonsUI()
         if (this.hasReadoutTarget) {
-            this.readoutTarget.textContent = "⏹ Audio Stopped"
+            this.readoutTarget.textContent = "⏹ Audio & Sequencer Stopped"
         }
     }
 
-    async triggerSwaraSemitone(semitonesFromSa, velocity = 0.92, swaraLabel = null, sustain = true) {
+    async triggerSwaraSemitone(semitonesFromSa, velocity = 0.92, swaraLabel = null, sustain = true, fromSequencer = false) {
         await this.ensureAudioEngine()
         this.currentSemitone = semitonesFromSa
         const totalSemis = semitonesFromSa + this.pitchBendSemitones
@@ -252,13 +378,24 @@ export default class extends Controller {
         this.wasm?._synth_trigger_pluck?.(velocity, pitchRatio)
         this.workletNode?.port.postMessage({ type: "pluck", velocity, pitchRatio, sustain })
 
+        // If REC is armed and the user played this note live, stamp it onto the C99 MIDI timeline!
+        if (this.seqRecording && !fromSequencer && this.wasm?._synth_seq_add_note) {
+            const snappedTick = Math.round(this.playheadTick / 120) * 120 // Snap to 32nd-note (120 ticks)
+            const cIndex = this.wasm._synth_seq_add_note(snappedTick, 360, semitonesFromSa, velocity)
+            if (cIndex >= 0) {
+                const noteObj = { startTick: snappedTick, durationTicks: 360, semitone: semitonesFromSa, velocity, cIndex }
+                this.recordedNotes.push(noteObj)
+                this.activeRecNote = sustain ? noteObj : null
+            }
+        }
+
         const noteIndex = ((semitonesFromSa % 12) + 12) % 12
         const label = swaraLabel || SWARA_NAMES[noteIndex]
         if (this.hasReadoutTarget) {
             const rootInput = this.paramInputTargets.find(i => i.dataset.paramKey === "root_hz")
             const baseHz = rootInput ? parseFloat(rootInput.value) : 240.0
             const actualHz = (baseHz * pitchRatio).toFixed(1)
-            this.readoutTarget.textContent = `Swara: ${label} (${semitonesFromSa >= 0 ? "+" : ""}${semitonesFromSa}st • ${actualHz}Hz)`
+            this.readoutTarget.textContent = `${this.seqRecording && !fromSequencer ? "🔴 REC " : ""}Swara: ${label} (${semitonesFromSa >= 0 ? "+" : ""}${semitonesFromSa}st • ${actualHz}Hz)`
         }
 
         this.swaraBtnTargets.forEach((btn) => {
@@ -270,18 +407,14 @@ export default class extends Controller {
     playSwaraPad(e) {
         const semi = parseInt(e.currentTarget.dataset.semitone, 10) + (this.octaveShift * 12)
         const label = e.currentTarget.dataset.swara
-        this.triggerSwaraSemitone(semi, 0.95, label, false)
+        this.triggerSwaraSemitone(semi, 0.95, label, false, false)
     }
 
     bindKeyboardAndMidi() {
         this.onKeyDown = (e) => {
             if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName) || e.metaKey || e.ctrlKey || e.altKey) return
 
-            // Escape key acts as an instant Panic / Stop Audio shortcut!
-            if (e.code === "Escape") {
-                this.stopAudio()
-                return
-            }
+            if (e.code === "Escape") { this.stopAudio(); return }
             if (e.code === "KeyZ") {
                 this.octaveShift = Math.max(-2, this.octaveShift - 1)
                 if (this.hasReadoutTarget) this.readoutTarget.textContent = `Octave (Saptak): ${this.octaveShift >= 0 ? "+" : ""}${this.octaveShift}`
@@ -298,7 +431,7 @@ export default class extends Controller {
                 e.preventDefault()
                 this.heldKeys.add(e.code)
                 const semi = mapped.semi + (this.octaveShift * 12)
-                this.triggerSwaraSemitone(semi, 0.92, mapped.swara, true)
+                this.triggerSwaraSemitone(semi, 0.92, mapped.swara, true, false)
             }
         }
 
@@ -306,6 +439,7 @@ export default class extends Controller {
             if (this.heldKeys.has(e.code)) {
                 this.heldKeys.delete(e.code)
                 if (this.heldKeys.size === 0) {
+                    this.activeRecNote = null
                     this.workletNode?.port.postMessage({ type: "note_off" })
                 }
             }
@@ -340,8 +474,9 @@ export default class extends Controller {
         if (command === 0x90 && data2 > 0) {
             const semitonesFromSa = data1 - this.midiRootNote
             const velocity = Math.max(0.2, data2 / 127.0)
-            this.triggerSwaraSemitone(semitonesFromSa, velocity, null, true)
+            this.triggerSwaraSemitone(semitonesFromSa, velocity, null, true, false)
         } else if (command === 0x80 || (command === 0x90 && data2 === 0)) {
+            this.activeRecNote = null
             this.workletNode?.port.postMessage({ type: "note_off" })
         } else if (command === 0xe0) {
             const bend14 = ((data2 << 7) | data1) - 8192
@@ -350,12 +485,9 @@ export default class extends Controller {
             this.wasm?._synth_trigger_pluck?.(0.5, pitchRatio)
             this.workletNode?.port.postMessage({ type: "pitch_bend", pitchRatio })
         } else if (command === 0xb0 && data1 === 1) {
-            const jawVal = data2 / 127.0
-            this.wasm?._synth_set_param_value?.(1, jawVal)
+            this.wasm?._synth_set_param_value?.(1, data2 / 127.0)
         } else if (command === 0xb0 && data1 === 5) {
-            // MIDI CC #5 (Standard Portamento Time) -> Controls MEEND knob (0..1200ms)!
-            const meendMs = (data2 / 127.0) * 1200.0
-            this.wasm?._synth_set_param_value?.(4, meendMs)
+            this.wasm?._synth_set_param_value?.(4, (data2 / 127.0) * 1200.0)
         }
     }
 
@@ -439,7 +571,7 @@ export default class extends Controller {
     }
 
     async pluckNote() {
-        await this.triggerSwaraSemitone(0, 1.0, "Sa", false)
+        await this.triggerSwaraSemitone(0, 1.0, "Sa", false, false)
     }
 
     async ensureAudioEngine() {
@@ -553,6 +685,7 @@ export default class extends Controller {
     }
 
     disconnect() {
+        if (this.seqRafId) cancelAnimationFrame(this.seqRafId)
         window.removeEventListener("keydown", this.onKeyDown)
         window.removeEventListener("keyup", this.onKeyUp)
         this.closeInlineInput()

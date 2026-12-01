@@ -744,20 +744,40 @@
     </div>
     <!-- SAANSKARA DEAR IMGUI + IMPLOT + IMGUI-KNOBS WASM RACK -->
     <div class="daw-panel mt-4 sm:mt-6 min-w-0" data-controller="imgui-synth">
-      <div class="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2.5 mb-3">
-        <div class="min-w-0 flex-1">
-          <h2 class="text-xs sm:text-sm font-bold uppercase tracking-wider">
-            🪕 Saanskara Sitar Synth &amp; 120fps ImPlot Oscilloscope (WebGL2 WASM)
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h2 class="text-sm font-bold uppercase tracking-wider">
+            🪕 Saanskara Sitar Synth, Scope &amp; 2-Bar MIDI Clip Recorder
           </h2>
-          <p class="text-[11px] sm:text-xs" style="color: var(--saanskara-text-muted)">
-            Rendered natively on the GPU by <code>Clay + NanoVG + ImPlot</code> inside a Rails 8 <code>&lt;canvas&gt;</code>!
+          <p class="text-xs" style="color: var(--saanskara-text-muted)">
+            Click <strong>⏺ Record MIDI</strong> and play keys (<code>A..K</code>) or tap directly on the bottom MIDI grid!
           </p>
         </div>
-        <div class="min-w-0 flex-1">
+
+        <div class="flex flex-wrap items-center gap-1.5">
           <button type="button"
-                  data-action="click->imgui-synth#pluckNote"
+                  data-imgui-synth-target="seqPlayBtn"
+                  data-action="click->imgui-synth#toggleSeqPlay"
+                  class="theme-pill-btn"
+                  aria-pressed="false">
+            ▶ Play Loop
+          </button>
+          <button type="button"
+                  data-imgui-synth-target="seqRecBtn"
+                  data-action="click->imgui-synth#toggleSeqRecord"
+                  class="theme-pill-btn"
+                  aria-pressed="false">
+            ⏺ Record MIDI
+          </button>
+          <button type="button"
+                  data-action="click->imgui-synth#clearMidiClip"
                   class="theme-pill-btn">
-            🪕 Pluck Sitar
+            🗑️ Clear
+          </button>
+          <button type="button"
+                  data-action="click->imgui-synth#exportMidiClipToDaw"
+                  class="theme-pill-btn">
+            💾 Save Clip
           </button>
           <button type="button"
                   data-imgui-synth-target="audioBtn"
@@ -771,20 +791,20 @@
                   data-action="click->imgui-synth#stopAudio"
                   class="theme-pill-btn"
                   style="border-color: var(--saanskara-accent-alert); color: var(--saanskara-accent-alert)">
-            ⏹ Stop Audio [Esc]
+            ⏹ Stop [Esc]
           </button>
+          <span data-imgui-synth-target="readout"
+                class="px-2.5 py-1 rounded font-mono text-xs"
+                style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary)">
+        root_hz: 240Hz
+      </span>
         </div>
-        <span data-imgui-synth-target="readout"
-              class="px-2.5 sm:px-3 py-1 rounded font-mono text-[11px] sm:text-xs shrink-0 self-start sm:self-auto"
-              style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary)">
-          root_hz: 240.00
-        </span>
       </div>
 
       <canvas id="imgui-synth-canvas"
               data-imgui-synth-target="canvas"
-              class="w-full max-w-full h-80 sm:h-56 rounded-lg block cursor-crosshair"
-              style="border: 1px solid var(--saanskara-border-subtle); touch-action: none">
+              class="w-full h-72 rounded-lg block cursor-crosshair"
+              style="border: 1px solid var(--saanskara-border-subtle)">
       </canvas>
 
       <!-- MANUAL NUMERIC VALUE ENTRY BAR (2-Way Synced with C99 Knobs & Slider!) -->
