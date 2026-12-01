@@ -4,9 +4,11 @@
 #define CLAY_IMPLEMENTATION
 #include "clay.h"
 
-#include <GLES3/gl3.h>
-#include <emscripten.h>
-#include <emscripten/html5.h>
+#ifdef __EMSCRIPTEN__
+  #include <GLES3/gl3.h>
+  #include <emscripten.h>
+  #include <emscripten/html5.h>
+#endif
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

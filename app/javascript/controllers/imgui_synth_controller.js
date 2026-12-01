@@ -177,7 +177,7 @@ export default class extends Controller {
     static targets = ["canvas", "readout", "audioBtn", "stopBtn", "paramInput", "midiStatus", "swaraBtn"]
 
     async connect() {
-        this.droneEnabled = true
+        this.droneEnabled = false
         this.audioCtx = null
         this.workletNode = null
         this.workletReady = null
