@@ -6,7 +6,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   self.fixture_table_names = []
 
   test "renders Jaku workstation SPA shell at root URL with all 5 zones" do
-    get root_url
+    get workstation_url
     assert_response :success
 
     # Root Turbo Frame for SPA URL cloaking & SCSS Theme Engine binding
@@ -74,7 +74,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "appends a new track via turbo stream without redirecting URL and persists it in the database" do
-    get root_url
+    get workstation_url
     assert_response :success
     initial_db_count = Track.count
     assert_operator initial_db_count, :>=, 4
@@ -92,7 +92,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "id=\"mixer_channel_card_#{created_track.id}\""
 
     # Reloading root URL renders the persisted track from the database
-    get root_url
+    get workstation_url
     assert_response :success
     assert_select "#track_header_row_#{created_track.id}"
     assert_select "#mixer_channel_card_#{created_track.id}"
@@ -115,7 +115,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "deletes a track via turbo stream and json without redirecting URL and removes it from the database" do
-    get root_url
+    get workstation_url
     assert_response :success
     first_track = Track.order(:position, :id).first
     second_track = Track.order(:position, :id).second
@@ -158,13 +158,13 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, Track.count
 
     # Reloading root URL when all tracks were deleted renders an empty timeline tracks array
-    get root_url
+    get workstation_url
     assert_response :success
     assert_select "#jaku-daw-timeline-canvas[data-daw-timeline-tracks-value='[]']"
   end
 
   test "updates mixer state via turbo stream or json and persists to database" do
-    get root_url
+    get workstation_url
     track = Track.order(:position, :id).first
     patch workstation_mixer_url, params: { mixer: { track_id: track.id, gain_db: -3.5, pan: 10, muted: true } }, as: :json
     assert_response :success
@@ -175,7 +175,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "renders 6-deck Phase-Locked Parallel Beatgrid DJ workspace in #jaku_stage_body" do
-    get root_url
+    get workstation_url
     assert_response :success
 
     assert_select "#jaku_stage_body"
@@ -197,7 +197,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "renders top-right Sign In pill and Studio Auth slide-over drawer when signed out" do
-    get root_url
+    get workstation_url
     assert_response :success
 
     assert_select "#top_bar_auth_badge button", /Sign In/
@@ -227,6 +227,8 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     get user_google_oauth2_omniauth_callback_url
     assert_redirected_to root_path
     follow_redirect!
+    assert_response :success
+    get workstation_url
     assert_response :success
     assert_select "#top_bar_auth_badge", /@raga_master/
   ensure
@@ -368,7 +370,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "renders Dockable Right-Side Utility Sidebar with Chat/DM, Branches, Remote, and Notes/AI panels and handles Turbo Streams" do
-    get root_url
+    get workstation_url
     assert_response :success
 
     # Dockable Sidebar (#jyki_right_sidebar) + 5-button Far-Right Vertical Icon Rail
