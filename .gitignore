@@ -41,4 +41,6 @@
 /config/credentials/*.key
 
 research/*.dylib
+/public/wasm/*
 
+/ext/spanda_engine/target/*
