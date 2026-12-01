@@ -22,6 +22,8 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
     this.sRes    = 0.68;
     this.sDrive  = 1.65;
     this.sMorph  = 0.75;
+    this.masterGain = 0.85;
+    this.sGain      = 0.85;
 
     this.pDroneSa = 0.0;
     this.pSub     = 0.0;
@@ -40,6 +42,7 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
         if (msg.key === "resonance")    this.resonance = msg.value;
         if (msg.key === "analog_drive") this.drive     = msg.value;
         if (msg.key === "meend_ms")     this.meendMs   = msg.value;
+        if (msg.key === "master_gain")  this.masterGain = msg.value;
         if (msg.key === "morph_slider") this.morph     = msg.value;
       } else if (msg.type === "pluck") {
         this.stopped    = false;
@@ -97,6 +100,7 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
       this.sJaw    += (this.jawari   - this.sJaw)    * 0.0025;
       this.sRes    += (this.resonance- this.sRes)    * 0.0025;
       this.sDrive  += (this.drive    - this.sDrive)  * 0.0025;
+      this.sGain   += (this.masterGain - this.sGain) * 0.0025;
       this.sMorph  += (this.morph    - this.sMorph)  * 0.0025;
 
       this.pluckEnv *= this.noteHeld ? 0.99992 : 0.99972;
@@ -136,7 +140,7 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
       const leadMix  = (leadSa + buzz + tarab) * leadGain;
 
       const raw = (droneMix + leadMix) * this.sDrive;
-      const sample = (raw / (1.0 + 0.50 * Math.abs(raw))) * (0.20 + 0.25 * this.sMorph);
+      const sample = (raw / (1.0 + 0.50 * Math.abs(raw))) * (0.20 + 0.25 * this.sMorph) * this.sGain;
 
       outL[i] = sample;
       if (outR) outR[i] = sample;
@@ -488,6 +492,8 @@ export default class extends Controller {
             this.wasm?._synth_set_param_value?.(1, data2 / 127.0)
         } else if (command === 0xb0 && data1 === 5) {
             this.wasm?._synth_set_param_value?.(4, (data2 / 127.0) * 1200.0)
+        } else if (command === 0xb0 && data1 === 7) {
+            this.wasm?._synth_set_param_value?.(5, (data2 / 127.0) * 1.5)
         }
     }
 

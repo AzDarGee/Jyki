@@ -1,5 +1,5 @@
 // ext/jyki_synths/saanskara_synth.c
-// Pure C99 Clay + NanoVG Synth: 5 Knobs, Morph Slider, ImPlot Scope + Live 960-PPQN MIDI Clip Timeline Recorder!
+// Pure C99 Clay + NanoVG Synth: 6 Knobs (SA, JAWARI, TARAB, DRIVE, MEEND, GAIN) + Morph Slider + Scope + 2-Bar MIDI Timeline!
 
 #define CLAY_IMPLEMENTATION
 #include "clay.h"
@@ -25,13 +25,13 @@
 #endif
 
 // ============================================================================
-// 1. CONSTANTS, HELPERS, 6 SYNTH PARAMS & 128-NOTE MIDI CLIP SEQUENCER
+// 1. CONSTANTS, HELPERS, 7 SYNTH PARAMS (6 Knobs + 1 Slider) & MIDI SEQUENCER
 // ============================================================================
 #define MAX_TOUCH_POINTS 4
-#define NUM_PARAMS 6
+#define NUM_PARAMS 7
 #define SCOPE_POINTS 280
 #define MAX_MIDI_NOTES 128
-#define LOOP_TICKS 7680 // 2 Bars @ 960 PPQN (8 beats * 960 ticks)
+#define LOOP_TICKS 7680 // 2 Bars @ 960 PPQN
 
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -65,17 +65,18 @@ typedef struct {
     int active;
     int start_tick;
     int duration_ticks;
-    int semitone;   // Relative to SA (-12 .. +24)
-    float velocity; // 0.0 .. 1.0
+    int semitone;
+    float velocity;
 } MidiNoteEvent;
 
 static SynthParam g_params[NUM_PARAMS] = {
-    { "SA (HZ)",   "root_hz",      "%.0fHz", 240.0f, 110.0f, 440.0f,  0, 0,0,0,0 },
-    { "JAWARI",    "jawari_buzz",  "%.2f",   0.42f,  0.0f,   1.0f,    0, 0,0,0,0 },
-    { "TARAB",     "resonance",    "%.2f",   0.68f,  0.0f,   1.0f,    0, 0,0,0,0 },
-    { "DRIVE",     "analog_drive", "%.1fx",  1.65f,  0.5f,   4.0f,    0, 0,0,0,0 },
-    { "MEEND",     "meend_ms",     "%.0fMS", 180.0f, 0.0f,   1200.0f, 0, 0,0,0,0 },
-    { "MORPH MIX", "morph_slider", "%.2f",   0.75f,  0.0f,   1.0f,    1, 0,0,0,0 }
+    { "SA (HZ)",   "root_hz",      "%.0fHz", 240.0f, 110.0f, 440.0f,  0, 0,0,0,0 }, // 0: Root Pitch
+    { "JAWARI",    "jawari_buzz",  "%.2f",   0.42f,  0.0f,   1.0f,    0, 0,0,0,0 }, // 1: Bridge Buzz
+    { "TARAB",     "resonance",    "%.2f",   0.68f,  0.0f,   1.0f,    0, 0,0,0,0 }, // 2: Sympathetic Strings
+    { "DRIVE",     "analog_drive", "%.1fx",  1.65f,  0.5f,   4.0f,    0, 0,0,0,0 }, // 3: Tube Drive
+    { "MEEND",     "meend_ms",     "%.0fMS", 180.0f, 0.0f,   1200.0f, 0, 0,0,0,0 }, // 4: Glide Portamento
+    { "GAIN",      "master_gain",  "%.2f",   0.85f,  0.0f,   1.50f,   0, 0,0,0,0 }, // 5: Master Volume/Gain Knob!
+    { "MORPH MIX", "morph_slider", "%.2f",   0.75f,  0.0f,   1.0f,    1, 0,0,0,0 }  // 6: Horizontal Morph Slider
 };
 
 static MidiNoteEvent g_midi_notes[MAX_MIDI_NOTES];
@@ -133,7 +134,7 @@ void synth_set_param_value(int index, float val) {
 }
 
 // ============================================================================
-// 3. C99 MIDI CLIP TIMELINE API (Exported to Stimulus & Native Desktop!)
+// 3. C99 MIDI CLIP TIMELINE API
 // ============================================================================
 EMSCRIPTEN_KEEPALIVE
 void synth_seq_set_state(int playing, int recording, int tick) {
@@ -299,7 +300,6 @@ void synth_pointer_down(int pointer_id, float x, float y) {
     }
 
     if (hit_param < 0) {
-        // 1. Tapping inside Oscilloscope plucks & bends pitch
         Clay_ElementData scope = Clay_GetElementData(CLAY_ID("ScopeBox"));
         if (scope.found && x >= scope.boundingBox.x && x <= (scope.boundingBox.x + scope.boundingBox.width) &&
             y >= scope.boundingBox.y && y <= (scope.boundingBox.y + scope.boundingBox.height)) {
@@ -308,15 +308,14 @@ void synth_pointer_down(int pointer_id, float x, float y) {
             return;
         }
 
-        // 2. Tapping inside the MIDI Timeline Box moves playhead OR stamps a note when recording!
         Clay_ElementData seq = Clay_GetElementData(CLAY_ID("MidiTimelineBox"));
         if (seq.found && x >= seq.boundingBox.x && x <= (seq.boundingBox.x + seq.boundingBox.width) &&
             y >= seq.boundingBox.y && y <= (seq.boundingBox.y + seq.boundingBox.height)) {
             float norm_x = clampf((x - seq.boundingBox.x) / seq.boundingBox.width, 0.0f, 1.0f);
             float norm_y = 1.0f - clampf((y - seq.boundingBox.y) / seq.boundingBox.height, 0.0f, 1.0f);
             int clicked_tick = (int)(norm_x * LOOP_TICKS);
-            g_playhead_tick = (clicked_tick / 240) * 240; // Snap to 16th-note grid (240 ticks)
-            int semi = (int)roundf(norm_y * 12.0f);       // 0..12 semitones (Sa..Sa')
+            g_playhead_tick = (clicked_tick / 240) * 240;
+            int semi = (int)roundf(norm_y * 12.0f);
             synth_seq_add_note(g_playhead_tick, 480, semi, 0.9f);
             synth_trigger_pluck(0.9f, powf(2.0f, (float)semi / 12.0f));
         }
@@ -328,7 +327,7 @@ void synth_pointer_down(int pointer_id, float x, float y) {
     double now_ms = emscripten_get_now();
     SynthParam* hp = &g_params[hit_param];
 
-    int tapped_knob_pill   = (!hp->is_slider && y >= (hp->bbox_y + hp->bbox_h - 18.0f));
+    int tapped_knob_pill   = (!hp->is_slider && y >= (hp->bbox_y + hp->bbox_h - 16.0f));
     int tapped_slider_pill = (hp->is_slider  && x >= (hp->bbox_x + hp->bbox_w - 48.0f));
     int is_double_tap      = (hit_param == s_last_tap_param && (now_ms - s_last_tap_ms) < 320.0);
 
@@ -337,7 +336,7 @@ void synth_pointer_down(int pointer_id, float x, float y) {
 
     if (tapped_knob_pill || tapped_slider_pill || is_double_tap) {
         float ex = hp->is_slider ? (hp->bbox_x + hp->bbox_w - 56.0f) : (hp->bbox_x + hp->bbox_w * 0.5f - 28.0f);
-        float ey = hp->is_slider ? (hp->bbox_y + 4.0f)               : (hp->bbox_y + hp->bbox_h - 18.0f);
+        float ey = hp->is_slider ? (hp->bbox_y + 4.0f)               : (hp->bbox_y + hp->bbox_h - 16.0f);
         js_open_value_editor(hit_param, hp->key, hp->name, hp->value, hp->min_val, hp->max_val, ex, ey, 56.0f, 18.0f);
         return;
     }
@@ -431,10 +430,10 @@ void imgui_on_mouse_wheel(float dx, float dy) {
 static void draw_imgui_wiperdot_knob(SynthParam* p, int is_touched) {
     float cx = p->bbox_x + p->bbox_w * 0.5f;
     float cy = p->bbox_y + p->bbox_h * 0.50f;
-    float radius = fminf(p->bbox_w * 0.44f, (p->bbox_h - 34.0f) * 0.46f);
-    if (radius < 12.0f) radius = 12.0f;
+    float radius = fminf(p->bbox_w * 0.42f, (p->bbox_h - 30.0f) * 0.46f);
+    if (radius < 11.0f) radius = 11.0f;
 
-    draw_vector_text(p->name, cx, p->bbox_y + 9.0f, 4.1f, 6.6f, g_col_text, 1);
+    draw_vector_text(p->name, cx, p->bbox_y + 7.5f, 4.0f, 6.2f, g_col_text, 1);
 
     float norm = (p->value - p->min_val) / (p->max_val - p->min_val);
     float a0 = 0.75f * (float)M_PI;
@@ -477,13 +476,13 @@ static void draw_imgui_wiperdot_knob(SynthParam* p, int is_touched) {
 
     char val_buf[24];
     snprintf(val_buf, sizeof(val_buf), p->fmt, p->value);
-    float pill_w = fminf(p->bbox_w - 4.0f, 52.0f);
-    float pill_y = p->bbox_y + p->bbox_h - 15.0f;
+    float pill_w = fminf(p->bbox_w - 4.0f, 54.0f);
+    float pill_y = p->bbox_y + p->bbox_h - 14.0f;
     nvgBeginPath(g_nvg);
-    nvgRoundedRect(g_nvg, cx - pill_w * 0.5f, pill_y, pill_w, 14.0f, 3.0f);
+    nvgRoundedRect(g_nvg, cx - pill_w * 0.5f, pill_y, pill_w, 13.0f, 3.0f);
     nvgFillColor(g_nvg, g_col_panel);
     nvgFill(g_nvg);
-    draw_vector_text(val_buf, cx, pill_y + 7.0f, 3.9f, 6.2f, is_touched ? g_col_alert : g_col_accent, 1);
+    draw_vector_text(val_buf, cx, pill_y + 6.5f, 3.8f, 5.8f, is_touched ? g_col_alert : g_col_accent, 1);
 }
 
 static void draw_imgui_slider(SynthParam* p, int is_touched) {
@@ -493,7 +492,7 @@ static void draw_imgui_slider(SynthParam* p, int is_touched) {
     nvgFill(g_nvg);
 
     float cy = p->bbox_y + p->bbox_h * 0.5f;
-    draw_vector_text(p->name, p->bbox_x + 8.0f, cy, 4.6f, 7.2f, g_col_text, 0);
+    draw_vector_text(p->name, p->bbox_x + 8.0f, cy, 4.4f, 6.8f, g_col_text, 0);
 
     float track_x = p->bbox_x + 84.0f;
     float track_w = fmaxf(20.0f, p->bbox_w - 138.0f);
@@ -517,7 +516,7 @@ static void draw_imgui_slider(SynthParam* p, int is_touched) {
 
     char val_buf[24];
     snprintf(val_buf, sizeof(val_buf), "%.0f%%", norm * 100.0f);
-    draw_vector_text(val_buf, p->bbox_x + p->bbox_w - 26.0f, cy, 4.5f, 7.0f, g_col_accent, 1);
+    draw_vector_text(val_buf, p->bbox_x + p->bbox_w - 26.0f, cy, 4.4f, 6.8f, g_col_accent, 1);
 }
 
 static void draw_implot_oscilloscope(float x, float y, float w, float h) {
@@ -552,14 +551,15 @@ static void draw_implot_oscilloscope(float x, float y, float w, float h) {
         g_meend_curr += (g_meend_target - g_meend_curr) * alpha;
     }
 
-    float root_hz = g_params[0].value * g_meend_curr;
-    float jawari  = g_params[1].value;
-    float res     = g_params[2].value;
-    float drive   = g_params[3].value;
-    float morph   = g_params[5].value;
+    float root_hz     = g_params[0].value * g_meend_curr;
+    float jawari      = g_params[1].value;
+    float res         = g_params[2].value;
+    float drive       = g_params[3].value;
+    float master_gain = g_params[5].value; // Scales wave height with GAIN knob!
+    float morph       = g_params[6].value;
 
     float mid_y = y + h * 0.52f;
-    float amp_h = g_is_stopped ? 0.01f : (h * 0.38f);
+    float amp_h = g_is_stopped ? 0.01f : (h * 0.36f * clampf(master_gain, 0.0f, 1.25f));
     if (!g_is_stopped) g_phase += 0.045f;
 
     nvgBeginPath(g_nvg);
@@ -602,9 +602,6 @@ static void draw_implot_oscilloscope(float x, float y, float w, float h) {
     draw_vector_text(g_is_stopped ? "AUDIO STOPPED" : "LIVE SITAR + JAWARI SCOPE", x + 10.0f, y + 10.0f, 3.8f, 5.8f, g_col_muted, 0);
 }
 
-// ============================================================================
-// 8. LIVE 2-BAR (7680 TICKS) MIDI CLIP PIANO-ROLL TIMELINE RENDERER!
-// ============================================================================
 static void draw_midi_clip_timeline(float x, float y, float w, float h) {
     nvgBeginPath(g_nvg);
     nvgRoundedRect(g_nvg, x, y, w, h, 6.0f);
@@ -614,7 +611,6 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
     nvgStrokeColor(g_nvg, g_seq_recording ? g_col_alert : g_col_panel);
     nvgStroke(g_nvg);
 
-    // 1. Draw 8 Beat Grid Lines (2 Bars = 8 Beats @ 960 PPQN)
     for (int beat = 1; beat < 8; beat++) {
         float bx = x + (w * (float)beat) / 8.0f;
         nvgBeginPath(g_nvg);
@@ -625,7 +621,6 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
         nvgStroke(g_nvg);
     }
 
-    // 2. Draw Horizontal Swara Reference Guide Lines (Sa, Pa, High Sa')
     for (int r = 1; r <= 3; r++) {
         float ry = y + (h * (float)r) / 4.0f;
         nvgBeginPath(g_nvg);
@@ -636,7 +631,6 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
         nvgStroke(g_nvg);
     }
 
-    // 3. Draw Recorded MIDI Note Blocks (t, d, semitone, velocity)
     float pad_top = 18.0f;
     float lane_h  = fmaxf(20.0f, h - pad_top - 4.0f);
 
@@ -648,7 +642,6 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
         float nw = fmaxf(6.0f, ((float)n->duration_ticks / (float)LOOP_TICKS) * w);
         if (nx + nw > x + w) nw = (x + w) - nx;
 
-        // Map semitone (-5 .. +16) to vertical lane position
         float norm_pitch = clampf(((float)n->semitone + 4.0f) / 20.0f, 0.05f, 0.95f);
         float ny = y + pad_top + (1.0f - norm_pitch) * (lane_h - 8.0f);
 
@@ -660,14 +653,12 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
         nvgFill(g_nvg);
     }
 
-    // 4. Header Status Label inside Timeline
     char hdr[64];
     snprintf(hdr, sizeof(hdr), g_seq_recording
         ? "REC MIDI CLIP (2 BARS: %d NOTES) - PLAY KEYS OR TAP GRID"
         : "MIDI CLIP TIMELINE (2 BARS: %d NOTES) - TAP TO STAMP SWARA", g_midi_note_count);
     draw_vector_text(hdr, x + 10.0f, y + 9.0f, 3.6f, 5.6f, g_seq_recording ? g_col_alert : g_col_muted, 0);
 
-    // 5. Glowing Playhead Cursor Line
     float ph_x = x + ((float)g_playhead_tick / (float)LOOP_TICKS) * w;
     nvgBeginPath(g_nvg);
     nvgMoveTo(g_nvg, ph_x, y);
@@ -678,7 +669,7 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
 }
 
 // ============================================================================
-// 9. CLAY FLEXBOX LAYOUT + NANOVG RENDER LOOP
+// 8. CLAY FLEXBOX LAYOUT (2x3 Knob Matrix + Slider + Scope + MIDI Timeline!)
 // ============================================================================
 static void render_frame(void) {
     if (!g_nvg) return;
@@ -711,36 +702,53 @@ static void render_frame(void) {
             .childGap = 12
         }
     }) {
+        // Left Controls Rack: 2 Rows of 3 Knobs (SA, JAWARI, TARAB / DRIVE, MEEND, GAIN) + MORPH Slider
         CLAY(CLAY_ID("ControlsRack"), {
             .layout = {
                 .sizing = {
-                    is_mobile_narrow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIXED(385),
-                    is_mobile_narrow ? CLAY_SIZING_FIXED(140) : CLAY_SIZING_GROW(0)
+                    is_mobile_narrow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIXED(340),
+                    is_mobile_narrow ? CLAY_SIZING_FIXED(190) : CLAY_SIZING_GROW(0)
                 },
                 .layoutDirection = CLAY_TOP_TO_BOTTOM,
                 .padding = { 8, 8, 22, 8 },
                 .childGap = 6
             }
         }) {
-            CLAY(CLAY_ID("KnobRow"), {
+            // Knob Row 1: SA (0), JAWARI (1), TARAB (2)
+            CLAY(CLAY_ID("KnobRowTop"), {
                 .layout = {
                     .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
                     .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                    .childGap = 4
+                    .childGap = 6
                 }
             }) {
-                for (int i = 0; i < 5; i++) {
+                for (int i = 0; i < 3; i++) {
                     CLAY(CLAY_IDI("ParamBox", i), {
                         .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
                     }) {}
                 }
             }
-            CLAY(CLAY_IDI("ParamBox", 5), {
+            // Knob Row 2: DRIVE (3), MEEND (4), GAIN (5)
+            CLAY(CLAY_ID("KnobRowBot"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
+                    .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                    .childGap = 6
+                }
+            }) {
+                for (int i = 3; i < 6; i++) {
+                    CLAY(CLAY_IDI("ParamBox", i), {
+                        .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
+                    }) {}
+                }
+            }
+            // Bottom Slider: MORPH MIX (6)
+            CLAY(CLAY_IDI("ParamBox", 6), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) } }
             }) {}
         }
 
-        // Right Column: Stacked Oscilloscope (Top) + 2-Bar MIDI Clip Timeline (Bottom)!
+        // Right Column: Stacked Oscilloscope + 2-Bar MIDI Clip Timeline
         CLAY(CLAY_ID("RightStage"), {
             .layout = {
                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
@@ -776,7 +784,7 @@ static void render_frame(void) {
         nvgStrokeColor(g_nvg, g_col_panel);
         nvgStroke(g_nvg);
 
-        draw_vector_text("SAANSKARA RAGA DSP RACK (MEEND + MIDI SEQ)", rack_data.boundingBox.x + 10.0f, rack_data.boundingBox.y + 11.0f, 4.1f, 6.4f, g_col_muted, 0);
+        draw_vector_text("SAANSKARA RAGA DSP RACK (6 KNOBS + SEQ)", rack_data.boundingBox.x + 10.0f, rack_data.boundingBox.y + 11.0f, 3.9f, 6.2f, g_col_muted, 0);
     }
 
     for (int i = 0; i < NUM_PARAMS; i++) {
@@ -818,7 +826,7 @@ static void render_frame(void) {
 }
 
 // ============================================================================
-// 10. NATIVE C TOUCH & INITIALIZATION
+// 9. NATIVE C TOUCH & INITIALIZATION
 // ============================================================================
 static EM_BOOL on_c_touchstart(int eventType, const EmscriptenTouchEvent* e, void* userData) {
     (void)eventType; (void)userData;
@@ -897,12 +905,11 @@ int init_saanskara_imgui(const char* canvas_selector) {
     Clay_Arena arena = Clay_CreateArenaWithCapacityAndMemory(min_mem, clay_mem);
     Clay_Initialize(arena, (Clay_Dimensions){ g_css_w, g_css_h }, (Clay_ErrorHandler){ handle_clay_error });
 
-    // Seed a default 4-note Raga Bhairavi / Yaman phrase on the timeline out of the box!
     synth_seq_clear_notes();
-    synth_seq_add_note(0,    720, 0,  0.95f); // Beat 1: Sa
-    synth_seq_add_note(1920, 720, 3,  0.85f); // Beat 3: komal ga
-    synth_seq_add_note(3840, 960, 7,  0.95f); // Beat 5 (Bar 2.1): Pa
-    synth_seq_add_note(5760, 960, 12, 0.90f); // Beat 7 (Bar 2.3): High Sa'
+    synth_seq_add_note(0,    720, 0,  0.95f);
+    synth_seq_add_note(1920, 720, 3,  0.85f);
+    synth_seq_add_note(3840, 960, 7,  0.95f);
+    synth_seq_add_note(5760, 960, 12, 0.90f);
 
     emscripten_set_touchstart_callback(canvas_selector, NULL, EM_TRUE, on_c_touchstart);
     emscripten_set_touchmove_callback(canvas_selector,  NULL, EM_TRUE, on_c_touchmove);
