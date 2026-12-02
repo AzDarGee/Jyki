@@ -150,8 +150,7 @@ Push the changes to your branch and restart the SupaBase resource.
 # Synth Sounds
 ### Settings: 
 Zygo Zayano - [{root_hz: 20.0Hz, jawari_buzz: 1.00, resonance: 0.00}]
-
-
+Self Educate - [{root_hz: 128Hz, jawari_buzz: 0.17, tarab: 0.56, drive: 1.7x, meend: 36ms, gain: 1.25, saptak: +0, morph: 0}]
 
 
 #### Lyrix Ideas
