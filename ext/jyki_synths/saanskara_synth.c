@@ -1,5 +1,5 @@
 // ext/jyki_synths/saanskara_synth.c
-// Pure C99 Clay + NanoVG Synth: 6 Knobs (SA, JAWARI, TARAB, DRIVE, MEEND, GAIN) + Morph Slider + Scope + 2-Bar MIDI Timeline!
+// Pure C99 Clay + NanoVG Synth: 6 Knobs, Morph Slider, ImPlot Scope + Dynamic 1..16 Bar (960-PPQN) MIDI Sequencer!
 
 #define CLAY_IMPLEMENTATION
 #include "clay.h"
@@ -25,13 +25,13 @@
 #endif
 
 // ============================================================================
-// 1. CONSTANTS, HELPERS, 7 SYNTH PARAMS (6 Knobs + 1 Slider) & MIDI SEQUENCER
+// 1. CONSTANTS, HELPERS, 7 SYNTH PARAMS & DYNAMIC 1..16 BAR MIDI SEQUENCER
 // ============================================================================
 #define MAX_TOUCH_POINTS 4
 #define NUM_PARAMS 7
 #define SCOPE_POINTS 280
-#define MAX_MIDI_NOTES 128
-#define LOOP_TICKS 7680 // 2 Bars @ 960 PPQN
+#define MAX_MIDI_NOTES 512
+#define TICKS_PER_BAR 3840 // 4 beats * 960 PPQN
 
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -70,13 +70,13 @@ typedef struct {
 } MidiNoteEvent;
 
 static SynthParam g_params[NUM_PARAMS] = {
-    { "SA (HZ)",   "root_hz",      "%.0fHz", 0.0f,   0.0f,   20000.0f,0, 0,0,0,0 },
-    { "JAWARI",    "jawari_buzz",  "%.2f",   0.42f,  0.0f,   1.0f,    0, 0,0,0,0 },
-    { "TARAB",     "resonance",    "%.2f",   0.68f,  0.0f,   1.0f,    0, 0,0,0,0 },
-    { "DRIVE",     "analog_drive", "%.1fx",  1.65f,  0.5f,   4.0f,    0, 0,0,0,0 },
-    { "MEEND",     "meend_ms",     "%.0fMS", 180.0f, 0.0f,   1200.0f, 0, 0,0,0,0 }, // Knob 4: Meend Glide (0..1200ms)!
-    { "GAIN",      "master_gain",  "%.2f",   0.85f,  0.0f,   1.50f,   0, 0,0,0,0 },
-    { "MORPH MIX", "morph_slider", "%.2f",   0.75f,  0.0f,   1.0f,    1, 0,0,0,0 }  // Param 5: Horizontal Slider
+    { "SA (HZ)",   "root_hz",      "%.0fHz", 0.0f,    0.0f, 20000.0f,  0, 0,0,0,0 },
+    { "JAWARI",    "jawari_buzz",  "%.2f",   0.42f,   0.0f,   1.0f,    0, 0,0,0,0 },
+    { "TARAB",     "resonance",    "%.2f",   0.68f,   0.0f,   1.0f,    0, 0,0,0,0 },
+    { "DRIVE",     "analog_drive", "%.1fx",  1.65f,   0.5f,   4.0f,    0, 0,0,0,0 },
+    { "MEEND",     "meend_ms",     "%.0fMS", 180.0f,  0.0f,   1200.0f, 0, 0,0,0,0 },
+    { "GAIN",      "master_gain",  "%.2f",   0.85f,   0.0f,   1.50f,   0, 0,0,0,0 },
+    { "MORPH MIX", "morph_slider", "%.2f",   0.75f,   0.0f,   1.0f,    1, 0,0,0,0 }
 };
 
 static MidiNoteEvent g_midi_notes[MAX_MIDI_NOTES];
@@ -84,6 +84,9 @@ static int   g_midi_note_count = 0;
 static int   g_seq_playing     = 0;
 static int   g_seq_recording   = 0;
 static int   g_playhead_tick   = 0;
+static int   g_loop_bars       = 4;               // Default 4 Bars (16 beats = Full Teental!)
+static int   g_loop_ticks      = 4 * TICKS_PER_BAR;
+static float g_seq_bpm         = 120.0f;
 
 static TouchSlot g_touches[MAX_TOUCH_POINTS];
 static NVGcontext* g_nvg = NULL;
@@ -111,6 +114,12 @@ EM_JS(void, js_emit_pluck, (float velocity, float pitch_ratio), {
     }
 });
 
+EM_JS(void, js_emit_canvas_note_action, (int action, int index, int start_tick, int duration_ticks, int semitone), {
+    if (window.saanskaraOnCanvasNoteAction) {
+        window.saanskaraOnCanvasNoteAction(action, index, start_tick, duration_ticks, semitone);
+    }
+});
+
 EM_JS(void, js_open_value_editor, (int index, const char* key, const char* name, float val, float min_v, float max_v, float x, float y, float w, float h), {
     if (window.saanskaraOpenParamEditor) {
         window.saanskaraOpenParamEditor({
@@ -134,13 +143,29 @@ void synth_set_param_value(int index, float val) {
 }
 
 // ============================================================================
-// 3. C99 MIDI CLIP TIMELINE API
+// 3. C99 DYNAMIC MIDI CLIP TIMELINE API (1..16 Bars & Tempo BPM!)
 // ============================================================================
+EMSCRIPTEN_KEEPALIVE
+void synth_seq_set_loop_bars(int bars) {
+    if (bars < 1)  bars = 1;
+    if (bars > 16) bars = 16;
+    g_loop_bars  = bars;
+    g_loop_ticks = bars * TICKS_PER_BAR;
+    if (g_playhead_tick >= g_loop_ticks) {
+        g_playhead_tick %= g_loop_ticks;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void synth_seq_set_bpm(float bpm) {
+    g_seq_bpm = clampf(bpm, 30.0f, 300.0f);
+}
+
 EMSCRIPTEN_KEEPALIVE
 void synth_seq_set_state(int playing, int recording, int tick) {
     g_seq_playing   = playing ? 1 : 0;
     g_seq_recording = recording ? 1 : 0;
-    g_playhead_tick = tick % LOOP_TICKS;
+    g_playhead_tick = (g_loop_ticks > 0) ? (tick % g_loop_ticks) : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -154,9 +179,9 @@ int synth_seq_add_note(int start_tick, int duration_ticks, int semitone, float v
     if (g_midi_note_count >= MAX_MIDI_NOTES) return -1;
     int idx = g_midi_note_count++;
     g_midi_notes[idx].active         = 1;
-    g_midi_notes[idx].start_tick     = start_tick % LOOP_TICKS;
+    g_midi_notes[idx].start_tick     = (g_loop_ticks > 0) ? (start_tick % g_loop_ticks) : start_tick;
     g_midi_notes[idx].duration_ticks = duration_ticks > 60 ? duration_ticks : 240;
-    g_midi_notes[idx].semitone       = (int)clampf((float)semitone, -12.0f, 24.0f);
+    g_midi_notes[idx].semitone       = (int)clampf((float)semitone, -48.0f, 48.0f);
     g_midi_notes[idx].velocity       = clampf(velocity, 0.1f, 1.0f);
     return idx;
 }
@@ -164,7 +189,7 @@ int synth_seq_add_note(int start_tick, int duration_ticks, int semitone, float v
 EMSCRIPTEN_KEEPALIVE
 void synth_seq_update_note_duration(int idx, int duration_ticks) {
     if (idx < 0 || idx >= g_midi_note_count) return;
-    g_midi_notes[idx].duration_ticks = (int)clampf((float)duration_ticks, 120.0f, (float)LOOP_TICKS);
+    g_midi_notes[idx].duration_ticks = (int)clampf((float)duration_ticks, 120.0f, (float)g_loop_ticks);
 }
 
 // ============================================================================
@@ -205,7 +230,7 @@ void synth_trigger_pluck(float velocity, float pitch_ratio) {
     g_is_stopped   = 0;
     g_pluck_env    = clampf(velocity, 0.2f, 1.0f);
     g_tarab_env    = 1.0f;
-    g_meend_target = clampf(pitch_ratio, 0.25f, 4.0f);
+    g_meend_target = clampf(pitch_ratio, 0.0625f, 16.0f);
     if (g_params[4].value <= 2.0f) {
         g_meend_curr = g_meend_target;
     }
@@ -285,7 +310,7 @@ static void draw_vector_text(const char* str, float cx, float cy, float char_w, 
 }
 
 // ============================================================================
-// 6. 4-FINGER MULTI-TOUCH, TIMELINE CLICK-TO-ADD-NOTE & VALUE EDITOR
+// 6. 4-FINGER MULTI-TOUCH, TIMELINE CLICK (ADD OR DELETE NOTE) & VALUE EDITOR
 // ============================================================================
 EMSCRIPTEN_KEEPALIVE
 void synth_pointer_down(int pointer_id, float x, float y) {
@@ -308,16 +333,44 @@ void synth_pointer_down(int pointer_id, float x, float y) {
             return;
         }
 
+        // Tapping inside the MIDI Timeline Box:
+        // • If tapping an existing note -> deletes it!
+        // • If tapping empty space -> stamps a new Swara note & notifies JS!
         Clay_ElementData seq = Clay_GetElementData(CLAY_ID("MidiTimelineBox"));
         if (seq.found && x >= seq.boundingBox.x && x <= (seq.boundingBox.x + seq.boundingBox.width) &&
             y >= seq.boundingBox.y && y <= (seq.boundingBox.y + seq.boundingBox.height)) {
-            float norm_x = clampf((x - seq.boundingBox.x) / seq.boundingBox.width, 0.0f, 1.0f);
-            float norm_y = 1.0f - clampf((y - seq.boundingBox.y) / seq.boundingBox.height, 0.0f, 1.0f);
-            int clicked_tick = (int)(norm_x * LOOP_TICKS);
-            g_playhead_tick = (clicked_tick / 240) * 240;
-            int semi = (int)roundf(norm_y * 12.0f);
-            synth_seq_add_note(g_playhead_tick, 480, semi, 0.9f);
-            synth_trigger_pluck(0.9f, powf(2.0f, (float)semi / 12.0f));
+            float sx = seq.boundingBox.x, sy = seq.boundingBox.y;
+            float sw = seq.boundingBox.width, sh = seq.boundingBox.height;
+            float pad_top = 18.0f;
+            float lane_h = fmaxf(20.0f, sh - pad_top - 4.0f);
+
+            // Check if user clicked on an existing note block to delete it
+            for (int i = 0; i < g_midi_note_count; i++) {
+                MidiNoteEvent* n = &g_midi_notes[i];
+                if (!n->active) continue;
+                float nx = sx + ((float)n->start_tick / (float)g_loop_ticks) * sw;
+                float nw = fmaxf(8.0f, ((float)n->duration_ticks / (float)g_loop_ticks) * sw);
+                float norm_pitch = clampf(((float)n->semitone + 12.0f) / 36.0f, 0.05f, 0.95f);
+                float ny = sy + pad_top + (1.0f - norm_pitch) * (lane_h - 8.0f);
+
+                if (x >= (nx - 3.0f) && x <= (nx + nw + 3.0f) && y >= (ny - 4.0f) && y <= (ny + 11.0f)) {
+                    n->active = 0;
+                    js_emit_canvas_note_action(0, i, n->start_tick, n->duration_ticks, n->semitone);
+                    return;
+                }
+            }
+
+            // Otherwise, stamp a new note at the clicked beat/semitone!
+            float norm_x = clampf((x - sx) / sw, 0.0f, 0.99f);
+            float norm_y = 1.0f - clampf((y - (sy + pad_top)) / lane_h, 0.0f, 1.0f);
+            int clicked_tick = (int)(norm_x * g_loop_ticks);
+            int snapped_tick = (clicked_tick / 240) * 240; // Snap to 16th-note (240 ticks)
+            g_playhead_tick  = snapped_tick;
+            int semi = (int)roundf(norm_y * 24.0f) - 6;    // -6 .. +18 semitones around Sa
+            int idx = synth_seq_add_note(snapped_tick, 480, semi, 0.92f);
+            if (idx >= 0) {
+                js_emit_canvas_note_action(1, idx, snapped_tick, 480, semi);
+            }
         }
         return;
     }
@@ -425,7 +478,7 @@ void imgui_on_mouse_wheel(float dx, float dy) {
 }
 
 // ============================================================================
-// 7. KNOBS, SLIDER, IMPLOT OSCILLOSCOPE & 2-BAR MIDI PIANO-ROLL TIMELINE!
+// 7. KNOBS, SLIDER, IMPLOT OSCILLOSCOPE & DYNAMIC 1..16 BAR MIDI TIMELINE!
 // ============================================================================
 static void draw_imgui_wiperdot_knob(SynthParam* p, int is_touched) {
     float cx = p->bbox_x + p->bbox_w * 0.5f;
@@ -555,7 +608,7 @@ static void draw_implot_oscilloscope(float x, float y, float w, float h) {
     float jawari      = g_params[1].value;
     float res         = g_params[2].value;
     float drive       = g_params[3].value;
-    float master_gain = g_params[5].value; // Scales wave height with GAIN knob!
+    float master_gain = g_params[5].value;
     float morph       = g_params[6].value;
 
     float mid_y = y + h * 0.52f;
@@ -611,13 +664,17 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
     nvgStrokeColor(g_nvg, g_seq_recording ? g_col_alert : g_col_panel);
     nvgStroke(g_nvg);
 
-    for (int beat = 1; beat < 8; beat++) {
-        float bx = x + (w * (float)beat) / 8.0f;
+    // 1. Dynamic Bar & Beat Grid Lines for 1..16 Bars!
+    int total_beats = g_loop_bars * 4;
+    int step_beats  = (total_beats > 32) ? 4 : 1;
+    for (int beat = step_beats; beat < total_beats; beat += step_beats) {
+        float bx = x + (w * (float)beat) / (float)total_beats;
+        int is_bar_line = (beat % 4 == 0);
         nvgBeginPath(g_nvg);
         nvgMoveTo(g_nvg, bx, y);
         nvgLineTo(g_nvg, bx, y + h);
-        nvgStrokeWidth(g_nvg, (beat == 4) ? 1.6f : 1.0f);
-        nvgStrokeColor(g_nvg, (beat == 4) ? hex_to_nvg(g_hex_accent, 0.35f) : hex_to_nvg(g_hex_text, 0.08f));
+        nvgStrokeWidth(g_nvg, is_bar_line ? 1.5f : 1.0f);
+        nvgStrokeColor(g_nvg, is_bar_line ? hex_to_nvg(g_hex_accent, 0.32f) : hex_to_nvg(g_hex_text, 0.07f));
         nvgStroke(g_nvg);
     }
 
@@ -633,16 +690,18 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
 
     float pad_top = 18.0f;
     float lane_h  = fmaxf(20.0f, h - pad_top - 4.0f);
+    int active_count = 0;
 
     for (int i = 0; i < g_midi_note_count; i++) {
         MidiNoteEvent* n = &g_midi_notes[i];
-        if (!n->active) continue;
+        if (!n->active || n->start_tick >= g_loop_ticks) continue;
+        active_count++;
 
-        float nx = x + ((float)n->start_tick / (float)LOOP_TICKS) * w;
-        float nw = fmaxf(6.0f, ((float)n->duration_ticks / (float)LOOP_TICKS) * w);
+        float nx = x + ((float)n->start_tick / (float)g_loop_ticks) * w;
+        float nw = fmaxf(5.0f, ((float)n->duration_ticks / (float)g_loop_ticks) * w);
         if (nx + nw > x + w) nw = (x + w) - nx;
 
-        float norm_pitch = clampf(((float)n->semitone + 4.0f) / 20.0f, 0.05f, 0.95f);
+        float norm_pitch = clampf(((float)n->semitone + 12.0f) / 36.0f, 0.05f, 0.95f);
         float ny = y + pad_top + (1.0f - norm_pitch) * (lane_h - 8.0f);
 
         int is_playing_now = g_seq_playing && (g_playhead_tick >= n->start_tick && g_playhead_tick <= (n->start_tick + n->duration_ticks));
@@ -653,13 +712,14 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
         nvgFill(g_nvg);
     }
 
-    char hdr[64];
-    snprintf(hdr, sizeof(hdr), g_seq_recording
-        ? "REC MIDI CLIP (2 BARS: %d NOTES) - PLAY KEYS OR TAP GRID"
-        : "MIDI CLIP TIMELINE (2 BARS: %d NOTES) - TAP TO STAMP SWARA", g_midi_note_count);
-    draw_vector_text(hdr, x + 10.0f, y + 9.0f, 3.6f, 5.6f, g_seq_recording ? g_col_alert : g_col_muted, 0);
+    int cur_bar  = (g_playhead_tick / TICKS_PER_BAR) + 1;
+    int cur_beat = ((g_playhead_tick % TICKS_PER_BAR) / 960) + 1;
+    char hdr[80];
+    snprintf(hdr, sizeof(hdr), "%s (%d BARS @ %.0f BPM • BAR %d.%d • %d NOTES)",
+        g_seq_recording ? "REC" : "MIDI SEQ", g_loop_bars, g_seq_bpm, cur_bar, cur_beat, active_count);
+    draw_vector_text(hdr, x + 10.0f, y + 9.0f, 3.5f, 5.5f, g_seq_recording ? g_col_alert : g_col_muted, 0);
 
-    float ph_x = x + ((float)g_playhead_tick / (float)LOOP_TICKS) * w;
+    float ph_x = x + ((float)g_playhead_tick / (float)g_loop_ticks) * w;
     nvgBeginPath(g_nvg);
     nvgMoveTo(g_nvg, ph_x, y);
     nvgLineTo(g_nvg, ph_x, y + h);
@@ -669,7 +729,7 @@ static void draw_midi_clip_timeline(float x, float y, float w, float h) {
 }
 
 // ============================================================================
-// 8. CLAY FLEXBOX LAYOUT (2x3 Knob Matrix + Slider + Scope + MIDI Timeline!)
+// 8. CLAY FLEXBOX LAYOUT + NANOVG RENDER LOOP
 // ============================================================================
 static void render_frame(void) {
     if (!g_nvg) return;
@@ -702,7 +762,6 @@ static void render_frame(void) {
             .childGap = 12
         }
     }) {
-        // Left Controls Rack: 2 Rows of 3 Knobs (SA, JAWARI, TARAB / DRIVE, MEEND, GAIN) + MORPH Slider
         CLAY(CLAY_ID("ControlsRack"), {
             .layout = {
                 .sizing = {
@@ -714,7 +773,6 @@ static void render_frame(void) {
                 .childGap = 6
             }
         }) {
-            // Knob Row 1: SA (0), JAWARI (1), TARAB (2)
             CLAY(CLAY_ID("KnobRowTop"), {
                 .layout = {
                     .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
@@ -728,7 +786,6 @@ static void render_frame(void) {
                     }) {}
                 }
             }
-            // Knob Row 2: DRIVE (3), MEEND (4), GAIN (5)
             CLAY(CLAY_ID("KnobRowBot"), {
                 .layout = {
                     .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
@@ -742,13 +799,11 @@ static void render_frame(void) {
                     }) {}
                 }
             }
-            // Bottom Slider: MORPH MIX (6)
             CLAY(CLAY_IDI("ParamBox", 6), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) } }
             }) {}
         }
 
-        // Right Column: Stacked Oscilloscope + 2-Bar MIDI Clip Timeline
         CLAY(CLAY_ID("RightStage"), {
             .layout = {
                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
@@ -760,7 +815,7 @@ static void render_frame(void) {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
             }) {}
             CLAY(CLAY_ID("MidiTimelineBox"), {
-                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(82) } }
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(88) } }
             }) {}
         }
     }
@@ -906,6 +961,7 @@ int init_saanskara_imgui(const char* canvas_selector) {
     Clay_Initialize(arena, (Clay_Dimensions){ g_css_w, g_css_h }, (Clay_ErrorHandler){ handle_clay_error });
 
     synth_seq_clear_notes();
+    synth_seq_set_loop_bars(4);
     synth_seq_add_note(0,    720, 0,  0.95f);
     synth_seq_add_note(1920, 720, 3,  0.85f);
     synth_seq_add_note(3840, 960, 7,  0.95f);

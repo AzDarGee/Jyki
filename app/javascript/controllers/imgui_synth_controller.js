@@ -340,7 +340,8 @@ export default class extends Controller {
         "canvas", "readout", "audioBtn", "stopBtn",
         "seqPlayBtn", "seqRecBtn", "tuningBtn",
         "ragaSelect", "ragaInfo", "lockModeBtn",
-        "paramInput", "midiStatus", "swaraBtn"
+        "paramInput", "midiStatus", "swaraBtn",
+        "bpmInput", "loopBarsSelect", "metronomeBtn"
     ]
 
     async connect() {
@@ -370,6 +371,26 @@ export default class extends Controller {
         this.tuningMode = "shruti_just"
         this.activeRagaKey  = "chromatic_free"
         this.outOfScaleMode = "lock" // "lock" (block forbidden keys) or "snap" (quantize to nearest Raga note!)
+        this.loopBars = 4
+        this.loopTicks = 4 * 3840
+        this.seqBpm = 120.0
+        this.metronomeEnabled = false
+        this.tapTimes = []
+
+        // Syncs when user clicks inside the C99 MIDI Timeline to stamp or delete a note!
+        window.saanskaraOnCanvasNoteAction = (action, cIndex, startTick, durationTicks, semitone) => {
+            if (action === 0) {
+                // Deleted note
+                this.recordedNotes = this.recordedNotes.filter(n => n.cIndex !== cIndex)
+                if (this.hasReadoutTarget) this.readoutTarget.textContent = `🗑️ Removed note at tick ${startTick}`
+            } else if (action === 1) {
+                // Added note via canvas tap
+                const resolved = this.resolveRagaSemitone(semitone)
+                const finalSemi = resolved.allowed ? resolved.semitone : 0
+                this.recordedNotes.push({ startTick, durationTicks, semitone: finalSemi, velocity: 0.92, cIndex })
+                this.triggerSwaraSemitone(finalSemi, 0.92, null, false, true)
+            }
+        }
 
         window.saanskaraOnImGuiParamChanged = (param, value) => {
             if (this.hasReadoutTarget) {
@@ -420,19 +441,24 @@ export default class extends Controller {
             if (this.seqPlaying && this.wasm) {
                 const ticksPerSec = (this.seqBpm / 60.0) * 960.0
                 const prevTick = this.playheadTick
-                const nextTick = (prevTick + dtSec * ticksPerSec) % LOOP_TICKS
+                const nextTick = (prevTick + dtSec * ticksPerSec) % this.loopTicks
                 this.playheadTick = nextTick
 
-                // If a note is currently held down during recording, grow its duration live!
+                // Optional Tala Metronome Bell on each beat (every 960 ticks)!
+                if (this.metronomeEnabled && Math.floor(prevTick / 960) !== Math.floor(nextTick / 960)) {
+                    const beatInLoop = Math.floor(nextTick / 960)
+                    this.playMetronomeTick(beatInLoop % 4 === 0)
+                }
+
                 if (this.seqRecording && this.activeRecNote) {
                     let dur = Math.round(nextTick - this.activeRecNote.startTick)
-                    if (dur < 0) dur += LOOP_TICKS
+                    if (dur < 0) dur += this.loopTicks
                     this.activeRecNote.durationTicks = Math.max(180, dur)
                     this.wasm._synth_seq_update_note_duration?.(this.activeRecNote.cIndex, this.activeRecNote.durationTicks)
                 }
 
-                // Trigger any recorded MIDI notes crossed in this tick window!
                 this.recordedNotes.forEach((n) => {
+                    if (n.startTick >= this.loopTicks) return
                     const crossed = (nextTick >= prevTick)
                         ? (n.startTick >= prevTick && n.startTick < nextTick)
                         : (n.startTick >= prevTick || n.startTick < nextTick)
@@ -448,6 +474,92 @@ export default class extends Controller {
             this.seqRafId = requestAnimationFrame(step)
         }
         this.seqRafId = requestAnimationFrame(step)
+    }
+
+    changeTempo(e) {
+        const val = parseFloat(e.currentTarget.value)
+        if (Number.isNaN(val)) return
+        this.seqBpm = Math.min(300.0, Math.max(30.0, val))
+        this.wasm?._synth_seq_set_bpm?.(this.seqBpm)
+        if (this.hasReadoutTarget) {
+            const laya = this.seqBpm < 75 ? "Vilambit (Slow)" : (this.seqBpm < 150 ? "Madhya (Medium)" : "Drut (Fast)")
+            this.readoutTarget.textContent = `🪘 Tempo: ${this.seqBpm.toFixed(0)} BPM (${laya})`
+        }
+    }
+
+    tapTempo() {
+        const now = performance.now()
+        this.tapTimes = (this.tapTimes || []).filter(t => now - t < 2500)
+        this.tapTimes.push(now)
+        if (this.tapTimes.length >= 2) {
+            let sumDiff = 0
+            for (let i = 1; i < this.tapTimes.length; i++) {
+                sumDiff += (this.tapTimes[i] - this.tapTimes[i - 1])
+            }
+            const avgMs = sumDiff / (this.tapTimes.length - 1)
+            this.seqBpm = Math.min(300, Math.max(30, Math.round(60000.0 / avgMs)))
+            if (this.hasBpmInputTarget) this.bpmInputTarget.value = this.seqBpm
+            this.wasm?._synth_seq_set_bpm?.(this.seqBpm)
+            if (this.hasReadoutTarget) this.readoutTarget.textContent = `🥁 Tap Tempo: ${this.seqBpm} BPM`
+        }
+    }
+
+    changeLoopBars(e) {
+        const bars = parseInt(e.currentTarget.value, 10) || 4
+        this.loopBars  = Math.min(16, Math.max(1, bars))
+        this.loopTicks = this.loopBars * 3840
+        this.wasm?._synth_seq_set_loop_bars?.(this.loopBars)
+        if (this.hasReadoutTarget) {
+            this.readoutTarget.textContent = `📏 Loop Length: ${this.loopBars} Bars (${this.loopBars * 4} Beats • ${this.loopTicks} Ticks)`
+        }
+    }
+
+// Ableton-style "×2 Duplicate Loop": doubles loop bars (up to 16) and copies all existing notes into the second half!
+    duplicateLoop() {
+        if (this.loopBars >= 16) {
+            if (this.hasReadoutTarget) this.readoutTarget.textContent = "⚠️ Max loop length (16 Bars) reached!"
+            return
+        }
+        const oldTicks = this.loopTicks
+        this.loopBars *= 2
+        this.loopTicks = this.loopBars * 3840
+        if (this.hasLoopBarsSelectTarget) this.loopBarsSelectTarget.value = String(this.loopBars)
+        this.wasm?._synth_seq_set_loop_bars?.(this.loopBars)
+
+        const cloned = []
+        this.recordedNotes.forEach((n) => {
+            if (n.startTick < oldTicks) {
+                const newStart = n.startTick + oldTicks
+                const cIndex = this.wasm?._synth_seq_add_note?.(newStart, n.durationTicks, n.semitone, n.velocity)
+                cloned.push({ ...n, startTick: newStart, cIndex })
+            }
+        })
+        this.recordedNotes.push(...cloned)
+        if (this.hasReadoutTarget) {
+            this.readoutTarget.textContent = `✨ Duplicated Loop -> ${this.loopBars} Bars (${this.recordedNotes.length} notes)`
+        }
+    }
+
+    toggleMetronome() {
+        this.ensureAudioEngine()
+        this.metronomeEnabled = !this.metronomeEnabled
+        if (this.hasMetronomeBtnTarget) {
+            this.metronomeBtnTarget.textContent = this.metronomeEnabled ? "🔔 Click: ON" : "🔕 Click: OFF"
+            this.metronomeBtnTarget.setAttribute("aria-pressed", this.metronomeEnabled ? "true" : "false")
+        }
+    }
+
+    playMetronomeTick(isSamDownbeat) {
+        if (!this.audioCtx) return
+        const osc  = this.audioCtx.createOscillator()
+        const gain = this.audioCtx.createGain()
+        osc.type = "triangle"
+        osc.frequency.value = isSamDownbeat ? 1046.5 : 659.25 // High C6 on Sam (Beat 1), E5 on other beats
+        gain.gain.setValueAtTime(isSamDownbeat ? 0.14 : 0.06, this.audioCtx.currentTime)
+        gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + 0.045)
+        osc.connect(gain).connect(this.audioCtx.destination)
+        osc.start()
+        osc.stop(this.audioCtx.currentTime + 0.05)
     }
 
     // Switches Raga Preset: Locks out-of-scale Swara buttons, loads Raga Shruti map & seeds Raga phrase!

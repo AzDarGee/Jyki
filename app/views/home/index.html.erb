@@ -803,9 +803,60 @@
           <span data-imgui-synth-target="readout"
                 class="px-2.5 py-1 rounded font-mono text-xs"
                 style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary)">
-        root_hz: 240Hz
-      </span>
+                root_hz: 240Hz
+          </span>
         </div>
+      </div>
+
+      <!-- TEMPO (LAYA) & DYNAMIC 1..16 BAR LOOP EXTENSION CONTROLS -->
+      <div class="flow flex-wrap items-center gap-1.5">
+        <!-- BPM Input -->
+        <label class="flow items-center gap-1 px-2 py-1 rounded text-xs font-mono"
+               style="background-color: var(--saanskara-bg-canvas); border: 1px solid var(--saanskara-border-subtle)">
+          <span style="color: var(--saanskara-text-muted)">BPM:</span>
+          <input type="number" min="30" max="300" step="1" value="120"
+                 data-imgui-synth-target="bpmInput"
+                 data-action="input->imgui-synth#changeTempo change->imgui-synth#changeTempo"
+                 class="w-12 text-center bg-transparent font-bold focus:outline-none"
+                 style="color: var(--saanskara-accent-primary)">
+        </label>
+
+        <!-- Tap Tempo Button -->
+        <button type="button"
+                data-action="click->imgui-synth#tapTempo"
+                class="theme-pill-btn"
+                title="Tap 4 times to set Tempo">
+          🥁 Tap
+        </button>
+
+        <!-- Metronome Click Toggle -->
+        <button type="button"
+                data-imgui-synth-target="metronomeBtn"
+                data-action="click->imgui-synth#toggleMetronome"
+                class="theme-pill-btn"
+                aria-pressed="false">
+          🔕 Click: OFF
+        </button>
+
+        <!-- Loop Length Selector (1, 2, 4, 8, 16 Bars) -->
+        <select data-imgui-synth-target="loopBarsSelect"
+                data-action="change->imgui-synth#changeLoopBars"
+                class="px-2.5 py-1.5 rounded font-mono text-xs font-semibold cursor-pointer focus:outline-none"
+                style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-text-main); border: 1px solid var(--saanskara-border-subtle)">
+          <option value="1">1 Bar (4 Beats)</option>
+          <option value="2">2 Bars (8 Beats)</option>
+          <option value="4" selected>4 Bars (16 Beats • Teental)</option>
+          <option value="8">8 Bars (32 Beats)</option>
+          <option value="16">16 Bars (64 Beats)</option>
+        </select>
+
+        <!-- ×2 Duplicate Loop Button -->
+        <button type="button"
+                data-action="click->imgui-synth#duplicateLoop"
+                class="theme-pill-btn"
+                title="Double the loop length and copy current notes into the new bars!">
+          ✨ ×2 Duplicate Loop
+        </button>
       </div>
 
       <canvas id="imgui-synth-canvas"
