@@ -75,7 +75,7 @@ static SynthParam g_params[NUM_PARAMS] = {
     { "TARAB",     "resonance",    "%.2f",   0.68f,  0.0f,   1.0f,    0, 0,0,0,0 },
     { "DRIVE",     "analog_drive", "%.1fx",  1.65f,  0.5f,   4.0f,    0, 0,0,0,0 },
     { "MEEND",     "meend_ms",     "%.0fMS", 180.0f, 0.0f,   1200.0f, 0, 0,0,0,0 }, // Knob 4: Meend Glide (0..1200ms)!
-    { "GAIN",      "master_gain",  "%.2f",   0.85f,  0.0f,   1.50f,   0, 0,0,0,0 }
+    { "GAIN",      "master_gain",  "%.2f",   0.85f,  0.0f,   1.50f,   0, 0,0,0,0 },
     { "MORPH MIX", "morph_slider", "%.2f",   0.75f,  0.0f,   1.0f,    1, 0,0,0,0 }  // Param 5: Horizontal Slider
 };
 
