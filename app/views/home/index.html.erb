@@ -888,6 +888,40 @@
         </label>
       </div>
 
+      <!-- RAGA PRESET SELECTOR & VARJYA-SWARA KEY LOCK BAR -->
+      <div class="flex flex-wrap items-center justify-between gap-2 mt-3 pt-3 border-t text-xs font-mono"
+           style="border-color: var(--saanskara-border-subtle)">
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="font-bold uppercase tracking-wider" style="color: var(--saanskara-accent-primary)">
+            🕉️ Raga Preset:
+          </label>
+          <select data-imgui-synth-target="ragaSelect"
+                  data-action="change->imgui-synth#selectRagaPreset"
+                  class="px-3 py-1.5 rounded font-mono text-xs font-semibold cursor-pointer focus:outline-none"
+                  style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-text-main); border: 1px solid var(--saanskara-accent-primary)">
+            <option value="chromatic_free">🌐 Chromatic Free (All 12 Swaras Unlocked)</option>
+            <option value="yaman">🌅 Raga Yaman (Sa Re Ga Ma♯ Pa Dha Ni • Evening)</option>
+            <option value="bhairav">🔱 Raga Bhairav (Sa re♭ Ga Ma Pa dha♭ Ni • Dawn 256/243 Shruti)</option>
+            <option value="bhairavi">🌙 Raga Bhairavi (Sa re♭ ga♭ Ma Pa dha♭ ni♭ • All Komal)</option>
+            <option value="malkauns">🌌 Raga Malkauns (Pentatonic: Sa ga♭ Ma dha♭ ni♭ • No Re/Pa)</option>
+            <option value="bhoopali">✨ Raga Bhoopali (Pentatonic: Sa Re Ga Pa Dha • No Ma/Ni)</option>
+            <option value="todi">🔥 Raga Miyan ki Todi (Sa re♭ ga♭ Ma♯ Pa dha♭ Ni)</option>
+            <option value="darbari">👑 Raga Darbari Kanada (Midnight Court • 32/27 ga♭ &amp; 128/81 dha♭)</option>
+          </select>
+
+          <button type="button"
+                  data-imgui-synth-target="lockModeBtn"
+                  data-action="click->imgui-synth#toggleOutOfScaleMode"
+                  class="theme-pill-btn">
+            🔒 Out-of-Scale Keys: LOCKED
+          </button>
+        </div>
+
+        <span data-imgui-synth-target="ragaInfo" style="color: var(--saanskara-text-muted)">
+          All 12 notes active • Select a Raga to auto-tune Shrutis &amp; lock forbidden keys
+        </span>
+      </div>
+
       <!-- INTERACTIVE SWARA KEYBOARD & MIDI STRIP (Relative to SA Hz!) -->
       <div class="mt-3 pt-3 border-t" style="border-color: var(--saanskara-border-subtle)">
         <div class="flex items-center justify-between text-xs font-mono mb-2">

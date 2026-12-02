@@ -220,10 +220,127 @@ const SHRUTI_PROFILES = {
     }
 }
 
+// ============================================================================
+// SACRED RAGA PRESET ENGINE (Exact 22-Shruti Ratios + Allowed Swara Masks!)
+// Each Raga defines:
+//  • allowed: Set of semitone degrees (0..11) permitted in Arohana/Avarohana
+//  • ratios:  Exact 22-Shruti Just Intonation fraction for each degree (0..11)
+//  • vadi:    Primary king note (highlighted in UI)
+// ============================================================================
+const RAGA_PRESETS = {
+    chromatic_free: {
+        name: "🌐 Chromatic (All 12 Swaras Unlocked)",
+        rasa: "All 12 notes active • Use Scale button for 22-Shruti vs 12-TET",
+        allowed: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        ratios: null // Uses active tuningMode (shruti_just / shruti_deep / western_12tet)
+    },
+    yaman: {
+        name: "🌅 Raga Yaman (Kalyan • Evening • Tivra Ma)",
+        rasa: "Shringara & Bhakti • Sa Re Ga Ma# Pa Dha Ni (Shuddha Ma & Komal notes locked)",
+        allowed: [0, 2, 4, 6, 7, 9, 11],
+        ratios: { 0: 1.0, 2: 9/8, 4: 5/4, 6: 45/32, 7: 3/2, 9: 5/3, 11: 15/8 },
+        labels: { 0: "Sa (1/1)", 2: "Re (9/8)", 4: "Ga (5/4)", 6: "Ma# (45/32)", 7: "Pa (3/2)", 9: "Dha (5/3)", 11: "Ni (15/8)" },
+        demoNotes: [
+            { startTick: 0,    durationTicks: 720, semitone: -1, velocity: 0.85 }, // Mandra Ni
+            { startTick: 960,  durationTicks: 960, semitone: 2,  velocity: 0.90 }, // Re
+            { startTick: 1920, durationTicks: 1440,semitone: 4,  velocity: 0.95 }, // Ga
+            { startTick: 3840, durationTicks: 960, semitone: 6,  velocity: 0.90 }, // Tivra Ma
+            { startTick: 4800, durationTicks: 1440,semitone: 7,  velocity: 0.95 }, // Pa
+            { startTick: 6240, durationTicks: 1200,semitone: 12, velocity: 0.95 }  // Sa'
+        ]
+    },
+    bhairav: {
+        name: "🔱 Raga Bhairav (Dawn • Shiva • Ati-Komal re & dha)",
+        rasa: "Shanta & Gambhir • Sa re♭ Ga Ma Pa dha♭ Ni (256/243 Ati-Komal Shrutis!)",
+        allowed: [0, 1, 4, 5, 7, 8, 11],
+        ratios: { 0: 1.0, 1: 256/243, 4: 5/4, 5: 4/3, 7: 3/2, 8: 128/81, 11: 15/8 },
+        labels: { 0: "Sa (1/1)", 1: "re-- (256/243)", 4: "Ga (5/4)", 5: "Ma (4/3)", 7: "Pa (3/2)", 8: "dha-- (128/81)", 11: "Ni (15/8)" },
+        demoNotes: [
+            { startTick: 0,    durationTicks: 960, semitone: 0, velocity: 0.95 }, // Sa
+            { startTick: 960,  durationTicks: 960, semitone: 1, velocity: 0.90 }, // Ati-komal re
+            { startTick: 1920, durationTicks: 1680,semitone: 4, velocity: 0.95 }, // Ga
+            { startTick: 3840, durationTicks: 960, semitone: 5, velocity: 0.90 }, // Ma
+            { startTick: 4800, durationTicks: 960, semitone: 7, velocity: 0.95 }, // Pa
+            { startTick: 5760, durationTicks: 1680,semitone: 8, velocity: 0.92 }  // Ati-komal dha
+        ]
+    },
+    bhairavi: {
+        name: "🌙 Raga Bhairavi (Queen of Morning • All 4 Komal Swaras)",
+        rasa: "Karuna & Devotion • Sa re♭ ga♭ Ma Pa dha♭ ni♭",
+        allowed: [0, 1, 3, 5, 7, 8, 10],
+        ratios: { 0: 1.0, 1: 16/15, 3: 6/5, 5: 4/3, 7: 3/2, 8: 8/5, 10: 9/5 },
+        labels: { 0: "Sa (1/1)", 1: "re (16/15)", 3: "ga (6/5)", 5: "Ma (4/3)", 7: "Pa (3/2)", 8: "dha (8/5)", 10: "ni (9/5)" },
+        demoNotes: [
+            { startTick: 0,    durationTicks: 720, semitone: 0,  velocity: 0.95 },
+            { startTick: 960,  durationTicks: 720, semitone: 1,  velocity: 0.85 },
+            { startTick: 1920, durationTicks: 1440,semitone: 3,  velocity: 0.95 },
+            { startTick: 3840, durationTicks: 1440,semitone: 7,  velocity: 0.95 },
+            { startTick: 5760, durationTicks: 1440,semitone: 12, velocity: 0.90 }
+        ]
+    },
+    malkauns: {
+        name: "🌌 Raga Malkauns (Midnight Pentatonic • No Re, No Pa!)",
+        rasa: "Veera & Mystical • 5 Swaras Only: Sa ga♭ Ma dha♭ ni♭ (Re & Pa strictly locked!)",
+        allowed: [0, 3, 5, 8, 10],
+        ratios: { 0: 1.0, 3: 6/5, 5: 4/3, 8: 8/5, 10: 9/5 },
+        labels: { 0: "Sa (1/1)", 3: "ga (6/5)", 5: "Ma (4/3)", 8: "dha (8/5)", 10: "ni (9/5)" },
+        demoNotes: [
+            { startTick: 0,    durationTicks: 1200, semitone: 0,  velocity: 0.95 }, // Sa
+            { startTick: 1440, durationTicks: 1200, semitone: 3,  velocity: 0.90 }, // komal ga
+            { startTick: 2880, durationTicks: 1680, semitone: 5,  velocity: 0.98 }, // Ma (Vadi!)
+            { startTick: 4800, durationTicks: 1200, semitone: 8,  velocity: 0.90 }, // komal dha
+            { startTick: 6240, durationTicks: 1200, semitone: 10, velocity: 0.92 }  // komal ni
+        ]
+    },
+    bhoopali: {
+        name: "✨ Raga Bhoopali (Golden Pentatonic • Sa Re Ga Pa Dha)",
+        rasa: "Shanta & Joyful • 5 Swaras Only: Sa Re Ga Pa Dha (Ma & Ni strictly locked!)",
+        allowed: [0, 2, 4, 7, 9],
+        ratios: { 0: 1.0, 2: 9/8, 4: 5/4, 7: 3/2, 9: 5/3 },
+        labels: { 0: "Sa (1/1)", 2: "Re (9/8)", 4: "Ga (5/4)", 7: "Pa (3/2)", 9: "Dha (5/3)" },
+        demoNotes: [
+            { startTick: 0,    durationTicks: 960, semitone: 0,  velocity: 0.95 }, // Sa
+            { startTick: 960,  durationTicks: 960, semitone: 2,  velocity: 0.90 }, // Re
+            { startTick: 1920, durationTicks: 1680,semitone: 4,  velocity: 0.98 }, // Ga (Vadi!)
+            { startTick: 3840, durationTicks: 1680,semitone: 7,  velocity: 0.95 }, // Pa
+            { startTick: 5760, durationTicks: 1680,semitone: 9,  velocity: 0.92 }  // Dha
+        ]
+    },
+    todi: {
+        name: "🔥 Raga Miyan ki Todi (Late Morning • Ati-Komal re, ga, dha + Tivra Ma)",
+        rasa: "Deep Pathos & Majesty • Sa re♭ ga♭ Ma# Pa dha♭ Ni",
+        allowed: [0, 1, 3, 6, 7, 8, 11],
+        ratios: { 0: 1.0, 1: 256/243, 3: 32/27, 6: 45/32, 7: 3/2, 8: 128/81, 11: 15/8 },
+        labels: { 0: "Sa (1/1)", 1: "re-- (256/243)", 3: "ga-- (32/27)", 6: "Ma# (45/32)", 7: "Pa (3/2)", 8: "dha-- (128/81)", 11: "Ni (15/8)" },
+        demoNotes: [
+            { startTick: 0,    durationTicks: 960, semitone: 0, velocity: 0.95 },
+            { startTick: 960,  durationTicks: 960, semitone: 1, velocity: 0.92 },
+            { startTick: 1920, durationTicks: 1680,semitone: 3, velocity: 0.98 },
+            { startTick: 3840, durationTicks: 1440,semitone: 6, velocity: 0.90 },
+            { startTick: 5760, durationTicks: 1680,semitone: 7, velocity: 0.95 }
+        ]
+    },
+    darbari: {
+        name: "👑 Raga Darbari Kanada (Tansen's Midnight Court Raga)",
+        rasa: "Regal Gravity • Sa Re ga♭ Ma Pa dha♭ ni♭ (Deep Andolan on ga♭ & dha♭!)",
+        allowed: [0, 2, 3, 5, 7, 8, 10],
+        ratios: { 0: 1.0, 2: 9/8, 3: 32/27, 5: 4/3, 7: 3/2, 8: 128/81, 10: 16/9 },
+        labels: { 0: "Sa (1/1)", 2: "Re (9/8)", 3: "ga-- (32/27)", 5: "Ma (4/3)", 7: "Pa (3/2)", 8: "dha-- (128/81)", 10: "ni- (16/9)" },
+        demoNotes: [
+            { startTick: 0,    durationTicks: 1200, semitone: 2,  velocity: 0.95 }, // Re
+            { startTick: 1440, durationTicks: 1680, semitone: 3,  velocity: 0.98 }, // Ati-komal ga
+            { startTick: 3840, durationTicks: 1440, semitone: 0,  velocity: 0.95 }, // Sa
+            { startTick: 5760, durationTicks: 1680, semitone: -2, velocity: 0.92 }  // Mandra ni
+        ]
+    }
+}
+
 export default class extends Controller {
     static targets = [
         "canvas", "readout", "audioBtn", "stopBtn",
-        "seqPlayBtn", "seqRecBtn", "tuningBtn", "paramInput", "midiStatus", "swaraBtn"
+        "seqPlayBtn", "seqRecBtn", "tuningBtn",
+        "ragaSelect", "ragaInfo", "lockModeBtn",
+        "paramInput", "midiStatus", "swaraBtn"
     ]
 
     async connect() {
@@ -251,6 +368,8 @@ export default class extends Controller {
             { startTick: 5760, durationTicks: 960, semitone: 12, velocity: 0.90 }
         ]
         this.tuningMode = "shruti_just"
+        this.activeRagaKey  = "chromatic_free"
+        this.outOfScaleMode = "lock" // "lock" (block forbidden keys) or "snap" (quantize to nearest Raga note!)
 
         window.saanskaraOnImGuiParamChanged = (param, value) => {
             if (this.hasReadoutTarget) {
@@ -331,35 +450,115 @@ export default class extends Controller {
         this.seqRafId = requestAnimationFrame(step)
     }
 
+    // Switches Raga Preset: Locks out-of-scale Swara buttons, loads Raga Shruti map & seeds Raga phrase!
+    selectRagaPreset(e) {
+        const ragaKey = e?.currentTarget?.value || "chromatic_free"
+        this.activeRagaKey = ragaKey
+        const raga = RAGA_PRESETS[ragaKey] || RAGA_PRESETS.chromatic_free
+
+        if (this.hasRagaInfoTarget) {
+            this.ragaInfoTarget.textContent = raga.rasa
+        }
+
+        // Visually lock/disable forbidden (Varjya) Swara pads & highlight allowed Raga Swaras!
+        this.swaraBtnTargets.forEach((btn) => {
+            const semi = parseInt(btn.dataset.semitone, 10)
+            const degree = ((semi % 12) + 12) % 12
+            const isAllowed = raga.allowed.includes(degree)
+
+            btn.disabled = !isAllowed && this.outOfScaleMode === "lock"
+            btn.style.opacity = isAllowed ? "1.0" : "0.22"
+            btn.style.textDecoration = isAllowed ? "none" : "line-through"
+            btn.title = isAllowed
+                ? (raga.labels?.[degree] || "Allowed Swara")
+                : `Varjya Swara (Forbidden in ${raga.name})`
+        })
+
+        // Load the Raga's signature Pakad / Arohana phrase onto the 2-bar C99 MIDI timeline!
+        if (raga.demoNotes && this.wasm?._synth_seq_clear_notes) {
+            this.wasm._synth_seq_clear_notes()
+            this.recordedNotes = []
+            raga.demoNotes.forEach((dn) => {
+                const cIndex = this.wasm._synth_seq_add_note(dn.startTick, dn.durationTicks, dn.semitone, dn.velocity)
+                this.recordedNotes.push({ ...dn, cIndex })
+            })
+        }
+
+        if (this.hasReadoutTarget) {
+            this.readoutTarget.textContent = `🪕 ${raga.name}`
+        }
+    }
+
+    toggleOutOfScaleMode() {
+        this.outOfScaleMode = this.outOfScaleMode === "lock" ? "snap" : "lock"
+        if (this.hasLockModeBtnTarget) {
+            this.lockModeBtnTarget.textContent = this.outOfScaleMode === "lock"
+                ? "🔒 Out-of-Scale Keys: LOCKED"
+                : "🧲 Out-of-Scale Keys: AUTO-SNAP"
+        }
+        this.selectRagaPreset({ currentTarget: { value: this.activeRagaKey } })
+    }
+
+    // Validates or snaps a semitone against the active Raga's allowed Swaras!
+    resolveRagaSemitone(rawSemitone) {
+        const raga = RAGA_PRESETS[this.activeRagaKey] || RAGA_PRESETS.chromatic_free
+        const intSemi = Math.round(rawSemitone)
+        const octave  = Math.floor(intSemi / 12)
+        const degree  = ((intSemi % 12) + 12) % 12
+
+        if (raga.allowed.includes(degree)) {
+            return { allowed: true, semitone: intSemi, degree, octave }
+        }
+
+        // Out-of-scale key pressed!
+        if (this.outOfScaleMode === "lock") {
+            return { allowed: false, semitone: intSemi, degree, octave }
+        }
+
+        // In "snap" mode, quantize to the nearest allowed Swara degree in the Raga!
+        let bestDegree = raga.allowed[0]
+        let minDiff = 99
+        raga.allowed.forEach((d) => {
+            const diff = Math.abs(d - degree)
+            if (diff < minDiff) {
+                minDiff = diff
+                bestDegree = d
+            }
+        })
+        return { allowed: true, semitone: octave * 12 + bestDegree, degree: bestDegree, octave }
+    }
+
     // Computes exact frequency multiplier relative to SA (Hz) for Western 12-TET vs 22-Shruti Just Intonation!
     computePitchRatio(semitonesFromSa) {
         const totalSemis = semitonesFromSa + this.pitchBendSemitones
-        if (!this.tuningMode || this.tuningMode === "western_12tet") {
+        const raga = RAGA_PRESETS[this.activeRagaKey]
+
+        // 1. If Western 12-TET is explicitly selected AND we are in Chromatic mode:
+        if (this.tuningMode === "western_12tet" && (!raga || !raga.ratios)) {
             return {
                 ratio: Math.pow(2.0, totalSemis / 12.0),
                 centsDiff: 0.0,
-                ratioLabel: "12-TET"
+                ratioLabel: SWARA_NAMES[((Math.round(semitonesFromSa) % 12) + 12) % 12]
             }
         }
 
-        const profile = SHRUTI_PROFILES[this.tuningMode] || SHRUTI_PROFILES.shruti_just
         const intSemi = Math.round(semitonesFromSa)
         const octave  = Math.floor(intSemi / 12)
         const degree  = ((intSemi % 12) + 12) % 12
 
-        const baseRatio = profile.ratios[degree] * Math.pow(2.0, octave)
+        // 2. Use the active Raga's exact Shruti ratio if defined; otherwise fall back to SHRUTI_PROFILES
+        const profile = SHRUTI_PROFILES[this.tuningMode] || SHRUTI_PROFILES.shruti_just
+        const degreeRatio = (raga?.ratios && raga.ratios[degree]) ? raga.ratios[degree] : profile.ratios[degree]
+        const label = (raga?.labels && raga.labels[degree]) ? raga.labels[degree] : profile.names[degree]
+
+        const baseRatio  = degreeRatio * Math.pow(2.0, octave)
         const bendFactor = Math.pow(2.0, this.pitchBendSemitones / 12.0)
         const finalRatio = baseRatio * bendFactor
 
-        // Calculate exact cent difference from Western 12-TET so the user sees the Shruti microtone shift!
         const westernRatio = Math.pow(2.0, intSemi / 12.0)
         const centsDiff = 1200.0 * Math.log2(baseRatio / westernRatio)
 
-        return {
-            ratio: finalRatio,
-            centsDiff,
-            ratioLabel: profile.names[degree]
-        }
+        return { ratio: finalRatio, centsDiff, ratioLabel: label }
     }
 
     toggleTuningMode() {
@@ -476,7 +675,19 @@ export default class extends Controller {
         }
     }
 
-    async triggerSwaraSemitone(semitonesFromSa, velocity = 0.92, swaraLabel = null, sustain = true, fromSequencer = false) {
+    async triggerSwaraSemitone(rawSemitone, velocity = 0.92, swaraLabel = null, sustain = true, fromSequencer = false) {
+        const resolved = this.resolveRagaSemitone(rawSemitone)
+
+        // Block forbidden (Varjya) notes when in strict Lock mode!
+        if (!resolved.allowed) {
+            if (this.hasReadoutTarget) {
+                const forbiddenName = SWARA_NAMES[resolved.degree]
+                this.readoutTarget.textContent = `🚫 Varjya Swara '${forbiddenName}' Locked in this Raga!`
+            }
+            return
+        }
+
+        const semitonesFromSa = resolved.semitone
         await this.ensureAudioEngine()
         this.currentSemitone = semitonesFromSa
         const { ratio: pitchRatio, centsDiff, ratioLabel } = this.computePitchRatio(semitonesFromSa)
@@ -484,9 +695,8 @@ export default class extends Controller {
         this.wasm?._synth_trigger_pluck?.(velocity, pitchRatio)
         this.workletNode?.port.postMessage({ type: "pluck", velocity, pitchRatio, sustain })
 
-        // If REC is armed and the user played this note live, stamp it onto the C99 MIDI timeline!
         if (this.seqRecording && !fromSequencer && this.wasm?._synth_seq_add_note) {
-            const snappedTick = Math.round(this.playheadTick / 120) * 120 // Snap to 32nd-note (120 ticks)
+            const snappedTick = Math.round(this.playheadTick / 120) * 120
             const cIndex = this.wasm._synth_seq_add_note(snappedTick, 360, semitonesFromSa, velocity)
             if (cIndex >= 0) {
                 const noteObj = { startTick: snappedTick, durationTicks: 360, semitone: semitonesFromSa, velocity, cIndex }
@@ -495,19 +705,17 @@ export default class extends Controller {
             }
         }
 
-        const noteIndex = ((semitonesFromSa % 12) + 12) % 12
-        const label = swaraLabel || SWARA_NAMES[noteIndex]
         if (this.hasReadoutTarget) {
             const rootInput = this.paramInputTargets.find(i => i.dataset.paramKey === "root_hz")
             const baseHz = rootInput ? parseFloat(rootInput.value) : 261.63
             const actualHz = (baseHz * pitchRatio).toFixed(1)
-            const centStr = this.tuningMode === "western_12tet" ? "12-TET" : `${centsDiff >= 0 ? "+" : ""}${centsDiff.toFixed(1)}¢`
+            const centStr = `${centsDiff >= 0 ? "+" : ""}${centsDiff.toFixed(1)}¢`
             this.readoutTarget.textContent = `${this.seqRecording && !fromSequencer ? "🔴 " : ""}${ratioLabel} • ${actualHz}Hz (${centStr})`
         }
 
         this.swaraBtnTargets.forEach((btn) => {
             const btnSemi = parseInt(btn.dataset.semitone, 10)
-            btn.setAttribute("aria-pressed", btnSemi === semitonesFromSa ? "true" : "false")
+            btn.setAttribute("aria-pressed", btnSemi === resolved.degree ? "true" : "false")
         })
     }
 
