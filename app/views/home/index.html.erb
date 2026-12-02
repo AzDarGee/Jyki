@@ -786,6 +786,23 @@
                   class="theme-pill-btn">
             💾 Save Clip
           </button>
+          <!-- Download Standard .MID File (960 PPQN) -->
+          <button type="button"
+                  data-action="click->imgui-synth#downloadMidiFile"
+                  class="theme-pill-btn"
+                  title="Download as a standard 960-PPQN .mid file for any DAW!">
+            ⬇️ Export .MID
+          </button>
+
+          <!-- Record & Download 48kHz Stereo .WAV Audio -->
+          <button type="button"
+                  data-imgui-synth-target="wavRecBtn"
+                  data-action="click->imgui-synth#toggleWavRecording"
+                  class="theme-pill-btn"
+                  aria-pressed="false"
+                  title="Record live 48kHz stereo audio output directly to a .wav file!">
+            🎙️ Rec .WAV Audio
+          </button>
           <button type="button"
                   data-imgui-synth-target="audioBtn"
                   data-action="click->imgui-synth#toggleAudio"

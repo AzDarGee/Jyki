@@ -33,6 +33,8 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
     this.pLfo     = 0.0;
     this.pluckEnv = 0.0;
     this.tarabEnv = 0.8;
+    
+    this.recordingWav = false;
 
     this.port.onmessage = (e) => {
       const msg = e.data;
@@ -66,6 +68,8 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
         this.noteHeld    = false;
         this.pluckEnv    = 0.0;
         this.tarabEnv    = 0.0;
+      } else if (msg.type === "rec_wav") {
+        this.recordingWav = Boolean(msg.active);
       }
     };
   }
@@ -145,6 +149,10 @@ class SaanskaraSitarProcessor extends AudioWorkletProcessor {
       outL[i] = sample;
       if (outR) outR[i] = sample;
     }
+    
+    if (this.recordingWav) {
+      this.port.postMessage({ type: "wav_chunk", samples: outL.slice(0) });
+    }   
 
     return true;
   }
@@ -341,7 +349,8 @@ export default class extends Controller {
         "seqPlayBtn", "seqRecBtn", "tuningBtn",
         "ragaSelect", "ragaInfo", "lockModeBtn",
         "paramInput", "midiStatus", "swaraBtn",
-        "bpmInput", "loopBarsSelect", "metronomeBtn"
+        "bpmInput", "loopBarsSelect", "metronomeBtn",
+        "wavRecBtn"
     ]
 
     async connect() {
@@ -376,6 +385,9 @@ export default class extends Controller {
         this.seqBpm = 120.0
         this.metronomeEnabled = false
         this.tapTimes = []
+
+        this.isRecordingWav = false
+        this.wavChunks      = []
 
         // Syncs when user clicks inside the C99 MIDI Timeline to stamp or delete a note!
         window.saanskaraOnCanvasNoteAction = (action, cIndex, startTick, durationTicks, semitone) => {
@@ -431,7 +443,172 @@ export default class extends Controller {
     }
 
     // ==========================================================================
-    // 🎹 LIVE 2-BAR MIDI CLIP RECORDER & SEQUENCER ENGINE (960 PPQN)
+    // 1. EXPORT STANDARD BINARY `.mid` FILE (SMF Format 0 @ 960 PPQN + BPM!)
+    // ==========================================================================
+    downloadMidiFile() {
+        if (!this.recordedNotes || this.recordedNotes.length === 0) {
+            if (this.hasReadoutTarget) this.readoutTarget.textContent = "⚠️ No MIDI notes to export!"
+            return
+        }
+
+        // Helper: Encode integer as MIDI Variable-Length Quantity (VLQ)
+        const toVlq = (val) => {
+            let buffer = val & 0x7f
+            const bytes = []
+            while ((val >>= 7) > 0) {
+                buffer <<= 8
+                buffer |= ((val & 0x7f) | 0x80)
+            }
+            while (true) {
+                bytes.push(buffer & 0xff)
+                if (buffer & 0x80) buffer >>= 8
+                else break
+            }
+            return bytes
+        }
+
+        // Build chronological list of Note-On (0x90) and Note-Off (0x80) events
+        const rawEvents = []
+        this.recordedNotes.forEach((n) => {
+            const midiNote = Math.min(127, Math.max(0, this.midiRootNote + n.semitone))
+            const vel      = Math.min(127, Math.max(1, Math.round((n.velocity || 0.9) * 127)))
+            const start    = Math.max(0, Math.round(n.startTick))
+            const end      = start + Math.max(60, Math.round(n.durationTicks))
+
+            rawEvents.push({ tick: start, bytes: [0x90, midiNote, vel] })
+            rawEvents.push({ tick: end,   bytes: [0x80, midiNote, 0x00] })
+        })
+        rawEvents.sort((a, b) => a.tick - b.tick || a.bytes[0] - b.bytes[0])
+
+        const trackBytes = []
+
+        // Meta Event 1: Tempo (Microseconds per Quarter Note = 60,000,000 / BPM)
+        const mpqn = Math.round(60000000 / (this.seqBpm || 120))
+        trackBytes.push(0x00, 0xff, 0x51, 0x03, (mpqn >> 16) & 0xff, (mpqn >> 8) & 0xff, mpqn & 0xff)
+
+        // Encode all Note On / Note Off delta ticks
+        let lastTick = 0
+        rawEvents.forEach((ev) => {
+            const delta = Math.max(0, ev.tick - lastTick)
+            lastTick = ev.tick
+            trackBytes.push(...toVlq(delta), ...ev.bytes)
+        })
+
+        // Meta Event 2: End of Track (at end of loopTicks)
+        const endDelta = Math.max(0, this.loopTicks - lastTick)
+        trackBytes.push(...toVlq(endDelta), 0xff, 0x2f, 0x00)
+
+        // Assemble MThd (Header: Format 0, 1 Track, 960 PPQN = 0x03C0) + MTrk
+        const tLen = trackBytes.length
+        const smf = new Uint8Array([
+            0x4d, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06, // "MThd" + length 6
+            0x00, 0x00,                                     // Format 0
+            0x00, 0x01,                                     // 1 Track
+            0x03, 0xc0,                                     // 960 PPQN (0x03C0)
+            0x4d, 0x54, 0x72, 0x6b,                         // "MTrk"
+            (tLen >> 24) & 0xff, (tLen >> 16) & 0xff, (tLen >> 8) & 0xff, tLen & 0xff,
+            ...trackBytes
+        ])
+
+        const blob = new Blob([smf], { type: "audio/midi" })
+        const url  = URL.createObjectURL(blob)
+        const a    = document.createElement("a")
+        a.href     = url
+        a.download = `saanskara_${this.activeRagaKey || "raga"}_${this.seqBpm}bpm_${this.loopBars}bars.mid`
+        a.click()
+        URL.revokeObjectURL(url)
+
+        if (this.hasReadoutTarget) {
+            this.readoutTarget.textContent = `⬇️ Downloaded .MID (${this.recordedNotes.length} notes @ ${this.seqBpm} BPM)`
+        }
+    }
+
+    // ==========================================================================
+    // 2. RECORD & DOWNLOAD UNCOMPRESSED 48kHz STEREO `.WAV` AUDIO!
+    // ==========================================================================
+    async toggleWavRecording() {
+        await this.ensureAudioEngine()
+
+        if (!this.isRecordingWav) {
+            this.wavChunks = []
+            this.isRecordingWav = true
+            this.workletNode?.port.postMessage({ type: "rec_wav", active: true })
+            if (this.hasWavRecBtnTarget) {
+                this.wavRecBtnTarget.textContent = "⏹ Stop & Download .WAV"
+                this.wavRecBtnTarget.setAttribute("aria-pressed", "true")
+            }
+            if (this.hasReadoutTarget) {
+                this.readoutTarget.textContent = "🔴 Recording 48kHz Stereo .WAV Audio..."
+            }
+        } else {
+            this.isRecordingWav = false
+            this.workletNode?.port.postMessage({ type: "rec_wav", active: false })
+            if (this.hasWavRecBtnTarget) {
+                this.wavRecBtnTarget.textContent = "🎙️ Rec .WAV Audio"
+                this.wavRecBtnTarget.setAttribute("aria-pressed", "false")
+            }
+            this.encodeAndDownloadWav()
+        }
+    }
+
+    encodeAndDownloadWav() {
+        const totalFrames = this.wavChunks.reduce((acc, c) => acc + c.length, 0)
+        if (totalFrames === 0) return
+
+        const sampleRate  = this.audioCtx?.sampleRate || 48000
+        const numChannels = 2
+        const bytesPerSample = 2 // 16-bit PCM
+        const dataSize    = totalFrames * numChannels * bytesPerSample
+        const buffer      = new ArrayBuffer(44 + dataSize)
+        const view        = new DataView(buffer)
+
+        const writeStr = (offset, str) => {
+            for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i))
+        }
+
+        // 44-Byte RIFF WAVE Header
+        writeStr(0, "RIFF")
+        view.setUint32(4, 36 + dataSize, true)
+        writeStr(8, "WAVE")
+        writeStr(12, "fmt ")
+        view.setUint32(16, 16, true) // PCM chunk size
+        view.setUint16(20, 1, true)  // PCM format = 1
+        view.setUint16(22, numChannels, true)
+        view.setUint32(24, sampleRate, true)
+        view.setUint32(28, sampleRate * numChannels * bytesPerSample, true)
+        view.setUint16(32, numChannels * bytesPerSample, true)
+        view.setUint16(34, 16, true) // 16-bit
+        writeStr(36, "data")
+        view.setUint32(40, dataSize, true)
+
+        let offset = 44
+        this.wavChunks.forEach((chunk) => {
+            for (let i = 0; i < chunk.length; i++) {
+                const s = Math.max(-1.0, Math.min(1.0, chunk[i]))
+                const pcm16 = s < 0 ? s * 0x8000 : s * 0x7fff
+                view.setInt16(offset, pcm16, true)     // Left
+                view.setInt16(offset + 2, pcm16, true) // Right
+                offset += 4
+            }
+        })
+
+        const blob = new Blob([buffer], { type: "audio/wav" })
+        const url  = URL.createObjectURL(blob)
+        const a    = document.createElement("a")
+        const durationSec = (totalFrames / sampleRate).toFixed(1)
+        a.href     = url
+        a.download = `saanskara_${this.activeRagaKey || "sitar"}_${this.seqBpm}bpm_${durationSec}s.wav`
+        a.click()
+        URL.revokeObjectURL(url)
+        this.wavChunks = []
+
+        if (this.hasReadoutTarget) {
+            this.readoutTarget.textContent = `⬇️ Downloaded 48kHz .WAV (${durationSec}s stereo)`
+        }
+    }
+
+    // ==========================================================================
+    // 🎹 LIVE 16-BAR MIDI CLIP RECORDER & SEQUENCER ENGINE (960 PPQN)
     // ==========================================================================
     startSequencerLoop() {
         const step = (now) => {
@@ -745,7 +922,7 @@ export default class extends Controller {
             bubbles: true,
             detail: {
                 name: `Jawari Raga Phrase (${events.length} notes)`,
-                length_ticks: LOOP_TICKS,
+                length_ticks: this.loopTicks,
                 note_count: events.length,
                 events_jsonb: events
             }
@@ -1019,6 +1196,11 @@ export default class extends Controller {
                     outputChannelCount: [2]
                 })
                 this.workletNode.connect(this.audioCtx.destination)
+                this.workletNode.port.onmessage = (e) => {
+                    if (e.data?.type === "wav_chunk" && this.isRecordingWav) {
+                        this.wavChunks.push(e.data.samples)
+                    }
+                }
                 this.workletNode.port.postMessage({ type: "drone", active: this.droneEnabled })
             })
         }
