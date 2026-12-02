@@ -744,7 +744,7 @@
     </div>
     <!-- SAANSKARA DEAR IMGUI + IMPLOT + IMGUI-KNOBS WASM RACK -->
     <div class="daw-panel mt-4 sm:mt-6 min-w-0" data-controller="imgui-synth">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div class="flow flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h2 class="text-sm font-bold uppercase tracking-wider">
             🪕 Saanskara Sitar Synth, Scope &amp; 2-Bar MIDI Clip Recorder
@@ -754,13 +754,20 @@
           </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flow flex-wrap items-center gap-1.5">
           <button type="button"
                   data-imgui-synth-target="seqPlayBtn"
                   data-action="click->imgui-synth#toggleSeqPlay"
                   class="theme-pill-btn"
                   aria-pressed="false">
             ▶ Play Loop
+          </button>
+          <button type="button"
+                  data-imgui-synth-target="tuningBtn"
+                  data-action="click->imgui-synth#toggleTuningMode"
+                  class="theme-pill-btn"
+                  aria-pressed="true">
+            🕉️ Scale: 22-Shruti Just (5/4 • 3/2)
           </button>
           <button type="button"
                   data-imgui-synth-target="seqRecBtn"

@@ -175,10 +175,55 @@ const KEYBOARD_SWARA_MAP = {
 const SWARA_NAMES = ["Sa", "re", "Re", "ga", "Ga", "Ma", "Ma#", "Pa", "dha", "Dha", "ni", "Ni"]
 const LOOP_TICKS = 7680 // 2 Bars @ 960 PPQN
 
+// The 12 Primary Swara Just-Intonation Ratios + 22-Shruti Microtonal Variants (Relative to Sa = 1/1)
+const SHRUTI_PROFILES = {
+    // 1. Standard Shuddha / Bilawal / Yaman 22-Shruti Just Intonation (Harmonic Series Purity)
+    shruti_just: {
+        label: "🕉️ 22-Shruti Just (Swayambhu)",
+        paRatio: 1.5, // Exact 3/2 Pancham
+        ratios: [
+            1.0,        // 0:  Sa          (1/1    •   0.0 cents • Chandovati)
+            16 / 15,    // 1:  komal re    (16/15  • 111.7 cents • Roudri)
+            9 / 8,      // 2:  Shuddha Re  (9/8    • 203.9 cents • Ratika)
+            6 / 5,      // 3:  komal ga    (6/5    • 315.6 cents • Krodha)
+            5 / 4,      // 4:  Shuddha Ga  (5/4    • 386.3 cents • Antara Ga — 14c flatter than 12-TET!)
+            4 / 3,      // 5:  Shuddha Ma  (4/3    • 498.0 cents • Sarvasaha)
+            45 / 32,    // 6:  Tivra Ma    (45/32  • 590.2 cents • Tivra)
+            3 / 2,      // 7:  Pa          (3/2    • 702.0 cents • मार्जनी / Marjani)
+            8 / 5,      // 8:  komal dha   (8/5    • 813.7 cents • Hradayonmulini)
+            5 / 3,      // 9:  Shuddha Dha (5/3    • 884.4 cents • Madanti — 16c flatter than 12-TET!)
+            9 / 5,      // 10: komal ni    (9/5    • 1017.6 cents • Rohini)
+            15 / 8      // 11: Shuddha Ni  (15/8   • 1088.3 cents • Kakali Ni)
+        ],
+        names: ["Sa (1/1)", "re (16/15)", "Re (9/8)", "ga (6/5)", "Ga (5/4)", "Ma (4/3)", "Ma# (45/32)", "Pa (3/2)", "dha (8/5)", "Dha (5/3)", "ni (9/5)", "Ni (15/8)"]
+    },
+
+    // 2. Ati-Komal / Bhairavi / Todi Deep Shruti Profile (Activates the other 10 Shrutis of the 22!)
+    shruti_deep: {
+        label: "🌙 22-Shruti Ati-Komal (Bhairavi/Todi)",
+        paRatio: 1.5,
+        ratios: [
+            1.0,        // 0:  Sa          (1/1)
+            256 / 243,  // 1:  ati-komal re(256/243 •  90.2 cents • Dayavati)
+            10 / 9,     // 2:  low Shuddha Re (10/9 • 182.4 cents • Ranjani)
+            32 / 27,    // 3:  ati-komal ga(32/27   • 294.1 cents • Raudri Ga)
+            81 / 64,    // 4:  Tivra Ga    (81/64   • 407.8 cents • Cyuti Ga)
+            27 / 20,    // 5:  Tivra Shuddha Ma (27/20 • 519.5 cents)
+            729 / 512,  // 6:  Ati-Tivra Ma(729/512 • 611.7 cents)
+            3 / 2,      // 7:  Pa          (3/2     • 702.0 cents)
+            128 / 81,   // 8:  ati-komal dha (128/81• 792.2 cents • Sandipani)
+            27 / 16,    // 9:  Tivra Dha   (27/16   • 905.9 cents • Ramya)
+            16 / 9,     // 10: low komal ni(16/9    • 996.1 cents • Ugra)
+            243 / 128   // 11: Tivra Ni    (243/128 • 1109.8 cents • Kshobhini)
+        ],
+        names: ["Sa (1/1)", "re-- (256/243)", "Re- (10/9)", "ga-- (32/27)", "Ga+ (81/64)", "Ma+ (27/20)", "Ma++ (729/512)", "Pa (3/2)", "dha-- (128/81)", "Dha+ (27/16)", "ni- (16/9)", "Ni+ (243/128)"]
+    }
+}
+
 export default class extends Controller {
     static targets = [
         "canvas", "readout", "audioBtn", "stopBtn",
-        "seqPlayBtn", "seqRecBtn", "paramInput", "midiStatus", "swaraBtn"
+        "seqPlayBtn", "seqRecBtn", "tuningBtn", "paramInput", "midiStatus", "swaraBtn"
     ]
 
     async connect() {
@@ -205,6 +250,7 @@ export default class extends Controller {
             { startTick: 3840, durationTicks: 960, semitone: 7,  velocity: 0.95 },
             { startTick: 5760, durationTicks: 960, semitone: 12, velocity: 0.90 }
         ]
+        this.tuningMode = "shruti_just"
 
         window.saanskaraOnImGuiParamChanged = (param, value) => {
             if (this.hasReadoutTarget) {
@@ -283,6 +329,63 @@ export default class extends Controller {
             this.seqRafId = requestAnimationFrame(step)
         }
         this.seqRafId = requestAnimationFrame(step)
+    }
+
+    // Computes exact frequency multiplier relative to SA (Hz) for Western 12-TET vs 22-Shruti Just Intonation!
+    computePitchRatio(semitonesFromSa) {
+        const totalSemis = semitonesFromSa + this.pitchBendSemitones
+        if (!this.tuningMode || this.tuningMode === "western_12tet") {
+            return {
+                ratio: Math.pow(2.0, totalSemis / 12.0),
+                centsDiff: 0.0,
+                ratioLabel: "12-TET"
+            }
+        }
+
+        const profile = SHRUTI_PROFILES[this.tuningMode] || SHRUTI_PROFILES.shruti_just
+        const intSemi = Math.round(semitonesFromSa)
+        const octave  = Math.floor(intSemi / 12)
+        const degree  = ((intSemi % 12) + 12) % 12
+
+        const baseRatio = profile.ratios[degree] * Math.pow(2.0, octave)
+        const bendFactor = Math.pow(2.0, this.pitchBendSemitones / 12.0)
+        const finalRatio = baseRatio * bendFactor
+
+        // Calculate exact cent difference from Western 12-TET so the user sees the Shruti microtone shift!
+        const westernRatio = Math.pow(2.0, intSemi / 12.0)
+        const centsDiff = 1200.0 * Math.log2(baseRatio / westernRatio)
+
+        return {
+            ratio: finalRatio,
+            centsDiff,
+            ratioLabel: profile.names[degree]
+        }
+    }
+
+    toggleTuningMode() {
+        const modes = ["shruti_just", "shruti_deep", "western_12tet"]
+        const nextIdx = (modes.indexOf(this.tuningMode || "shruti_just") + 1) % modes.length
+        this.tuningMode = modes[nextIdx]
+
+        if (this.hasTuningBtnTarget) {
+            const labels = {
+                shruti_just:   "🕉️ Scale: 22-Shruti Just (5/4 • 3/2)",
+                shruti_deep:   "🌙 Scale: 22-Shruti Ati-Komal (Bhairavi)",
+                western_12tet: "🎹 Scale: Western 12-TET (Equal)"
+            }
+            this.tuningBtnTarget.textContent = labels[this.tuningMode]
+            this.tuningBtnTarget.setAttribute("aria-pressed", this.tuningMode !== "western_12tet" ? "true" : "false")
+        }
+
+        // Immediately re-tune the currently ringing note so you hear the Shruti lock in live!
+        const { ratio, centsDiff, ratioLabel } = this.computePitchRatio(this.currentSemitone || 0)
+        this.wasm?._synth_trigger_pluck?.(0.65, ratio)
+        this.workletNode?.port.postMessage({ type: "pitch_bend", pitchRatio: ratio })
+
+        if (this.hasReadoutTarget) {
+            const sign = centsDiff >= 0 ? "+" : ""
+            this.readoutTarget.textContent = `${ratioLabel} (${sign}${centsDiff.toFixed(1)}¢ vs 12-TET)`
+        }
     }
 
     async toggleSeqPlay() {
@@ -376,8 +479,7 @@ export default class extends Controller {
     async triggerSwaraSemitone(semitonesFromSa, velocity = 0.92, swaraLabel = null, sustain = true, fromSequencer = false) {
         await this.ensureAudioEngine()
         this.currentSemitone = semitonesFromSa
-        const totalSemis = semitonesFromSa + this.pitchBendSemitones
-        const pitchRatio = Math.pow(2.0, totalSemis / 12.0)
+        const { ratio: pitchRatio, centsDiff, ratioLabel } = this.computePitchRatio(semitonesFromSa)
 
         this.wasm?._synth_trigger_pluck?.(velocity, pitchRatio)
         this.workletNode?.port.postMessage({ type: "pluck", velocity, pitchRatio, sustain })
@@ -397,9 +499,10 @@ export default class extends Controller {
         const label = swaraLabel || SWARA_NAMES[noteIndex]
         if (this.hasReadoutTarget) {
             const rootInput = this.paramInputTargets.find(i => i.dataset.paramKey === "root_hz")
-            const baseHz = rootInput ? parseFloat(rootInput.value) : 240.0
+            const baseHz = rootInput ? parseFloat(rootInput.value) : 261.63
             const actualHz = (baseHz * pitchRatio).toFixed(1)
-            this.readoutTarget.textContent = `${this.seqRecording && !fromSequencer ? "🔴 REC " : ""}Swara: ${label} (${semitonesFromSa >= 0 ? "+" : ""}${semitonesFromSa}st • ${actualHz}Hz)`
+            const centStr = this.tuningMode === "western_12tet" ? "12-TET" : `${centsDiff >= 0 ? "+" : ""}${centsDiff.toFixed(1)}¢`
+            this.readoutTarget.textContent = `${this.seqRecording && !fromSequencer ? "🔴 " : ""}${ratioLabel} • ${actualHz}Hz (${centStr})`
         }
 
         this.swaraBtnTargets.forEach((btn) => {
