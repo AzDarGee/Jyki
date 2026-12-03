@@ -763,6 +763,13 @@
             ▶ Play Loop
           </button>
           <button type="button"
+                  data-imgui-synth-target="stopBtn"
+                  data-action="click->imgui-synth#stopAudio"
+                  class="theme-pill-btn"
+                  style="border-color: var(--saanskara-accent-alert); color: var(--saanskara-accent-alert)">
+            ⏹ Stop [Esc]
+          </button>
+          <button type="button"
                   data-imgui-synth-target="tuningBtn"
                   data-action="click->imgui-synth#toggleTuningMode"
                   class="theme-pill-btn"
@@ -810,18 +817,13 @@
                   aria-pressed="true">
             🔊 Drone: ON
           </button>
-          <button type="button"
-                  data-imgui-synth-target="stopBtn"
-                  data-action="click->imgui-synth#stopAudio"
-                  class="theme-pill-btn"
-                  style="border-color: var(--saanskara-accent-alert); color: var(--saanskara-accent-alert)">
-            ⏹ Stop [Esc]
-          </button>
-          <span data-imgui-synth-target="readout"
-                class="px-2.5 py-1 rounded font-mono text-xs"
-                style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary)">
-                root_hz: 240Hz
-          </span>
+          <div class="flow mt-2">
+            <span data-imgui-synth-target="readout"
+                  class="px-2.5 py-1 rounded font-mono text-xs"
+                  style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary)">
+                  root_hz: 240Hz
+            </span>
+          </div>
         </div>
       </div>
 
