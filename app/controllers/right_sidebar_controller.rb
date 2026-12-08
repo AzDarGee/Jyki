@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class RightSidebarController < ApplicationController
+  before_action :authenticate_user!
+
   # POST /studio_chat_messages — Append new project room or DM message via Turbo Stream + Solid Cable + StudioSyncChannel
   def create_message
     msg_params = params.expect(chat_message: [ :body, :room_type, :recipient_handle, :sender_name ])

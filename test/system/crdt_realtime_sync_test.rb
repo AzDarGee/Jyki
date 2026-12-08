@@ -6,7 +6,7 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
   self.fixture_table_names = []
 
   teardown do
-    [ :peer_a, :peer_b ].each do |sess|
+    [ :peer_a, :peer_b, :guest ].each do |sess|
       Capybara.using_session(sess) { visit "about:blank" }
     rescue StandardError
       nil
@@ -15,19 +15,47 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
     Project.where(slug: "saanskara-raga-session").destroy_all
     CrdtBranch.where("name LIKE ? OR name LIKE ?", "realtime-%", "snapshot-%").destroy_all
     StudioChatMessage.where("body LIKE ?", "CRDT live%").destroy_all
+    User.where(username: [ "sync_peer_a", "sync_peer_b" ]).destroy_all
   end
 
   test "syncs all edits in real time between two live browsers on Workstation view" do
+    user_a = User.create!(
+      username: "sync_peer_a",
+      email: "sync_peer_a@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+    user_b = User.create!(
+      username: "sync_peer_b",
+      email: "sync_peer_b@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+
     # Warm up workstation seed cleanly before opening parallel sessions
     Capybara.using_session(:peer_a) do
+      sign_in_via_drawer(user_a.email, "password123")
       visit workstation_url
       assert_selector "#jaku_workstation[data-crdt-connected='true']", wait: 10
+      assert_selector "#jyki_right_sidebar"
     end
 
     Capybara.using_session(:peer_b) do
+      sign_in_via_drawer(user_b.email, "password123")
       visit workstation_url
       assert_selector "#jaku_workstation[data-crdt-connected='true']", wait: 10
       assert_selector "#jaku_workstation[data-crdt-peer-count='2']", wait: 10
+      assert_selector "#jyki_right_sidebar"
+    end
+
+    # Open an anonymous guest session: must NOT see right-side drawer and must NOT be affected by Peer A/B edits
+    Capybara.using_session(:guest) do
+      visit workstation_url
+      assert_no_selector "#jyki_right_sidebar"
+      assert_no_selector "[data-zone='utility-rail']"
+      assert_equal "128", find("[data-workstation-target='bpmDisplay']").text
     end
 
     Capybara.using_session(:peer_a) do
@@ -37,7 +65,7 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
       find("[data-workstation-target='bpmDisplay']").click
       assert_equal "132", find("[data-workstation-target='bpmDisplay']").text
 
-      # 2. Switch Theme (midnight -> saffron)
+      # 2. Switch Theme (midnight -> saffron) — must stay local to Peer A and NOT change Peer B's theme!
       find("[data-workstation-target='themeButton']").click
       assert_selector "#jaku_workstation[data-theme='saffron']"
 
@@ -67,14 +95,25 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
       assert_selector "#jaku-daw-timeline-canvas[data-clip-count='#{@initial_clip_count + 1}']", wait: 5
     end
 
-    # Verify Peer B received BPM, Theme, Mute, Gain, Snap, and Clip changes in real time (NO reload!)
+    # Verify Peer B received BPM, Mute, Gain, Snap, and Clip changes in real time (NO reload!),
+    # while keeping Peer B's own theme ("midnight") untouched!
     Capybara.using_session(:peer_b) do
       assert_selector "[data-workstation-target='bpmDisplay']", text: "132", wait: 8
-      assert_selector "#jaku_workstation[data-theme='saffron']", wait: 8
+      assert_selector "#jaku_workstation[data-theme='midnight']"
       assert_selector "#track_header_row_#{@first_track_id} button[data-flag='muted'][aria-pressed='true']", wait: 8
       assert_selector "[data-mixer-target='headerGainReadout'][data-track-id='#{@first_track_id}']", text: "-6.0 dB", wait: 8
       assert_selector "[data-workstation-target='snapToggleButton'][aria-pressed='false']", wait: 8
       assert_selector "#jaku-daw-timeline-canvas[data-clip-count='#{@initial_clip_count + 1}']", wait: 8
+    end
+
+    # Verify anonymous guest session was NOT affected by Peer A's live edits (neither live nor after reload!)
+    Capybara.using_session(:guest) do
+      assert_equal "128", find("[data-workstation-target='bpmDisplay']").text
+      assert_selector "#jaku_workstation[data-theme='midnight']"
+      assert_no_selector "#jyki_right_sidebar"
+      visit workstation_url
+      assert_equal "128", find("[data-workstation-target='bpmDisplay']").text
+      assert_no_selector "#jyki_right_sidebar"
     end
 
     # 6. Add Track & Delete Track real-time sync
@@ -244,4 +283,16 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
       assert_equal @snapshot_branch, find("[data-crdt-sync-target='branchSelect']").value
     end
   end
+
+  private
+
+    def sign_in_via_drawer(email, password)
+      visit workstation_url
+      find("#top_bar_auth_badge button").click
+      find("#studio_auth_drawer button", text: "Sign In (Existing)").click
+      fill_in "signin_user_login", with: email
+      fill_in "signin_user_password", with: password
+      click_button "Sign In to Studio Matrix"
+      assert_selector "#top_bar_auth_badge", text: "@", wait: 8
+    end
 end

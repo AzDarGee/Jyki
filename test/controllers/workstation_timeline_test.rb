@@ -52,6 +52,7 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
   end
 
   test "persists timeline clips, markers, and total_bars far beyond bar 256 for infinite timeline" do
+    sign_in @user
     get workstation_url
     assert_response :success
     project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
@@ -210,6 +211,7 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
   end
 
   test "timeline updates write per-field CRDT HLC watermarks and reject stale concurrent overwrites" do
+    sign_in @user
     get workstation_url
     assert_response :success
     project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
@@ -270,6 +272,7 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     patch workstation_ui_state_url, params: {
       project_uuid: project.uuid,
       ui_state: {
+        theme: "saffron",
         mixer_open: false,
         auto_lanes: false,
         master_audio_sync: false,
@@ -279,13 +282,15 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     }, as: :json
     assert_response :success
     body = JSON.parse(response.body)
+    assert_equal "saffron", body.dig("ui_state", "theme")
     assert_equal false, body.dig("ui_state", "mixer_open")
     assert_equal false, body.dig("ui_state", "auto_lanes")
     assert_equal false, body.dig("ui_state", "master_audio_sync")
 
-    # Reload for User A -> renders mixer hidden, automation OFF, master audio de-synced
+    # Reload for User A -> renders saffron theme, mixer hidden, automation OFF, master audio de-synced
     get workstation_url
     assert_response :success
+    assert_select "#jaku_workstation[data-theme='saffron'][data-workstation-theme-value='saffron']"
     assert_select "#jaku_workstation[data-workstation-mixer-open-value='false']"
     assert_select "#jaku_workstation[data-workstation-auto-lanes-value='false']"
     assert_select "#jaku_workstation[data-workstation-master-audio-sync-value='false']"
@@ -293,11 +298,12 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     assert_select "button[data-workstation-target='autoLanesButton'][aria-pressed='false']"
     assert_select "button[data-workstation-target='masterAudioSyncButton'][aria-pressed='false']"
 
-    # User B signs in -> still sees default mixer OPEN, automation ON, master audio SYNCED!
+    # User B signs in -> still sees default midnight theme, mixer OPEN, automation ON, master audio SYNCED!
     sign_out @user
     sign_in user_b
     get workstation_url
     assert_response :success
+    assert_select "#jaku_workstation[data-theme='midnight'][data-workstation-theme-value='midnight']"
     assert_select "#jaku_workstation[data-workstation-mixer-open-value='true']"
     assert_select "#jaku_workstation[data-workstation-auto-lanes-value='true']"
     assert_select "#jaku_workstation[data-workstation-master-audio-sync-value='true']"

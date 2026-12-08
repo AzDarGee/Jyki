@@ -476,3 +476,58 @@ test("buildTimelineScene renders clipSelection highlight, hover range guide, mul
   assert.ok(scene.texts.some((t) => t.text.includes("↻ 3×")), "Stretched clip should show loop repeat count")
   assert.ok(scene.texts.some((t) => t.text.includes("1.50b")), "Selected clip portion should render duration badge")
 })
+
+test("hitTestTimeline and buildTimelineScene support multi-clip overlapped clipSelection ranges", () => {
+  const tracks = [
+    {
+      id: 1,
+      name: "01. Audio",
+      kind: "audio",
+      clips: [ { id: "c1", title: "Kick", kind: "audio", startBar: 1.0, lengthBars: 4.0 } ],
+      automation: []
+    },
+    {
+      id: 2,
+      name: "02. MIDI",
+      kind: "midi",
+      clips: [ { id: "c2", title: "Keys", kind: "midi", startBar: 2.0, lengthBars: 5.0 } ],
+      automation: []
+    }
+  ]
+  const clipSelection = {
+    clipId: "c1",
+    trackId: 1,
+    trackIndex: 0,
+    startBar: 2.5,
+    endBar: 5.5,
+    ranges: [
+      { clipId: "c1", trackId: 1, trackIndex: 0, startBar: 2.5, endBar: 5.0 },
+      { clipId: "c2", trackId: 2, trackIndex: 1, startBar: 3.0, endBar: 5.5 }
+    ]
+  }
+  const state = {
+    width: 900,
+    height: 300,
+    rulerHeight: 28,
+    laneHeight: 68,
+    zoom: 100,
+    scrollX: 0,
+    scrollY: 0,
+    beatsPerBar: 4,
+    totalBars: 16,
+    tracks,
+    autoLanes: false,
+    selectedClipIds: new Set([ "c1", "c2" ]),
+    clipSelection
+  }
+
+  // Track 2 clip (laneTop = 28 + 68 = 96, range zone y = 130) start handle at bar 3.0 (x = 136), end at bar 5.5 (x = 306)
+  assert.equal(geom.hitTestTimeline(136, 130, state).kind, "clip-range-start")
+  assert.equal(geom.hitTestTimeline(306, 130, state).kind, "clip-range-end")
+
+  const scene = new sceneMod.TimelineScene(1024)
+  const theme = sceneMod.resolveThemeTokens(null)
+  sceneMod.buildTimelineScene(scene, state, theme)
+  const durationBadges = scene.texts.filter((t) => t.text === "2.50b")
+  assert.equal(durationBadges.length, 2, "Both selected clips should render their exact 2.50b overlapped range badge")
+})

@@ -2,6 +2,7 @@
 
 class WorkstationController < ApplicationController
   before_action :set_isolation_headers
+  before_action :authenticate_user!, only: [ :ai_analysis ]
   before_action :load_workstation_state, only: [ :index ]
 
   WORKSTATION_PROJECT_NAME = "Jaku Workstation Session"
@@ -114,10 +115,36 @@ class WorkstationController < ApplicationController
   end
 
   def create_track
-    project = ensure_workstation_project!
     track_params = params.expect(track: [ :kind, :name ])
     kind = track_params[:kind].to_s.downcase
     kind = "audio" unless [ "audio", "midi", "bus" ].include?(kind)
+
+    unless user_signed_in?
+      next_index = (params[:current_count].presence || (DEFAULT_WORKSTATION_TRACKS.size + 1)).to_i
+      collapsed = ActiveModel::Type::Boolean.new.cast(params[:collapsed])
+      @new_track = build_guest_track_hash(kind: kind, name: track_params[:name], display_index: next_index)
+
+      respond_to do |format|
+        format.turbo_stream do
+          render turbo_stream: [
+            turbo_stream.append(
+              "track_headers_list",
+              partial: "workstation/track_header_row",
+              locals: { track: @new_track, collapsed: collapsed }
+            ),
+            turbo_stream.append(
+              "mixer_channels_list",
+              partial: "workstation/mixer_channel_card",
+              locals: { track: @new_track }
+            )
+          ]
+        end
+        format.json { render json: { status: "local_only", scope: "guest", track: @new_track, collapsed: collapsed }, status: :created }
+      end
+      return
+    end
+
+    project = ensure_workstation_project!
 
     next_pos = (project.tracks.maximum(:position) || -1) + 1
     next_index = (params[:current_count].presence || (project.tracks.count + 1)).to_i
@@ -198,6 +225,21 @@ class WorkstationController < ApplicationController
 
   def destroy_track
     raw_id = params[:id].to_s
+    unless user_signed_in?
+      track_id = raw_id.to_i
+      respond_to do |format|
+        format.turbo_stream do
+          render turbo_stream: [
+            turbo_stream.remove("track_header_row_#{track_id}"),
+            turbo_stream.remove("mixer_channel_card_#{track_id}"),
+            turbo_stream.remove("ideas_track_column_#{track_id}")
+          ]
+        end
+        format.json { render json: { status: "local_only", scope: "guest", track_id: track_id }, status: :ok }
+      end
+      return
+    end
+
     track = Track.find_by(id: raw_id.to_i)
     track ||= Track.find_by(uuid: raw_id) if raw_id.match?(CrdtSyncEngine::UUID_REGEX)
     track_id = track&.id || raw_id.to_i
@@ -239,6 +281,21 @@ class WorkstationController < ApplicationController
 
   def update_mixer
     mixer_params = params.expect(mixer: [ :track_id, :track_uuid, :name, :gain_db, :pan, :muted, :soloed, :armed, :nr ])
+    unless user_signed_in?
+      respond_to do |format|
+        format.json do
+          render json: {
+            status: "local_only",
+            scope: "guest",
+            engine: "wasm_dsp_arena",
+            telemetry: mixer_params.to_h
+          }
+        end
+        format.turbo_stream { head :ok }
+      end
+      return
+    end
+
     track = Track.find_by(id: mixer_params[:track_id])
     if track.nil? && mixer_params[:track_uuid].present?
       track = Track.find_by(uuid: mixer_params[:track_uuid])
@@ -323,6 +380,20 @@ class WorkstationController < ApplicationController
   end
 
   def update_timeline
+    unless user_signed_in?
+      respond_to do |format|
+        format.json do
+          render json: {
+            status: "local_only",
+            scope: "guest",
+            saved_at: Time.current.iso8601
+          }, status: :ok
+        end
+        format.turbo_stream { head :ok }
+      end
+      return
+    end
+
     project = ensure_workstation_project!
     raw_timeline = params[:timeline].is_a?(ActionController::Parameters) ? params[:timeline] : ActionController::Parameters.new
 
@@ -448,10 +519,10 @@ class WorkstationController < ApplicationController
   end
 
   def update_ui_state
-    project_uuid = params[:project_uuid].presence || ensure_workstation_project!.uuid
     raw_state = params[:ui_state].is_a?(ActionController::Parameters) ? params[:ui_state] : ActionController::Parameters.new
 
     if user_signed_in?
+      project_uuid = params[:project_uuid].presence || ensure_workstation_project!.uuid
       merged = current_user.merge_workstation_ui_preferences!(raw_state, project_uuid)
       render json: {
         status: "synced",
@@ -461,6 +532,7 @@ class WorkstationController < ApplicationController
         ui_state: merged
       }, status: :ok
     else
+      project_uuid = params[:project_uuid].presence || "guest_sandbox"
       sanitized = User.sanitize_ui_preferences(raw_state)
       merged = User::DEFAULT_UI_PREFERENCES.deep_dup.merge(sanitized)
       render json: {
@@ -501,38 +573,54 @@ class WorkstationController < ApplicationController
     end
 
     def load_workstation_state
-      project = ensure_workstation_project!
-      @project = project
-      @user_ui_state =
-        if user_signed_in?
-          current_user.workstation_ui_preferences(project.uuid)
-        else
-          User::DEFAULT_UI_PREFERENCES.deep_dup
-        end
-      @crdt_branches = CrdtBranch.default_branches
-      @active_branch = @project.crdt_branch || @crdt_branches.first
-      @studio_note = @project.settings_jsonb&.dig("studio_note") || {}
-      stored_timeline = project.settings_jsonb&.dig("timeline") || {}
-      @timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
-        "follow_playhead" => @user_ui_state["follow_playhead"],
-        "time_signature_numerator" => (project.time_signature_numerator || 4).to_i,
-        "time_signature_denominator" => (project.time_signature_denominator || 4).to_i
-      )
+      if user_signed_in?
+        project = ensure_workstation_project!
+        @project = project
+        @user_ui_state = current_user.workstation_ui_preferences(project.uuid)
+        @crdt_branches = CrdtBranch.default_branches
+        @active_branch = @project.crdt_branch || @crdt_branches.first
+        @studio_note = @project.settings_jsonb&.dig("studio_note") || {}
+        stored_timeline = project.settings_jsonb&.dig("timeline") || {}
+        @timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
+          "follow_playhead" => @user_ui_state["follow_playhead"],
+          "time_signature_numerator" => (project.time_signature_numerator || 4).to_i,
+          "time_signature_denominator" => (project.time_signature_denominator || 4).to_i
+        )
 
-      audio_cfg = project.settings_jsonb&.dig("audio") || {}
-      sample_rate_khz = (project.sample_rate.to_f / 1000.0).round(1)
-      bpm_float = project.bpm.to_f.round(2)
-      formatted_bpm = (bpm_float == bpm_float.to_i) ? bpm_float.to_i : bpm_float
-      @transport = {
-        bpm: formatted_bpm,
-        position: "1.1",
-        time_signature: "#{@timeline_config['time_signature_numerator']}/#{@timeline_config['time_signature_denominator']}",
-        sample_rate: "#{sample_rate_khz} kHz",
-        bit_depth: audio_cfg["bit_depth"].presence || "24-bit",
-        low_latency: audio_cfg.key?("low_latency") ? ActiveModel::Type::Boolean.new.cast(audio_cfg["low_latency"]) : true,
-        crdt_status: "CRDT Ready",
-        lufs: "-∞ LUFS"
-      }
+        audio_cfg = project.settings_jsonb&.dig("audio") || {}
+        sample_rate_khz = (project.sample_rate.to_f / 1000.0).round(1)
+        bpm_float = project.bpm.to_f.round(2)
+        formatted_bpm = (bpm_float == bpm_float.to_i) ? bpm_float.to_i : bpm_float
+        @transport = {
+          bpm: formatted_bpm,
+          position: "1.1",
+          time_signature: "#{@timeline_config['time_signature_numerator']}/#{@timeline_config['time_signature_denominator']}",
+          sample_rate: "#{sample_rate_khz} kHz",
+          bit_depth: audio_cfg["bit_depth"].presence || "24-bit",
+          low_latency: audio_cfg.key?("low_latency") ? ActiveModel::Type::Boolean.new.cast(audio_cfg["low_latency"]) : true,
+          crdt_status: "CRDT Ready",
+          lufs: "-∞ LUFS"
+        }
+      else
+        @project = nil
+        @user_ui_state = User::DEFAULT_UI_PREFERENCES.deep_dup
+        @crdt_branches = []
+        @active_branch = nil
+        @studio_note = {}
+        @timeline_config = DEFAULT_TIMELINE_CONFIG.deep_dup.merge(
+          "follow_playhead" => @user_ui_state["follow_playhead"]
+        )
+        @transport = {
+          bpm: 128,
+          position: "1.1",
+          time_signature: "4/4",
+          sample_rate: "48.0 kHz",
+          bit_depth: "24-bit",
+          low_latency: true,
+          crdt_status: "Local Sandbox",
+          lufs: "-∞ LUFS"
+        }
+      end
 
       @library_items = [
         {
@@ -581,9 +669,14 @@ class WorkstationController < ApplicationController
         end
       sound_items_by_id = @user_sound_library_items.index_by(&:id)
 
-      @tracks = project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|
-        build_workstation_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: sound_items_by_id)
-      end
+      @tracks =
+        if user_signed_in?
+          @project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|
+            build_workstation_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: sound_items_by_id)
+          end
+        else
+          build_guest_sandbox_tracks
+        end
 
       @inserts = [
         { slot: 1, name: "Saanskara Sp...", full_name: "Saanskara Spanda EQ", type: "Stock DSP", cpu: "1.2%", active: true },
@@ -703,7 +796,101 @@ class WorkstationController < ApplicationController
         }
       ]
 
-      @chat_messages = StudioChatMessage.default_messages_for("project_room")
+      @chat_messages = user_signed_in? ? StudioChatMessage.default_messages_for("project_room") : []
+    end
+
+    def build_guest_sandbox_tracks
+      badge_map = { "audio" => "AUDIO", "midi" => "MIDI", "bus" => "BUS" }
+      DEFAULT_WORKSTATION_TRACKS.each_with_index.map do |attrs, idx|
+        track_id = idx + 1
+        kind = attrs[:track_type]
+        formatted_num = format("%02d", track_id)
+        clips = attrs[:clips].each_with_index.map do |clip, clip_idx|
+          {
+            id: "guest_track_#{track_id}_clip_#{clip_idx + 1}",
+            title: clip[:title].to_s,
+            kind: normalize_clip_kind(clip[:kind], fallback: kind),
+            start_bar: clip[:start_bar].to_f.round(4),
+            length_bars: clip[:length_bars].to_f.round(4),
+            source_offset_bars: 0.0,
+            natural_length_bars: nil,
+            fade_in_bars: 0.0,
+            fade_out_bars: 0.0,
+            gain_db: 0.0,
+            muted: false,
+            loop_enabled: false,
+            color: (clip[:color] || "cyan").to_s,
+            sound_library_item_id: nil,
+            url: nil
+          }
+        end
+
+        {
+          id: track_id,
+          uuid: "guest-track-#{track_id}",
+          number: formatted_num,
+          name: attrs[:name],
+          short_name: attrs[:short_name],
+          mixer_name: attrs[:mixer_name],
+          kind: kind,
+          badge: badge_map[kind],
+          gain_db: attrs[:volume_db].to_f.round(1),
+          pan: (attrs[:pan].to_f * 50.0).round,
+          muted: attrs[:muted],
+          soloed: attrs[:soloed],
+          armed: attrs[:armed],
+          nr: attrs[:nr],
+          selected: idx.zero?,
+          fx_active: attrs[:fx_active],
+          fx_total: attrs[:fx_total],
+          fx_chain: [],
+          state_jsonb: {},
+          mode_badge: attrs[:nr] ? "NR ON" : "DIRECT",
+          wave_style: attrs[:wave_style],
+          clips: clips,
+          automation: nil
+        }
+      end
+    end
+
+    def build_guest_track_hash(kind:, name:, display_index:)
+      formatted_num = format("%02d", display_index)
+      default_names = {
+        "audio" => "Audio Stem #{display_index}",
+        "midi" => "Synth Lead #{display_index}",
+        "bus" => "Aux Group #{display_index}"
+      }
+      badge_map = { "audio" => "AUDIO", "midi" => "MIDI", "bus" => "BUS" }
+      wave_map = { "audio" => "sub808", "midi" => "midiArp", "bus" => "drumBus" }
+      track_name = name.presence || "#{formatted_num}. #{default_names[kind]}"
+      nr_enabled = kind == "audio"
+      synthetic_id = 10_000 + SecureRandom.random_number(89_999)
+
+      {
+        id: synthetic_id,
+        uuid: "guest-track-#{synthetic_id}",
+        number: formatted_num,
+        name: track_name,
+        short_name: track_name,
+        mixer_name: track_name,
+        kind: kind,
+        badge: badge_map[kind],
+        gain_db: 0.0,
+        pan: 0,
+        muted: false,
+        soloed: false,
+        armed: false,
+        nr: nr_enabled,
+        selected: false,
+        fx_active: 1,
+        fx_total: 4,
+        fx_chain: [],
+        state_jsonb: {},
+        mode_badge: nr_enabled ? "NR ON" : "DIRECT",
+        wave_style: wave_map[kind],
+        clips: [],
+        automation: nil
+      }
     end
 
     def extract_client_node_id

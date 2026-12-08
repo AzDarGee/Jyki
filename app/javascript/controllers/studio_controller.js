@@ -137,8 +137,7 @@ export default class extends Controller {
     const theme = event.currentTarget.dataset.setTheme || event.currentTarget.dataset.themeParam
     if (!theme) return
 
-    this.project.theme_name = theme
-    this.applyThemeUI(theme, true)
+    this.applyThemeUI(theme, false)
   }
 
   applyThemeUI(themeName, persist = false) {
@@ -1615,9 +1614,6 @@ export default class extends Controller {
       Object.entries(settings.dj_pitches).forEach(([ tid, pct ]) => {
         this.applyDeckPitchUI(Number(tid), Number(pct) || 0)
       })
-    }
-    if (this.project.theme_name) {
-      this.applyThemeUI(this.project.theme_name, false)
     }
     if (this.project.workspace_mode) {
       this.applyWorkspaceModeUI(this.project.workspace_mode, false)

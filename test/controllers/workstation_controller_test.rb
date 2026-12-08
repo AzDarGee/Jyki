@@ -68,7 +68,8 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-zone='timeline'] canvas[data-controller*='daw-timeline'][data-action*='wheel->daw-timeline#onWheel']"
     assert_select "[data-zone='timeline'] #jaku-daw-timeline-vscroll[data-workstation-target='timelineScroller'] #jaku-daw-timeline-vscroll-spacer"
     assert_select "#track_headers_list[data-action*='scroll->workstation#onTrackHeadersScroll']"
-    assert_select "[data-zone='utility-rail']"
+    assert_select "#jyki_right_sidebar", count: 0
+    assert_select "[data-zone='utility-rail']", count: 0
 
     # Zone E: Bottom Mixer Console & Smooth Gain Automation Drawer
     assert_select "[data-zone='mixer-console']", /MIXER CONSOLE & SMOOTH GAIN AUTOMATION/
@@ -91,6 +92,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "appends a new track via turbo stream without redirecting URL and persists it in the database" do
+    sign_in create_confirmed_producer("track_adder")
     get workstation_url
     assert_response :success
     initial_db_count = Track.count
@@ -132,6 +134,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "deletes a track via turbo stream and json without redirecting URL and removes it from the database" do
+    sign_in create_confirmed_producer("track_deleter")
     get workstation_url
     assert_response :success
     first_track = Track.order(:position, :id).first
@@ -181,6 +184,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "updates mixer state via turbo stream or json and persists to database" do
+    sign_in create_confirmed_producer("mixer_editor")
     get workstation_url
     track = Track.order(:position, :id).first
     patch workstation_mixer_url, params: { mixer: { track_id: track.id, gain_db: -3.5, pan: 10, muted: true } }, as: :json
@@ -387,6 +391,7 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "renders Dockable Right-Side Utility Sidebar with Chat/DM, Branches, Remote, and Notes/AI panels and handles Turbo Streams" do
+    sign_in create_confirmed_producer("sidebar_producer")
     get workstation_url
     assert_response :success
 
@@ -467,7 +472,83 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert ws_project.state_jsonb.dig("hlc", "settings_jsonb.studio_note.content").present?
   end
 
+  test "hides right-side drawer and blocks right-sidebar and AI endpoints when user is not signed in" do
+    get workstation_url
+    assert_response :success
+    assert_select "#jyki_right_sidebar", count: 0
+    assert_select "[data-zone='utility-rail']", count: 0
+    assert_select "turbo-frame#jaku_workstation[data-controller*='right-sidebar']", count: 0
+    assert_select "turbo-frame#jaku_workstation[data-controller*='crdt-sync']", count: 0
+
+    assert_no_difference -> { StudioChatMessage.count + CrdtBranch.count } do
+      post studio_chat_messages_url, params: { chat_message: { body: "Anon chat", room_type: "project_room" } }, as: :turbo_stream
+      assert_includes [ 302, 401, 422 ], response.status
+
+      post right_sidebar_branches_url, params: { crdt_branch: { name: "anon-branch" } }, as: :turbo_stream
+      assert_includes [ 302, 401, 422 ], response.status
+
+      post right_sidebar_refresh_telemetry_url, as: :turbo_stream
+      assert_includes [ 302, 401, 422 ], response.status
+
+      post right_sidebar_save_note_url, params: { studio_note: { content: "Anon note" } }, as: :turbo_stream
+      assert_includes [ 302, 401, 422 ], response.status
+
+      post workstation_ai_analysis_url, params: { ai: { prompt: "Analyze", mode: "Mix Critic" } }, as: :json
+      assert_includes [ 302, 401, 422 ], response.status
+    end
+  end
+
+  test "isolates anonymous session from signed-in project edits and prevents anonymous edits from mutating DB" do
+    user = create_confirmed_producer("signed_in_editor")
+    sign_in user
+    get workstation_url
+    assert_response :success
+
+    project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
+    track = project.tracks.order(:position, :id).first
+
+    # Signed-in user edits BPM, adds a track, and mutes Track 1
+    patch workstation_timeline_url, params: { timeline: { bpm: 144 } }, as: :json
+    assert_response :success
+    post workstation_tracks_url, params: { track: { kind: "midi", name: "99. Secret Signed-In Synth" } }, as: :turbo_stream
+    assert_response :success
+    patch workstation_mixer_url, params: { mixer: { track_id: track.id, muted: true } }, as: :json
+    assert_response :success
+
+    sign_out user
+
+    # Anonymous user visits workstation -> gets isolated default sandbox, unaffected by signed-in edits
+    get workstation_url
+    assert_response :success
+    assert_select "#jaku_workstation[data-workstation-bpm-value='128']"
+    assert_select "[data-mixer-target='trackHeaderRow']", count: 4
+    assert_no_match(/Secret Signed-In Synth/, response.body)
+
+    # Anonymous edits return local_only and never mutate the signed-in project in PostgreSQL
+    db_track_count = Track.count
+    post workstation_tracks_url, params: { track: { kind: "audio", name: "Guest Track" } }, as: :json
+    assert_response :created
+    assert_equal "local_only", JSON.parse(response.body)["status"]
+    assert_equal db_track_count, Track.count
+
+    patch workstation_timeline_url, params: { timeline: { bpm: 95 } }, as: :json
+    assert_response :success
+    assert_equal "local_only", JSON.parse(response.body)["status"]
+    assert_in_delta 144.0, project.reload.bpm.to_f, 0.01
+
+    patch workstation_mixer_url, params: { mixer: { track_id: track.id, muted: false } }, as: :json
+    assert_response :success
+    assert_equal "local_only", JSON.parse(response.body)["status"]
+    assert_equal true, track.reload.muted
+
+    delete workstation_track_url(track.id), as: :json
+    assert_response :success
+    assert_equal "local_only", JSON.parse(response.body)["status"]
+    assert_equal db_track_count, Track.count
+  end
+
   test "wires workstation shell with crdt-sync controller and routes track/mixer/timeline mutations through CrdtSyncEngine" do
+    sign_in create_confirmed_producer("crdt_producer")
     get workstation_url
     assert_response :success
 
@@ -526,4 +607,16 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal "1762809520000-0001-node_ws_a", project.reload.state_jsonb.dig("tombstones", client_uuid)
   end
+
+  private
+
+    def create_confirmed_producer(prefix)
+      User.create!(
+        username: "#{prefix}_#{SecureRandom.hex(2)}",
+        email: "#{prefix}_#{SecureRandom.hex(2)}@example.com",
+        password: "password123",
+        password_confirmation: "password123",
+        confirmed_at: Time.current
+      )
+    end
 end

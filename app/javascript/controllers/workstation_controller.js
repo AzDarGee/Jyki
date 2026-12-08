@@ -30,7 +30,8 @@ export default class extends Controller {
     "undoButton", "redoButton",
     "zoomSlider", "zoomReadout",
     "trackHeadersColumn", "trackHeadersTitleLabel", "trackHeadersToggleBtn", "trackHeadersToggleIcon",
-    "trackCreatorBox", "expandedTrackCreator", "collapsedTrackCreator", "collapsedTrackMenu",
+    "trackCreatorBox", "expandedTrackCreator", "trackCreatorToggleBtn", "trackCreatorChevron", "trackCreatorBody",
+    "collapsedTrackCreator", "collapsedTrackMenu",
     "collapsedTrackTrigger", "collapsedTrackTriggerIcon",
     "expandedTrackContent", "collapsedTrackContent", "trackHeadersList", "trackCount",
     "timelineCanvas", "timelineScroller", "playheadLine", "hudRendererLabel", "hudWasmStatus",
@@ -71,12 +72,15 @@ export default class extends Controller {
       { id: "frost", icon: "☀️", label: "Frost" }
     ]
     let savedTheme = null
-    try {
-      savedTheme = window.localStorage.getItem("jaku-studio-theme")
-    } catch (_e) {
-      // Ignore storage errors in restricted environments
+    if (this.userIdValue === 0) {
+      try {
+        savedTheme = window.localStorage.getItem("jaku-studio-theme")
+      } catch (_e) {
+        // Ignore storage errors in restricted environments
+      }
     }
-    const initialTheme = savedTheme || document.documentElement.getAttribute("data-theme") || this.themeValue || "midnight"
+    const cloudTheme = this.userIdValue > 0 ? this.uiStateValue?.theme : null
+    const initialTheme = cloudTheme || savedTheme || this.themeValue || document.documentElement.getAttribute("data-theme") || "midnight"
     const foundIndex = this.themes.findIndex((t) => t.id === initialTheme)
     this.themeIndex = foundIndex >= 0 ? foundIndex : 0
 
@@ -157,7 +161,6 @@ export default class extends Controller {
     window.removeEventListener("storage", this.boundStorageSync)
     if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
     if (this.uiStatePersistTimer) clearTimeout(this.uiStatePersistTimer)
-    this.stopWorkstationAudioPreview()
     if (this.meterRafId) cancelAnimationFrame(this.meterRafId)
   }
 
@@ -221,6 +224,11 @@ export default class extends Controller {
   applyHydratedUiState(state) {
     if (!state || typeof state !== "object") return
 
+    if (typeof state.theme === "string" && this.themes.some((t) => t.id === state.theme)) {
+      if (state.theme !== this.themeValue) {
+        this.applyTheme(state.theme, { persist: false })
+      }
+    }
     if (typeof state.mode === "string" && (state.mode === "create" || state.mode === "dj")) {
       if (state.mode !== this.modeValue) {
         this.switchMode(state.mode, { persist: false })
@@ -504,15 +512,16 @@ export default class extends Controller {
     }
   }
 
-  // ZONE A: Theme Switcher (Midnight Dark -> Saffron Dusk -> Ottawa Frost)
+  // ZONE A: Theme Switcher (Midnight Dark -> Saffron Dusk -> Ottawa Frost) — strictly per-user local preference
   toggleTheme() {
     this.themeIndex = (this.themeIndex + 1) % this.themes.length
     const nextTheme = this.themes[this.themeIndex]
-    this.applyTheme(nextTheme.id, { persist: true, broadcast: true })
+    this.applyTheme(nextTheme.id, { persist: true })
+    this.saveUserUiState({ theme: nextTheme.id })
     this.ensureRootUrlLocked()
   }
 
-  applyTheme(themeId, { persist = true, broadcast = false } = {}) {
+  applyTheme(themeId, { persist = true } = {}) {
     const idx = this.themes.findIndex((t) => t.id === themeId)
     this.themeIndex = idx >= 0 ? idx : 0
     const theme = this.themes[this.themeIndex]
@@ -540,10 +549,6 @@ export default class extends Controller {
       } catch (_e) {
         // Ignore storage errors in restricted environments
       }
-    }
-
-    if (broadcast) {
-      this.emitCrdtChange("Project", null, "update", { theme_name: theme.id })
     }
 
     const detail = { theme: theme.id, label: theme.label }
@@ -641,11 +646,9 @@ export default class extends Controller {
       this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = String(this.playingValue)
     }
 
-    // Wake Master Audio Bus & start/stop live BPM-synced audio output!
+    // Wake Master Audio Bus on Play so real timeline clips can play without autoplay blocking
     if (this.playingValue) {
-      this.startWorkstationAudioPreview()
-    } else {
-      this.stopWorkstationAudioPreview()
+      this.masterBus?.ensureContext()
     }
 
     if (!remote) {
@@ -660,7 +663,6 @@ export default class extends Controller {
   stopTransport(_event, { remote = false } = {}) {
     this.playingValue = false
     this.recordingValue = false
-    this.stopWorkstationAudioPreview()
     this.syncTransportUi()
     if (this.hasPositionDisplayTarget) this.positionDisplayTarget.textContent = "1.1"
     if (this.hasPlayheadLineTarget) this.playheadLineTarget.style.left = "0px"
@@ -677,62 +679,6 @@ export default class extends Controller {
         immediate: true,
         transport: { playing: false, recording: false, playhead_bar: 1.0 }
       })
-    }
-  }
-
-  // Lightweight BPM-locked WebAudio Groove so pressing Play immediately drives real stereo sound into the Rust+C Meter!
-  startWorkstationAudioPreview() {
-    const ctx = this.masterBus?.ensureContext()
-    if (!ctx) return
-    this.stopWorkstationAudioPreview()
-
-    let step = 0
-    const playStep = () => {
-      if (!this.playingValue) return
-      const now = ctx.currentTime
-      const beat = step % 4
-
-      // 1. Sub-Kick / Tabla Dayan pulse on every beat (deep punch on Beat 1!)
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.type = beat === 0 ? "sine" : "triangle"
-      osc.frequency.setValueAtTime(beat === 0 ? 135 : 220, now)
-      osc.frequency.exponentialRampToValueAtTime(beat === 0 ? 42 : 95, now + 0.14)
-      gain.gain.setValueAtTime(beat === 0 ? 0.35 : 0.14, now)
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18)
-      osc.connect(gain)
-      this.masterBus.connectNode(gain, "workstation")
-      osc.start(now)
-      osc.stop(now + 0.19)
-
-      // 2. Warm Stereo Sitar/Pad Pluck on Beat 1 & Beat 3
-      if (beat === 0 || beat === 2) {
-        const padOsc = ctx.createOscillator()
-        const padGain = ctx.createGain()
-        const pan = ctx.createStereoPanner()
-        padOsc.type = "sawtooth"
-        padOsc.frequency.setValueAtTime(beat === 0 ? 261.63 : 392.0, now) // Sa -> Pa
-        pan.pan.setValueAtTime(beat === 0 ? -0.35 : 0.35, now) // Alternates L/R so L/R meter bars dance independently!
-        padGain.gain.setValueAtTime(0.08, now)
-        padGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42)
-        padOsc.connect(padGain).connect(pan)
-        this.masterBus.connectNode(pan, "workstation")
-        padOsc.start(now)
-        padOsc.stop(now + 0.45)
-      }
-
-      step++
-      const msPerBeat = 60000.0 / Math.max(40, this.bpmValue || 128)
-      this.previewTimerId = setTimeout(playStep, msPerBeat)
-    }
-
-    playStep()
-  }
-
-  stopWorkstationAudioPreview() {
-    if (this.previewTimerId) {
-      clearTimeout(this.previewTimerId)
-      this.previewTimerId = null
     }
   }
 
@@ -1519,6 +1465,29 @@ export default class extends Controller {
     this.syncTrackRowsCollapseState(isOpen)
   }
 
+  toggleTrackCreator(event) {
+    if (event) event.stopPropagation()
+    if (!this.hasTrackCreatorBodyTarget) return
+    const isCollapsed = this.trackCreatorBodyTarget.dataset.collapsed === "true"
+    const nextCollapsed = !isCollapsed
+    this.trackCreatorBodyTarget.dataset.collapsed = nextCollapsed ? "true" : "false"
+    this.trackCreatorBodyTarget.setAttribute("aria-hidden", nextCollapsed ? "true" : "false")
+    this.trackCreatorBodyTarget.classList.toggle("grid-rows-[0fr]", nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("grid-rows-[1fr]", !nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("opacity-0", nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("opacity-100", !nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("mt-0", nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("mt-2", !nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("pointer-events-none", nextCollapsed)
+    if (this.hasTrackCreatorToggleBtnTarget) {
+      this.trackCreatorToggleBtnTarget.setAttribute("aria-expanded", nextCollapsed ? "false" : "true")
+    }
+    if (this.hasTrackCreatorChevronTarget) {
+      this.trackCreatorChevronTarget.classList.toggle("-rotate-90", nextCollapsed)
+    }
+    this.ensureRootUrlLocked()
+  }
+
   toggleCollapsedTrackMenu(event) {
     if (event) event.stopPropagation()
     if (!this.hasCollapsedTrackMenuTarget) return
@@ -1841,8 +1810,9 @@ export default class extends Controller {
         if (!HybridLogicalClock.shouldApplyField(this.crdtProjectState.state_jsonb, field, hlc)) return
         HybridLogicalClock.recordFieldWatermark(this.crdtProjectState, field, hlc, actor)
 
-        if (field === "theme_name" && value) {
-          this.applyTheme(value, { persist: true, broadcast: false })
+        if (field === "theme_name") {
+          // Theme is a per-user local preference and intentionally NOT overwritten by remote peers
+          return
         } else if (field === "bpm" && value) {
           this.setBpmValue(Number(value), { remote: true })
         } else if (field === "sample_rate" && value && this.hasSampleRateLabelTarget) {

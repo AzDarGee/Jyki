@@ -1,4 +1,13 @@
 <%# ZONE A: Top Global Header Bar %>
+<%
+  top_bar_ui = local_assigns[:ui_state] || {}
+  current_theme_id = top_bar_ui["theme"].presence || "midnight"
+  theme_meta = {
+    "midnight" => [ "🌙", "Dark" ],
+    "saffron" => [ "🔥", "Saffron" ],
+    "frost" => [ "☀️", "Frost" ]
+  }[current_theme_id] || [ "🌙", "Dark" ]
+%>
 <header class="h-10 px-3 border-b border-[#221f1d] bg-[#09090b] flex items-center justify-between shrink-0"
         data-zone="header">
   <%# 1. Left: Theme Toggle Pill + Quick Scope Mode Toggle %>
@@ -6,12 +15,12 @@
     <button type="button"
             data-action="click->workstation#toggleTheme"
             data-workstation-target="themeButton"
-            data-theme-current="midnight"
+            data-theme-current="<%= current_theme_id %>"
             title="Switch studio theme (Dark / Saffron / Frost)"
             aria-label="Toggle studio theme"
             class="h-6 px-2.5 rounded-full bg-[#121214] border border-[#262320] hover:border-[#4a3520] text-[11px] text-[#e5e2dc] flex items-center gap-1.5 transition-colors cursor-pointer">
-      <span class="text-[#f59e0b] text-xs" data-workstation-target="themeIcon">🌙</span>
-      <span data-workstation-target="themeLabel">Dark</span>
+      <span class="text-[#f59e0b] text-xs" data-workstation-target="themeIcon"><%= theme_meta[0] %></span>
+      <span data-workstation-target="themeLabel"><%= theme_meta[1] %></span>
     </button>
 
     <button type="button"

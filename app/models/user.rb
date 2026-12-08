@@ -23,6 +23,7 @@ class User < ApplicationRecord
   ROLES = [ "OWNER", "EDITOR", "PRODUCER", "COLLABORATOR", "VIEWER" ].freeze
 
   DEFAULT_UI_PREFERENCES = {
+    "theme" => "midnight",
     "mixer_open" => true,
     "auto_lanes" => true,
     "sound_browser_open" => true,
@@ -45,6 +46,7 @@ class User < ApplicationRecord
     "updated_at_ms" => 0
   }.freeze
 
+  VALID_THEMES = [ "midnight", "saffron", "frost" ].freeze
   VALID_RIGHT_SIDEBAR_TOOLS = [ "chat", "branches", "remote", "notes" ].freeze
   VALID_MODES = [ "create", "dj" ].freeze
   VALID_SUBMODES = [ "song", "ideas" ].freeze
@@ -203,6 +205,9 @@ class User < ApplicationRecord
       out[key] = bool_caster.cast(src[key]) if src.key?(key)
     end
 
+    if src.key?("theme") && VALID_THEMES.include?(src["theme"].to_s)
+      out["theme"] = src["theme"].to_s
+    end
     if src.key?("right_sidebar_tool") && VALID_RIGHT_SIDEBAR_TOOLS.include?(src["right_sidebar_tool"].to_s)
       out["right_sidebar_tool"] = src["right_sidebar_tool"].to_s
     end
@@ -270,8 +275,8 @@ class User < ApplicationRecord
     root["global"] = {} unless root["global"].is_a?(Hash)
     root["projects"] = {} unless root["projects"].is_a?(Hash)
 
-    # Master audio sync preferences apply globally across Workstation, DJ Deck, and Studio
-    global_patch = sanitized.slice("master_audio_sync", "master_audio_sources", "master_meter_mode", "updated_at_ms")
+    # Master audio sync & theme preferences apply globally across Workstation, DJ Deck, and Studio
+    global_patch = sanitized.slice("theme", "master_audio_sync", "master_audio_sources", "master_meter_mode", "updated_at_ms")
     if global_patch.key?("master_audio_sources")
       existing_global_sources = root["global"]["master_audio_sources"].is_a?(Hash) ? root["global"]["master_audio_sources"] : {}
       global_patch["master_audio_sources"] = existing_global_sources.merge(global_patch["master_audio_sources"])

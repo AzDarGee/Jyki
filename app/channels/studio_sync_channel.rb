@@ -2,6 +2,11 @@
 
 class StudioSyncChannel < ApplicationCable::Channel
   def subscribed
+    if current_user.nil?
+      reject
+      return
+    end
+
     @project = resolve_project
     if @project.nil?
       reject

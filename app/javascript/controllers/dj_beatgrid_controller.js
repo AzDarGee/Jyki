@@ -90,7 +90,6 @@ export default class extends Controller {
       this.crdtHost.removeEventListener("crdt:remote-telemetry", this.boundCrdtTelemetry)
     }
     if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
-    this.stopDjMasterAudio()
     if (this.resizeObserver) this.resizeObserver.disconnect()
     if (this.rafId) cancelAnimationFrame(this.rafId)
   }
@@ -110,41 +109,6 @@ export default class extends Controller {
         this.updateHeaderReadout()
         this.renderFrame()
       }
-    }
-  }
-
-  startDjMasterAudio() {
-    const ctx = this.masterBus?.ensureContext()
-    if (!ctx) return
-    this.stopDjMasterAudio()
-
-    let step = 0
-    const tick = () => {
-      const anyPlaying = this.playingValue || this.lanes.some((l) => l.playing)
-      if (!this.isReady || !anyPlaying) return
-      const now = ctx.currentTime
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.type = step % 4 === 0 ? "sine" : "triangle"
-      osc.frequency.setValueAtTime(step % 4 === 0 ? 110 : 185, now)
-      osc.frequency.exponentialRampToValueAtTime(48, now + 0.11)
-      gain.gain.setValueAtTime(step % 4 === 0 ? 0.18 : 0.08, now)
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13)
-      osc.connect(gain)
-      this.masterBus.connectNode(gain, "dj")
-      osc.start(now)
-      osc.stop(now + 0.14)
-      step++
-      const msPerBeat = 60000.0 / Math.max(40, this.masterBpmValue || 128)
-      this.djAudioTimerId = setTimeout(tick, msPerBeat)
-    }
-    tick()
-  }
-
-  stopDjMasterAudio() {
-    if (this.djAudioTimerId) {
-      clearTimeout(this.djAudioTimerId)
-      this.djAudioTimerId = null
     }
   }
 
@@ -182,11 +146,6 @@ export default class extends Controller {
   playingValueChanged() {
     if (!this.isReady) return
     this.lastTime = performance.now()
-    if (this.playingValue) {
-      this.startDjMasterAudio()
-    } else {
-      this.stopDjMasterAudio()
-    }
     this.renderFrame()
   }
 

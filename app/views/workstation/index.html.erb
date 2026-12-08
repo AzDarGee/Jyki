@@ -1,8 +1,8 @@
 <%
   current_handle = current_user&.username.presence || "saanskara"
   current_role = (current_user&.role.presence || "OWNER").upcase
-  initial_theme = @project&.theme_name.presence || "midnight"
   ui_state = @user_ui_state || User::DEFAULT_UI_PREFERENCES
+  initial_theme = ui_state["theme"].presence || "midnight"
   initial_auto_lanes = ui_state.key?("auto_lanes") ? ui_state["auto_lanes"] : true
   initial_mixer_open = ui_state.key?("mixer_open") ? ui_state["mixer_open"] : true
   initial_sound_browser_open = ui_state.key?("sound_browser_open") ? ui_state["sound_browser_open"] : true
@@ -16,41 +16,48 @@
   initial_mode = ui_state["mode"].presence || (@project&.workspace_mode == "dj_6deck" ? "dj" : "create")
   initial_submode = ui_state["submode"].presence || "song"
   initial_library_tab = ui_state["library_tab"].presence || "library"
+  shell_controllers = [ "workstation", "mixer", "auth-drawer" ]
+  shell_controllers.push("right-sidebar", "crdt-sync") if user_signed_in?
+  shell_data = {
+    controller: shell_controllers.join(" "),
+    theme: initial_theme,
+    workstation_theme_value: initial_theme,
+    workstation_user_id_value: current_user&.id || 0,
+    workstation_project_uuid_value: @project&.uuid,
+    workstation_project_id_value: @project&.id,
+    workstation_mode_value: initial_mode,
+    workstation_submode_value: initial_submode,
+    workstation_library_tab_value: initial_library_tab,
+    workstation_playing_value: false,
+    workstation_recording_value: false,
+    workstation_bpm_value: @transport[:bpm],
+    workstation_auto_lanes_value: initial_auto_lanes,
+    workstation_mixer_open_value: initial_mixer_open,
+    workstation_sound_browser_open_value: initial_sound_browser_open,
+    workstation_track_headers_open_value: initial_track_headers_open,
+    workstation_ai_lab_open_value: initial_right_sidebar_open,
+    workstation_renderer_value: initial_renderer,
+    workstation_zoom_value: initial_zoom,
+    workstation_master_audio_sync_value: initial_master_audio_sync,
+    workstation_master_meter_mode_value: initial_master_meter_mode,
+    workstation_ui_state_value: ui_state.to_json,
+    mixer_selected_track_value: @tracks.first&.dig(:id) || 1,
+    action: "keydown@window->workstation#handleGlobalKeydown keydown.esc@window->auth-drawer#close"
+  }
+  if user_signed_in?
+    shell_data.merge!(
+      crdt_sync_project_uuid_value: @project&.uuid,
+      crdt_sync_project_id_value: @project&.id,
+      crdt_sync_current_username_value: current_handle,
+      crdt_sync_current_role_value: current_role,
+      crdt_sync_branch_name_value: @active_branch&.name,
+      crdt_sync_branch_vector_value: @active_branch&.delta_vector
+    )
+  end
 %>
 <%= turbo_frame_tag "jaku_workstation",
       class: "jaku-workstation-shell h-screen w-screen overflow-hidden select-none flex flex-col bg-[#0b0a09] text-[#e5e2dc]",
-      data: {
-        controller: "workstation mixer auth-drawer right-sidebar crdt-sync",
-        theme: initial_theme,
-        workstation_theme_value: initial_theme,
-        workstation_user_id_value: current_user&.id || 0,
-        workstation_project_uuid_value: @project&.uuid,
-        workstation_project_id_value: @project&.id,
-        workstation_mode_value: initial_mode,
-        workstation_submode_value: initial_submode,
-        workstation_library_tab_value: initial_library_tab,
-        workstation_playing_value: false,
-        workstation_recording_value: false,
-        workstation_bpm_value: @transport[:bpm],
-        workstation_auto_lanes_value: initial_auto_lanes,
-        workstation_mixer_open_value: initial_mixer_open,
-        workstation_sound_browser_open_value: initial_sound_browser_open,
-        workstation_track_headers_open_value: initial_track_headers_open,
-        workstation_ai_lab_open_value: initial_right_sidebar_open,
-        workstation_renderer_value: initial_renderer,
-        workstation_zoom_value: initial_zoom,
-        workstation_master_audio_sync_value: initial_master_audio_sync,
-        workstation_master_meter_mode_value: initial_master_meter_mode,
-        workstation_ui_state_value: ui_state.to_json,
-        mixer_selected_track_value: @tracks.first&.dig(:id) || 1,
-        crdt_sync_project_uuid_value: @project&.uuid,
-        crdt_sync_project_id_value: @project&.id,
-        crdt_sync_current_username_value: current_handle,
-        crdt_sync_current_role_value: current_role,
-        crdt_sync_branch_name_value: @active_branch&.name,
-        crdt_sync_branch_vector_value: @active_branch&.delta_vector,
-        action: "keydown@window->workstation#handleGlobalKeydown keydown.esc@window->auth-drawer#close"
-      } do %>
+      data: shell_data do %>
 
   <%# ZONE A: Top Global Header Bar %>
   <%= render "workstation/top_bar", ui_state: ui_state %>
@@ -103,7 +110,7 @@
           chat_messages: @chat_messages,
           crdt_branches: @crdt_branches,
           studio_note: @studio_note,
-          project: @project %>
+          project: @project if user_signed_in? %>
   </div>
 
   <%# ZONE E: Bottom Mixer Console & Smooth Gain Automation Drawer %>

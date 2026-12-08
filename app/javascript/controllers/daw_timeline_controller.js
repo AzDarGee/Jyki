@@ -1200,6 +1200,7 @@ export default class extends Controller {
       }).bar
       const anchorBar = Math.max(hit.clip.startBar, Math.min(clipEnd, anchorSnap))
 
+      const initialSelection = event.shiftKey ? new Set(this.selectedClipIds) : null
       if (!event.shiftKey) {
         this.selectedClipIds.clear()
         this.selectedClipIds.add(hit.clip.id)
@@ -1217,8 +1218,11 @@ export default class extends Controller {
         clip: hit.clip,
         anchorBar: Number(anchorBar.toFixed(4)),
         clickRawBar: Number(rawBar.toFixed(4)),
+        startX: x,
+        startY: y,
         startClientX: event.clientX,
         startClientY: event.clientY,
+        initialSelection,
         moved: false
       }
       this.element.style.cursor = "text"
@@ -1238,7 +1242,7 @@ export default class extends Controller {
         this.selectedClipIds.clear()
         this.selectedClipIds.add(hit.clip.id)
       }
-      if (this.clipSelection && this.clipSelection.clipId !== hit.clip.id) {
+      if (this.clipSelection && !this.getActiveClipSelectionRanges().some((r) => r.clipId === hit.clip.id)) {
         this.clipSelection = null
       }
       this.updateClipInspector()
@@ -1625,7 +1629,6 @@ export default class extends Controller {
     if (op.type === "clip-range-select") {
       if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 4) return
       op.moved = true
-      const clipEnd = op.clip.startBar + op.clip.lengthBars
       const curBar = xToBar(x, this.zoomValue, this.scrollX)
       const snapped = snapBar(curBar, {
         snapEnabled: this.snapEnabled,
@@ -1635,23 +1638,68 @@ export default class extends Controller {
         magneticPx: 8,
         ppb
       }).bar
-      const clamped = Math.max(op.clip.startBar, Math.min(clipEnd, snapped))
-      const startBar = Number(Math.min(op.anchorBar, clamped).toFixed(4))
-      const endBar = Number(Math.max(op.anchorBar, clamped).toFixed(4))
-      if (endBar - startBar >= 0.03125) {
+      const clampedBar = Math.max(1.0, snapped)
+      const dragStartBar = Number(Math.min(op.anchorBar, clampedBar).toFixed(4))
+      const dragEndBar = Number(Math.max(op.anchorBar, clampedBar).toFixed(4))
+      const y1 = Math.min(op.startY, y)
+      const y2 = Math.max(op.startY, y)
+
+      const matched = []
+      const nextSelected = op.initialSelection ? new Set(op.initialSelection) : new Set()
+      if (dragEndBar - dragStartBar >= 0.03125) {
+        this.tracks.forEach((track, tIdx) => {
+          const laneTop = this.rulerHeight + tIdx * this.laneHeight - this.scrollY
+          const laneBot = laneTop + this.laneHeight
+          if (laneBot < y1 || laneTop > y2) return
+          track.clips.forEach((clip) => {
+            const clipEnd = clip.startBar + clip.lengthBars
+            const overlapStart = Math.max(clip.startBar, dragStartBar)
+            const overlapEnd = Math.min(clipEnd, dragEndBar)
+            if (overlapEnd - overlapStart >= 0.03125) {
+              nextSelected.add(clip.id)
+              matched.push({
+                clipId: clip.id,
+                trackId: track?.id ?? null,
+                trackIndex: tIdx,
+                startBar: Number(overlapStart.toFixed(4)),
+                endBar: Number(overlapEnd.toFixed(4))
+              })
+            }
+          })
+        })
+      }
+
+      if (matched.length > 0) {
+        this.selectedClipIds = nextSelected
+        const rangeStart = Math.min(...matched.map((r) => r.startBar))
+        const rangeEnd = Math.max(...matched.map((r) => r.endBar))
+        const primary = matched.find((r) => r.clipId === op.clip.id) || matched[0]
         this.clipSelection = {
-          clipId: op.clip.id,
-          trackId: op.track?.id ?? null,
-          trackIndex: op.trackIndex,
-          startBar,
-          endBar
+          clipId: primary.clipId,
+          trackId: primary.trackId,
+          trackIndex: primary.trackIndex,
+          startBar: Number(rangeStart.toFixed(4)),
+          endBar: Number(rangeEnd.toFixed(4)),
+          ranges: matched
         }
+        const multiTrackOrClip = matched.length > 1 || matched[0].clipId !== op.clip.id
+        this.marqueeRect = multiTrackOrClip
+          ? {
+              x1: barToX(dragStartBar, this.zoomValue, this.scrollX),
+              y1: op.startY,
+              x2: barToX(dragEndBar, this.zoomValue, this.scrollX),
+              y2: y
+            }
+          : null
+        const dur = this.clipSelection.endBar - this.clipSelection.startBar
+        const prefix = matched.length > 1 ? `PORTION (${matched.length} CLIPS)` : "PORTION"
         this.tooltip = {
           x,
-          y,
-          text: `PORTION ${formatBarBeat(startBar, this.beatsPerBar)} → ${formatBarBeat(endBar, this.beatsPerBar)} (${(endBar - startBar).toFixed(2)}b)`
+          y: Math.max(this.rulerHeight + 18, y),
+          text: `${prefix} ${formatBarBeat(this.clipSelection.startBar, this.beatsPerBar)} → ${formatBarBeat(this.clipSelection.endBar, this.beatsPerBar)} (${dur.toFixed(2)}b)`
         }
       } else {
+        this.marqueeRect = null
         this.clipSelection = null
         this.tooltip = null
       }
@@ -1663,7 +1711,12 @@ export default class extends Controller {
     if (op.type === "clip-range-start" || op.type === "clip-range-end") {
       if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
       op.moved = true
-      if (!this.clipSelection || this.clipSelection.clipId !== op.clip.id) return
+      const activeEntry = this.clipSelection
+        ? (Array.isArray(this.clipSelection.ranges)
+          ? this.clipSelection.ranges.find((r) => r.clipId === op.clip.id)
+          : (this.clipSelection.clipId === op.clip.id ? this.clipSelection : null))
+        : null
+      if (!activeEntry) return
       const clipEnd = op.clip.startBar + op.clip.lengthBars
       const snapped = snapBar(rawBar, {
         snapEnabled: this.snapEnabled,
@@ -1675,9 +1728,29 @@ export default class extends Controller {
       }).bar
       const clamped = Math.max(op.clip.startBar, Math.min(clipEnd, snapped))
       if (op.type === "clip-range-start") {
-        this.clipSelection.startBar = Number(Math.min(this.clipSelection.endBar - 0.0625, clamped).toFixed(4))
+        const nextStart = Number(Math.min(activeEntry.endBar - 0.0625, clamped).toFixed(4))
+        this.clipSelection.startBar = nextStart
+        if (Array.isArray(this.clipSelection.ranges)) {
+          this.clipSelection.ranges.forEach((r) => {
+            const found = this.findClipAndTrack(r.clipId)
+            if (!found) return
+            const cEnd = found.clip.startBar + found.clip.lengthBars
+            const cClamped = Math.max(found.clip.startBar, Math.min(cEnd, nextStart))
+            r.startBar = Number(Math.min(r.endBar - 0.03125, cClamped).toFixed(4))
+          })
+        }
       } else {
-        this.clipSelection.endBar = Number(Math.max(this.clipSelection.startBar + 0.0625, clamped).toFixed(4))
+        const nextEnd = Number(Math.max(activeEntry.startBar + 0.0625, clamped).toFixed(4))
+        this.clipSelection.endBar = nextEnd
+        if (Array.isArray(this.clipSelection.ranges)) {
+          this.clipSelection.ranges.forEach((r) => {
+            const found = this.findClipAndTrack(r.clipId)
+            if (!found) return
+            const cEnd = found.clip.startBar + found.clip.lengthBars
+            const cClamped = Math.max(found.clip.startBar, Math.min(cEnd, nextEnd))
+            r.endBar = Number(Math.max(r.startBar + 0.03125, cClamped).toFixed(4))
+          })
+        }
       }
       const dur = this.clipSelection.endBar - this.clipSelection.startBar
       this.tooltip = {
@@ -1874,10 +1947,17 @@ export default class extends Controller {
       }
       this.selectClipsInsideMarquee(this.marqueeRect, op.shiftKey ? op.prevSelection : null)
       const count = this.selectedClipIds.size
+      let tooltipText = count > 0 ? `SELECTED ${count} CLIP${count === 1 ? "" : "S"}` : "DRAG TO SELECT CLIPS"
+      if (this.clipSelection) {
+        const dur = this.clipSelection.endBar - this.clipSelection.startBar
+        const rangeCount = Array.isArray(this.clipSelection.ranges) ? this.clipSelection.ranges.length : 1
+        const prefix = rangeCount > 1 ? `PORTION (${rangeCount} CLIPS)` : "PORTION"
+        tooltipText = `${prefix} ${formatBarBeat(this.clipSelection.startBar, this.beatsPerBar)} → ${formatBarBeat(this.clipSelection.endBar, this.beatsPerBar)} (${dur.toFixed(2)}b)`
+      }
       this.tooltip = {
         x,
         y: Math.max(this.rulerHeight + 18, y),
-        text: count > 0 ? `SELECTED ${count} CLIP${count === 1 ? "" : "S"}` : "DRAG TO SELECT CLIPS"
+        text: tooltipText
       }
       this.updateClipInspector()
       this.renderFrame()
@@ -1904,6 +1984,16 @@ export default class extends Controller {
         cursor_bar: this.playheadBar,
         transport: { playhead_bar: this.playheadBar }
       })
+      return
+    }
+
+    // Marquee finish: if a partial clip portion was selected from outside the clip, focus playhead & inspector on it
+    if (op.type === "marquee") {
+      if (this.clipSelection) {
+        this.setPlayheadBar(this.clipSelection.startBar)
+        this.updateClipInspector()
+      }
+      this.renderFrame()
       return
     }
 
@@ -2419,11 +2509,16 @@ export default class extends Controller {
     this.updateClipInspector()
   }
 
+  getActiveClipSelectionRanges() {
+    if (!this.clipSelection) return []
+    const raw = Array.isArray(this.clipSelection.ranges) && this.clipSelection.ranges.length > 0
+      ? this.clipSelection.ranges
+      : [ this.clipSelection ]
+    return raw.filter((r) => r && r.clipId && r.endBar > r.startBar + 0.03 && Boolean(this.findClipAndTrack(r.clipId)))
+  }
+
   hasActiveClipRange() {
-    if (!this.clipSelection) return false
-    const { clipId, startBar, endBar } = this.clipSelection
-    if (!clipId || !(endBar > startBar + 0.03)) return false
-    return Boolean(this.findClipAndTrack(clipId))
+    return this.getActiveClipSelectionRanges().length > 0
   }
 
   findClipAndTrack(clipId) {
@@ -2496,46 +2591,66 @@ export default class extends Controller {
   }
 
   splitSelectedClipRange() {
-    if (!this.hasActiveClipRange()) return false
-    const result = this.extractClipRangeSlice(this.clipSelection, { pushUndo: true })
-    if (!result) return false
+    const ranges = this.getActiveClipSelectionRanges()
+    if (ranges.length === 0) return false
+    this.pushUndoSnapshot()
+    const isolatedIds = []
+    ranges.forEach((entry) => {
+      const result = this.extractClipRangeSlice(entry, { pushUndo: false })
+      if (result?.middleClip) isolatedIds.push(result.middleClip.id)
+    })
+    if (isolatedIds.length === 0) return false
     this.clipSelection = null
-    this.selectSingleClip(result.middleClip.id)
+    this.selectedClipIds = new Set(isolatedIds)
+    this.updateClipInspector()
     this.renderFrame()
     this.schedulePersist()
     return true
   }
 
   cropClipToSelectedRange() {
-    if (!this.hasActiveClipRange()) return false
-    const found = this.findClipAndTrack(this.clipSelection.clipId)
-    if (!found) return false
-    const { clip } = found
-    const clipStart = clip.startBar
-    const clipEnd = clip.startBar + clip.lengthBars
-    const selStart = Number(Math.max(clipStart, Math.min(clipEnd, this.clipSelection.startBar)).toFixed(4))
-    const selEnd = Number(Math.max(selStart, Math.min(clipEnd, this.clipSelection.endBar)).toFixed(4))
-    const nextLen = Number((selEnd - selStart).toFixed(4))
-    if (nextLen < 0.03125) return false
-
+    const ranges = this.getActiveClipSelectionRanges()
+    if (ranges.length === 0) return false
     this.pushUndoSnapshot()
-    clip.sourceOffsetBars = Number(((clip.sourceOffsetBars || 0) + (selStart - clipStart)).toFixed(4))
-    clip.startBar = selStart
-    clip.lengthBars = nextLen
-    clip.fadeInBars = Math.min(clip.fadeInBars || 0, nextLen * 0.5)
-    clip.fadeOutBars = Math.min(clip.fadeOutBars || 0, nextLen * 0.5)
+    const croppedIds = []
+    ranges.forEach((entry) => {
+      const found = this.findClipAndTrack(entry.clipId)
+      if (!found) return
+      const { clip } = found
+      const clipStart = clip.startBar
+      const clipEnd = clip.startBar + clip.lengthBars
+      const selStart = Number(Math.max(clipStart, Math.min(clipEnd, entry.startBar)).toFixed(4))
+      const selEnd = Number(Math.max(selStart, Math.min(clipEnd, entry.endBar)).toFixed(4))
+      const nextLen = Number((selEnd - selStart).toFixed(4))
+      if (nextLen < 0.03125) return
+      clip.sourceOffsetBars = Number(((clip.sourceOffsetBars || 0) + (selStart - clipStart)).toFixed(4))
+      clip.startBar = selStart
+      clip.lengthBars = nextLen
+      clip.fadeInBars = Math.min(clip.fadeInBars || 0, nextLen * 0.5)
+      clip.fadeOutBars = Math.min(clip.fadeOutBars || 0, nextLen * 0.5)
+      croppedIds.push(clip.id)
+    })
+    if (croppedIds.length === 0) return false
     this.clipSelection = null
-    this.selectSingleClip(clip.id)
+    this.selectedClipIds = new Set(croppedIds)
+    this.updateClipInspector()
     this.renderFrame()
     this.schedulePersist()
     return true
   }
 
   deleteSelectedClipRange() {
-    if (!this.hasActiveClipRange()) return false
-    const result = this.extractClipRangeSlice(this.clipSelection, { pushUndo: true })
-    if (!result) return false
-    result.track.clips = result.track.clips.filter((c) => c.id !== result.middleClip.id)
+    const ranges = this.getActiveClipSelectionRanges()
+    if (ranges.length === 0) return false
+    this.pushUndoSnapshot()
+    let deletedAny = false
+    ranges.forEach((entry) => {
+      const result = this.extractClipRangeSlice(entry, { pushUndo: false })
+      if (!result) return
+      result.track.clips = result.track.clips.filter((c) => c.id !== result.middleClip.id)
+      deletedAny = true
+    })
+    if (!deletedAny) return false
     this.clipSelection = null
     this.selectedClipIds.clear()
     this.updateClipInspector()
@@ -2545,48 +2660,56 @@ export default class extends Controller {
   }
 
   duplicateSelectedClipRange() {
-    if (!this.hasActiveClipRange()) return false
-    const found = this.findClipAndTrack(this.clipSelection.clipId)
-    if (!found) return false
-    const { track, clip } = found
-    const selStart = this.clipSelection.startBar
-    const selEnd = this.clipSelection.endBar
-    const sliceLen = Number((selEnd - selStart).toFixed(4))
-    if (sliceLen < 0.03125) return false
-
+    const ranges = this.getActiveClipSelectionRanges()
+    if (ranges.length === 0) return false
     this.pushUndoSnapshot()
-    const clone = {
-      ...clip,
-      id: this.generateClipId(),
-      startBar: Number((clip.startBar + clip.lengthBars).toFixed(4)),
-      lengthBars: sliceLen,
-      sourceOffsetBars: Number(((clip.sourceOffsetBars || 0) + (selStart - clip.startBar)).toFixed(4)),
-      fadeInBars: 0,
-      fadeOutBars: 0
-    }
-    track.clips.push(clone)
-    this.ensureTotalBarsForClip(clone)
+    const cloneIds = []
+    ranges.forEach((entry) => {
+      const found = this.findClipAndTrack(entry.clipId)
+      if (!found) return
+      const { track, clip } = found
+      const selStart = entry.startBar
+      const selEnd = entry.endBar
+      const sliceLen = Number((selEnd - selStart).toFixed(4))
+      if (sliceLen < 0.03125) return
+      const clone = {
+        ...clip,
+        id: this.generateClipId(),
+        startBar: Number((clip.startBar + clip.lengthBars).toFixed(4)),
+        lengthBars: sliceLen,
+        sourceOffsetBars: Number(((clip.sourceOffsetBars || 0) + (selStart - clip.startBar)).toFixed(4)),
+        fadeInBars: 0,
+        fadeOutBars: 0
+      }
+      track.clips.push(clone)
+      this.ensureTotalBarsForClip(clone)
+      cloneIds.push(clone.id)
+    })
+    if (cloneIds.length === 0) return false
     this.clipSelection = null
-    this.selectSingleClip(clone.id)
+    this.selectedClipIds = new Set(cloneIds)
+    this.updateClipInspector()
     this.renderFrame()
     this.schedulePersist()
     return true
   }
 
   copySelectedClipRange() {
-    if (!this.hasActiveClipRange()) return false
-    const found = this.findClipAndTrack(this.clipSelection.clipId)
-    if (!found) return false
-    const { trackIndex, clip } = found
-    const selStart = this.clipSelection.startBar
-    const selEnd = this.clipSelection.endBar
-    const sliceLen = Number((selEnd - selStart).toFixed(4))
-    if (sliceLen < 0.03125) return false
-
-    this.clipboardClips = [
-      {
+    const ranges = this.getActiveClipSelectionRanges()
+    if (ranges.length === 0) return false
+    const minStart = Math.min(...ranges.map((r) => r.startBar))
+    const copied = []
+    ranges.forEach((entry) => {
+      const found = this.findClipAndTrack(entry.clipId)
+      if (!found) return
+      const { trackIndex, clip } = found
+      const selStart = entry.startBar
+      const selEnd = entry.endBar
+      const sliceLen = Number((selEnd - selStart).toFixed(4))
+      if (sliceLen < 0.03125) return
+      copied.push({
         trackIndex,
-        offsetBar: 0,
+        offsetBar: Number((selStart - minStart).toFixed(4)),
         clip: {
           ...clip,
           startBar: selStart,
@@ -2595,18 +2718,28 @@ export default class extends Controller {
           fadeInBars: 0,
           fadeOutBars: 0
         }
-      }
-    ]
+      })
+    })
+    if (copied.length === 0) return false
+    this.clipboardClips = copied
     return true
   }
 
   muteSelectedClipRange() {
-    if (!this.hasActiveClipRange()) return false
-    const result = this.extractClipRangeSlice(this.clipSelection, { pushUndo: true })
-    if (!result) return false
-    result.middleClip.muted = !result.middleClip.muted
+    const ranges = this.getActiveClipSelectionRanges()
+    if (ranges.length === 0) return false
+    this.pushUndoSnapshot()
+    const mutedIds = []
+    ranges.forEach((entry) => {
+      const result = this.extractClipRangeSlice(entry, { pushUndo: false })
+      if (!result?.middleClip) return
+      result.middleClip.muted = !result.middleClip.muted
+      mutedIds.push(result.middleClip.id)
+    })
+    if (mutedIds.length === 0) return false
     this.clipSelection = null
-    this.selectSingleClip(result.middleClip.id)
+    this.selectedClipIds = new Set(mutedIds)
+    this.updateClipInspector()
     this.renderFrame()
     this.schedulePersist()
     return true
@@ -2634,7 +2767,11 @@ export default class extends Controller {
     const x2 = Math.max(rect.x1, rect.x2)
     const y1 = Math.min(rect.y1, rect.y2)
     const y2 = Math.max(rect.y1, rect.y2)
+    const marqueeStartBar = xToBar(x1, this.zoomValue, this.scrollX)
+    const marqueeEndBar = xToBar(x2, this.zoomValue, this.scrollX)
+
     this.selectedClipIds = additiveSelection ? new Set(additiveSelection) : new Set()
+    const matched = []
 
     this.tracks.forEach((track, tIdx) => {
       const laneTop = this.rulerHeight + tIdx * this.laneHeight - this.scrollY
@@ -2645,9 +2782,46 @@ export default class extends Controller {
         const cx2 = barToX(clip.startBar + clip.lengthBars, this.zoomValue, this.scrollX)
         if (cx2 >= x1 && cx1 <= x2) {
           this.selectedClipIds.add(clip.id)
+          const clipEnd = clip.startBar + clip.lengthBars
+          const overlapStart = Math.max(clip.startBar, marqueeStartBar)
+          const overlapEnd = Math.min(clipEnd, marqueeEndBar)
+          matched.push({
+            clip,
+            track,
+            trackIndex: tIdx,
+            overlapStart,
+            overlapEnd,
+            isPartial: overlapStart > clip.startBar + 0.001 || overlapEnd < clipEnd - 0.001
+          })
         }
       })
     })
+
+    // Set clipSelection to the exact overlapped bar range for all matched clips
+    // (supports both multi-clip marquee range selection and single-clip partial portion selection).
+    const validOverlaps = matched.filter((m) => m.overlapEnd - m.overlapStart >= 0.03125)
+    if (validOverlaps.length > 0 && (validOverlaps.length > 1 || validOverlaps[0].isPartial)) {
+      const ranges = validOverlaps.map((m) => ({
+        clipId: m.clip.id,
+        trackId: m.track?.id ?? null,
+        trackIndex: m.trackIndex,
+        startBar: Number(m.overlapStart.toFixed(4)),
+        endBar: Number(m.overlapEnd.toFixed(4))
+      }))
+      const rangeStart = Math.min(...ranges.map((r) => r.startBar))
+      const rangeEnd = Math.max(...ranges.map((r) => r.endBar))
+      const primary = ranges[0]
+      this.clipSelection = {
+        clipId: primary.clipId,
+        trackId: primary.trackId,
+        trackIndex: primary.trackIndex,
+        startBar: Number(rangeStart.toFixed(4)),
+        endBar: Number(rangeEnd.toFixed(4)),
+        ranges
+      }
+    } else {
+      this.clipSelection = null
+    }
   }
 
   splitClipAtBar(trackIndex, clipIndex, cutBar) {
@@ -2879,7 +3053,7 @@ export default class extends Controller {
     const muteBtn = q("mute")
     const cropBtn = q("crop")
     const splitBtn = q("split")
-    const hasRange = this.hasActiveClipRange() && this.clipSelection.clipId === clip.id
+    const hasRange = this.hasActiveClipRange()
     const loopInfo = computeAbletonLoopLayout(clip)
 
     if (kindEl) kindEl.textContent = (clip.kind || "audio").toUpperCase()
@@ -3477,6 +3651,7 @@ export default class extends Controller {
     this.element.dataset.clipCount = String(totalClips)
     this.element.dataset.selectedClipCount = String(this.selectedClipIds.size)
     this.element.dataset.clipSelectionId = this.clipSelection?.clipId || ""
+    this.element.dataset.clipSelectionCount = String(this.getActiveClipSelectionRanges().length)
     this.element.dataset.clipSelectionStart = this.clipSelection ? String(this.clipSelection.startBar) : ""
     this.element.dataset.clipSelectionEnd = this.clipSelection ? String(this.clipSelection.endBar) : ""
     this.element.dataset.primaryClipLoopEnabled = primaryClip ? String(Boolean(primaryClip.loopEnabled)) : ""

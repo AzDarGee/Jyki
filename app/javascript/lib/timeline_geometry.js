@@ -582,9 +582,14 @@ export function hitTestTimeline(x, y, state) {
           const inRangeZone = y >= clipTop + headerH
 
           // Active clip portion selection edge handles (draggable to refine selected clip range)
-          if (inRangeZone && clipSelection && clipSelection.clipId === clip.id && clipSelection.endBar > clipSelection.startBar + 0.01) {
-            const selX1 = barToX(clipSelection.startBar, zoom, scrollX)
-            const selX2 = barToX(clipSelection.endBar, zoom, scrollX)
+          const clipSelEntry = clipSelection
+            ? (Array.isArray(clipSelection.ranges)
+              ? clipSelection.ranges.find((r) => r.clipId === clip.id)
+              : (clipSelection.clipId === clip.id ? clipSelection : null))
+            : null
+          if (inRangeZone && clipSelEntry && clipSelEntry.endBar > clipSelEntry.startBar + 0.01) {
+            const selX1 = barToX(clipSelEntry.startBar, zoom, scrollX)
+            const selX2 = barToX(clipSelEntry.endBar, zoom, scrollX)
             if (Math.abs(x - selX1) <= 6) {
               return { kind: "clip-range-start", trackIndex, clipIndex: cIdx, track, clip }
             }

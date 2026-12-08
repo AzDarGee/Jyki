@@ -439,6 +439,94 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     user_b&.destroy
   end
 
+  test "collapses Add Empty Track container with animation and selects overlapped clip portion when marquee-dragging from outside a clip" do
+    sign_in @user
+    visit workstation_url
+    assert_selector "#jaku-daw-timeline-canvas[data-instance-count]"
+
+    # 1. Collapsible "ADD EMPTY TRACK" container in tracks drawer
+    toggle_btn = find("[data-workstation-target='trackCreatorToggleBtn']")
+    body = find("#jaku-add-empty-track-body", visible: :all)
+    assert_equal "true", toggle_btn["aria-expanded"]
+    assert_equal "false", body["data-collapsed"]
+    assert_includes body[:class], "grid-rows-[1fr]"
+
+    toggle_btn.click
+    assert_equal "false", toggle_btn["aria-expanded"]
+    assert_equal "true", body["data-collapsed"]
+    assert_includes body[:class], "grid-rows-[0fr]"
+    assert_includes body[:class], "opacity-0"
+
+    toggle_btn.click
+    assert_equal "true", toggle_btn["aria-expanded"]
+    assert_equal "false", body["data-collapsed"]
+    assert_includes body[:class], "grid-rows-[1fr]"
+    assert_includes body[:class], "opacity-100"
+
+    # 2. Marquee drag starting OUTSIDE Track 2 clip ("ATMOS FOIL STEM", bar 2..5 -> x 68..272)
+    # from true empty space x = 20 (bar 1.29, y = 174) into x = 136 (bar 3.0)
+    # should select the overlapped portion (bar 2.0..3.0) for editing!
+    canvas_rect = page.evaluate_script("(() => { const r = document.getElementById('jaku-daw-timeline-canvas').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()")
+    page.execute_script(<<~JS, canvas_rect["left"] + 20, canvas_rect["left"] + 136, canvas_rect["top"] + 174)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[2] }));
+    JS
+
+    sel_start = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionStart)")
+    sel_end = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionEnd)")
+    assert_in_delta 2.0, sel_start, 0.15, "Marquee from outside clip should select overlapped portion start near bar 2.0 (got #{sel_start})"
+    assert_in_delta 3.0, sel_end, 0.15, "Marquee from outside clip should select overlapped portion end near bar 3.0 (got #{sel_end})"
+    assert_selector "#jaku-daw-clip-inspector [data-clip-inspector='crop']", visible: true
+    assert_match(/SEL /, find("#jaku-daw-clip-inspector [data-clip-inspector='range']").text)
+
+    # Verify the selected portion can be edited (Split / Isolate)
+    clips_before = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipCount)")
+    find("#jaku-daw-clip-inspector [data-clip-inspector='split']").click
+    clips_after = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipCount)")
+    assert_equal clips_before + 1, clips_after, "Splitting the left-edge portion selected from outside should split the clip into 2"
+
+    # 3. Multi-clip marquee drag from empty space right of clips across Track 0 & Track 1
+    # selects multiple clips and sets clipSelection to the exact overlapped bar range
+    page.execute_script(<<~JS, canvas_rect["left"] + 505, canvas_rect["left"] + 136, canvas_rect["top"] + 38, canvas_rect["top"] + 140)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[3] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[3] }));
+    JS
+
+    multi_selected = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.selectedClipCount)")
+    multi_range_count = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionCount)")
+    multi_start = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionStart)")
+    multi_end = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionEnd)")
+    assert_operator multi_selected, :>=, 2, "Marquee across multiple tracks should select multiple clips (got #{multi_selected})"
+    assert_operator multi_range_count, :>=, 2, "Multi-clip marquee should set clipSelection ranges for all overlapped clips (got #{multi_range_count})"
+    assert_in_delta 3.0, multi_start, 0.2, "Multi-clip overlapped range start should match bar 3.0 (got #{multi_start})"
+    assert_operator multi_end, :>, multi_start + 1.0, "Multi-clip overlapped range end should exceed start bar (got #{multi_start}..#{multi_end})"
+    assert_selector "#jaku-daw-clip-inspector [data-clip-inspector='crop']", visible: true
+    assert_match(/SEL /, find("#jaku-daw-clip-inspector [data-clip-inspector='range']").text)
+
+    # 4. Drag-select starting FROM WITHIN Track 0's clip range zone (bar 1.5 -> x = 34, y = 72)
+    # diagonally across Track 0 & Track 1 to bar 4.0 (x = 204, y = 140)
+    # should select all involved clips with their exact overlapped bar ranges!
+    page.execute_script(<<~JS, canvas_rect["left"] + 34, canvas_rect["left"] + 204, canvas_rect["top"] + 72, canvas_rect["top"] + 140)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[3] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[3] }));
+    JS
+
+    inside_selected = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.selectedClipCount)")
+    inside_range_count = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionCount)")
+    inside_start = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionStart)")
+    inside_end = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionEnd)")
+    assert_operator inside_selected, :>=, 2, "Drag starting within a clip across multiple tracks should select all involved clips (got #{inside_selected})"
+    assert_operator inside_range_count, :>=, 2, "Drag starting within a clip across multiple tracks should set overlapped clipSelection ranges for all involved clips (got #{inside_range_count})"
+    assert_in_delta 1.5, inside_start, 0.2, "Inside-clip multi-select range start should match bar 1.5 (got #{inside_start})"
+    assert_in_delta 4.0, inside_end, 0.2, "Inside-clip multi-select range end should match bar 4.0 (got #{inside_end})"
+  end
+
   private
 
     def build_valid_wav_bytes

@@ -19,13 +19,20 @@ class StudioSyncChannelTest < ActionCable::Channel::TestCase
   self.fixture_table_names = []
 
   setup do
+    @user = User.create!(
+      username: "aria_mastering",
+      email: "aria_mastering@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
     @project = StudioBootstrapper.ensure_default_project!
     @track = @project.tracks.order(:position).first
     @clip = @track.track_clips.order(:start_tick).first
     @stream_name = "studio_project_#{@project.uuid}"
 
     stub_connection(
-      current_user: nil,
+      current_user: @user,
       collaborator_profile: {
         node_id: "node_peer_1",
         username: "aria_mastering",
@@ -34,6 +41,14 @@ class StudioSyncChannelTest < ActionCable::Channel::TestCase
         color_hex: "#10b981"
       }
     )
+  end
+
+  test "rejects unauthenticated subscription when user is not signed in" do
+    stub_connection(current_user: nil, collaborator_profile: nil)
+    subscribe(project_uuid: @project.uuid, client_node_id: "node_anon")
+
+    assert subscription.rejected?
+    assert_no_streams
   end
 
   test "subscribes to project stream and broadcasts presence_join and presence_leave" do

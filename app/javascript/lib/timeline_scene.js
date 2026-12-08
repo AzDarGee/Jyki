@@ -699,10 +699,15 @@ function emitClip(scene, ctx) {
     }
 
     // Active Selected Clip Portion Highlight (draggable portion to split/crop/delete/dup/mute)
-    if (clipSelection && clipSelection.clipId === clip.id) {
+    const clipSelEntry = clipSelection
+      ? (Array.isArray(clipSelection.ranges)
+        ? clipSelection.ranges.find((r) => r.clipId === clip.id)
+        : (clipSelection.clipId === clip.id ? clipSelection : null))
+      : null
+    if (clipSelEntry) {
       const clipEnd = clip.startBar + clip.lengthBars
-      const selStart = Math.max(clip.startBar, Math.min(clipEnd, clipSelection.startBar))
-      const selEnd = Math.max(selStart, Math.min(clipEnd, clipSelection.endBar))
+      const selStart = Math.max(clip.startBar, Math.min(clipEnd, clipSelEntry.startBar))
+      const selEnd = Math.max(selStart, Math.min(clipEnd, clipSelEntry.endBar))
       if (selEnd > selStart + 0.01) {
         const sx1 = Math.max(visX, barToX(selStart, zoom, scrollX))
         const sx2 = Math.min(visRight, barToX(selEnd, zoom, scrollX))
