@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+export PATH="$HOME/.cargo/bin:$HOME/.emsdk/upstream/bin:$PATH"
+
+rustup target add wasm32-unknown-unknown >/dev/null 2>&1 || true
+
+# Prefer LLVM/Emscripten clang for wasm32 freestanding C compilation
+if [ -x "$HOME/.emsdk/upstream/bin/clang" ]; then
+  export CC_wasm32_unknown_unknown="$HOME/.emsdk/upstream/bin/clang"
+elif command -v clang >/dev/null 2>&1; then
+  export CC_wasm32_unknown_unknown="$(command -v clang)"
+fi
+
+echo "🦀⚙️ Building Rust + C99 Master Meter WASM..."
+(cd ext/master_meter && cargo build --target wasm32-unknown-unknown --release)
+
+mkdir -p public/wasm
+cp ext/master_meter/target/wasm32-unknown-unknown/release/jyki_master_meter.wasm public/wasm/jyki_master_meter.wasm
+echo "✅ Built public/wasm/jyki_master_meter.wasm ($(du -h public/wasm/jyki_master_meter.wasm | cut -f1))!"

@@ -21,6 +21,7 @@ import {
   Canvas2dTimelineRenderer
 } from "lib/timeline_renderers"
 import { TimelineAudioEngine } from "lib/timeline_audio_engine"
+import { HybridLogicalClock } from "lib/crdt_clock"
 
 const TRACK_STYLES = {
   audio: { waveStyle: "sub808", tint: "#14b8a6", bg: "rgba(18, 45, 43, 0.58)", border: "#1f5c54" },
@@ -91,15 +92,25 @@ export default class extends Controller {
     this.activeBackend = "canvas2d"
     this.audioEngine = new TimelineAudioEngine()
     this.tracks = []
+
+    // Real-time CRDT Sync state & Remote Peer presence cursors
+    this.crdtHost = null
+    this.clientNodeId = null
+    this.remotePeers = new Map()
+    this.crdtProjectState = { state_jsonb: { hlc: {} }, settings_jsonb: { timeline: {} } }
+    this.lastSyncedSnapshot = { project: {}, tracks: new Map() }
   }
 
   connect() {
     this.isReady = true
+    this.crdtHost = this.element.closest("[data-controller*='crdt-sync']")
+    this.clientNodeId = this.crdtHost?.dataset?.crdtNodeId || null
     this.applyConfigValue()
     this.tracks = this.buildInitialTracks()
     if (this.tracks.length > 0) {
       this.selectedTrackId = this.tracks[0].id
     }
+    this.captureSyncedBaseline()
 
     this.webgpuCanvas = this.element.parentElement?.querySelector("[data-timeline-backend='webgpu']") || null
     this.webgl2Canvas = this.element.parentElement?.querySelector("[data-timeline-backend='webgl2']") || null
@@ -233,11 +244,24 @@ export default class extends Controller {
     this.boundAuditionSample = this.onAuditionSample.bind(this)
     this.boundMixerUpdated = this.onMixerTrackUpdated.bind(this)
     this.boundMixerSelected = this.onMixerTrackSelected.bind(this)
+    this.boundCrdtReady = (e) => {
+      if (e.detail?.nodeId) this.clientNodeId = e.detail.nodeId
+    }
+    this.boundCrdtRemoteDelta = (e) => this.onCrdtRemoteDelta(e.detail)
+    this.boundCrdtRemoteTelemetry = (e) => this.onCrdtRemoteTelemetry(e.detail)
+    this.boundCrdtPeerLeave = (e) => this.onCrdtPeerLeave(e.detail)
 
     window.addEventListener("resize", this.boundResize)
     window.addEventListener("workstation:theme-changed", this.boundThemeChanged)
     window.addEventListener("mixer:track-updated", this.boundMixerUpdated)
     window.addEventListener("mixer:track-selected", this.boundMixerSelected)
+
+    if (this.crdtHost) {
+      this.crdtHost.addEventListener("crdt:ready", this.boundCrdtReady)
+      this.crdtHost.addEventListener("crdt:remote-delta", this.boundCrdtRemoteDelta)
+      this.crdtHost.addEventListener("crdt:remote-telemetry", this.boundCrdtRemoteTelemetry)
+      this.crdtHost.addEventListener("crdt:peer-leave", this.boundCrdtPeerLeave)
+    }
 
     this.element.addEventListener("daw-timeline:reset-playhead", this.boundResetPlayhead)
     this.element.addEventListener("daw-timeline:add-track", this.boundAddTrack)
@@ -262,6 +286,13 @@ export default class extends Controller {
     window.removeEventListener("workstation:theme-changed", this.boundThemeChanged)
     window.removeEventListener("mixer:track-updated", this.boundMixerUpdated)
     window.removeEventListener("mixer:track-selected", this.boundMixerSelected)
+
+    if (this.crdtHost) {
+      this.crdtHost.removeEventListener("crdt:ready", this.boundCrdtReady)
+      this.crdtHost.removeEventListener("crdt:remote-delta", this.boundCrdtRemoteDelta)
+      this.crdtHost.removeEventListener("crdt:remote-telemetry", this.boundCrdtRemoteTelemetry)
+      this.crdtHost.removeEventListener("crdt:peer-leave", this.boundCrdtPeerLeave)
+    }
 
     this.element.removeEventListener("daw-timeline:reset-playhead", this.boundResetPlayhead)
     this.element.removeEventListener("daw-timeline:add-track", this.boundAddTrack)
@@ -349,6 +380,12 @@ export default class extends Controller {
 
   bpmValueChanged() {
     if (!this.isReady) return
+    if (this.element.dataset.dawTimelineRemoteBpm === "true") {
+      delete this.element.dataset.dawTimelineRemoteBpm
+      this.lastSyncedSnapshot.project.bpm = this.bpmValue
+      this.emitPlayheadPosition()
+      return
+    }
     this.emitPlayheadPosition()
     this.schedulePersist()
   }
@@ -432,6 +469,9 @@ export default class extends Controller {
 
       return {
         id: Number(t.id) || (idx + 1),
+        uuid: t.uuid || null,
+        state_jsonb: t.state_jsonb || { hlc: {} },
+        input_routing_jsonb: {},
         name: t.name || `${num}. ${kind.toUpperCase()} Track`,
         kind,
         gainDb: Number(t.gain_db ?? 0),
@@ -1012,6 +1052,16 @@ export default class extends Controller {
       this.element.style.cursor = "crosshair"
     }
 
+    const hoverBar = xToBar(x, this.zoomValue, this.scrollX)
+    const hoverTrack = typeof hit.trackIndex === "number" && hit.trackIndex >= 0 ? this.tracks[hit.trackIndex] : null
+    this.emitTimelineTelemetry({
+      cursor_bar: Number(hoverBar.toFixed(3)),
+      cursor_track_id: hoverTrack?.id || null,
+      dragging_clip_id: null,
+      preview_start_bar: null,
+      preview_length_bars: null
+    })
+
     if (needsRender) this.renderFrame()
   }
 
@@ -1042,6 +1092,10 @@ export default class extends Controller {
         ? snapBar(xToBar(x, this.zoomValue, this.scrollX), { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
         : Number(xToBar(x, this.zoomValue, this.scrollX).toFixed(4))
       this.setPlayheadBar(nextBar)
+      this.emitTimelineTelemetry({
+        cursor_bar: this.playheadBar,
+        transport: { playhead_bar: this.playheadBar }
+      })
       this.tooltip = {
         x,
         y: Math.max(this.rulerHeight + 18, y),
@@ -1225,6 +1279,13 @@ export default class extends Controller {
         y,
         text: `${snapped.snappedToPlayhead ? "⊙ CURSOR " : ""}${formatBarBeat(op.anchorClip.startBar, this.beatsPerBar)} → ${formatBarBeat(op.anchorClip.startBar + op.anchorClip.lengthBars, this.beatsPerBar)}`
       }
+      this.emitTimelineTelemetry({
+        cursor_bar: op.anchorClip.startBar,
+        cursor_track_id: this.tracks[op.anchorTrackIndex]?.id || null,
+        dragging_clip_id: op.anchorClip.id,
+        preview_start_bar: op.anchorClip.startBar,
+        preview_length_bars: op.anchorClip.lengthBars
+      })
       this.updateClipInspector()
       this.renderFrame()
       return
@@ -1521,15 +1582,22 @@ export default class extends Controller {
 
   // Track & Mixer Synchronization
   onAddTrack(event) {
-    const { id, name, kind, index } = event.detail || {}
+    const { id, uuid, name, kind, index } = event.detail || {}
     const resolvedKind = kind || "audio"
     const style = TRACK_STYLES[resolvedKind] || TRACK_STYLES.audio
     const num = String(index || this.tracks.length + 1).padStart(2, "0")
     const maxExistingId = this.tracks.reduce((max, t) => Math.max(max, Number(t.id) || 0), 0)
     const resolvedId = Number(id) || (maxExistingId + 1)
 
-    this.tracks.push({
+    if (this.tracks.some((t) => Number(t.id) === resolvedId || (uuid && t.uuid === uuid))) {
+      return
+    }
+
+    const nextTrack = {
       id: resolvedId,
+      uuid: uuid || null,
+      state_jsonb: { hlc: {} },
+      input_routing_jsonb: {},
       name: name || `${num}. New ${resolvedKind.toUpperCase()} Track`,
       kind: resolvedKind,
       gainDb: 0,
@@ -1543,6 +1611,11 @@ export default class extends Controller {
         { bar: 3.0, value: 0.7 },
         { bar: 4.8, value: 0.55 }
       ]
+    }
+    this.tracks.push(nextTrack)
+    this.lastSyncedSnapshot.tracks.set(resolvedId, {
+      clips: JSON.stringify([]),
+      automation: JSON.stringify(this.serializeTrackAutomation(nextTrack))
     })
     this.selectedTrackId = resolvedId
     this.syncScrollerGeometry()
@@ -2039,8 +2112,8 @@ export default class extends Controller {
     )
   }
 
-  // Debounced Persistence to PATCH /workstation/timeline
-  schedulePersist(delayMs = 280) {
+  // Debounced Persistence to PATCH /workstation/timeline + Granular CRDT Delta Sync
+  schedulePersist(delayMs = 180) {
     if (this.persistTimer) clearTimeout(this.persistTimer)
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null
@@ -2048,58 +2121,409 @@ export default class extends Controller {
     }, delayMs)
   }
 
+  serializeTrackClips(track) {
+    return (track.clips || []).map((c) => ({
+      id: c.id,
+      title: c.title,
+      kind: c.kind,
+      start_bar: c.startBar,
+      length_bars: c.lengthBars,
+      source_offset_bars: c.sourceOffsetBars || 0,
+      natural_length_bars: c.naturalLengthBars || null,
+      fade_in_bars: c.fadeInBars || 0,
+      fade_out_bars: c.fadeOutBars || 0,
+      gain_db: c.gainDb || 0,
+      muted: Boolean(c.muted),
+      loop_enabled: Boolean(c.loopEnabled),
+      color: c.color || "cyan",
+      sound_library_item_id: c.soundLibraryItemId || null,
+      url: c.soundLibraryItemId ? null : (c.url && c.url.startsWith("/rails/active_storage/blobs/") ? c.url : null)
+    }))
+  }
+
+  serializeTrackAutomation(track) {
+    return (track.automation || []).map((pt) => ({ bar: pt.bar, value: pt.value }))
+  }
+
+  currentProjectTimelineSnapshot() {
+    return {
+      bpm: this.bpmValue,
+      time_signature_numerator: this.beatsPerBar,
+      time_signature_denominator: this.beatUnit,
+      loop_enabled: this.loopEnabled,
+      loop_start_bar: this.loopStartBar,
+      loop_end_bar: this.loopEndBar,
+      snap_enabled: this.snapEnabled,
+      grid_step_bars: this.gridStepBars,
+      follow_playhead: this.followPlayhead,
+      metronome_enabled: this.metronomeEnabled,
+      total_bars: this.totalBars,
+      markers: this.markers
+    }
+  }
+
+  captureSyncedBaseline() {
+    const proj = this.currentProjectTimelineSnapshot()
+    this.lastSyncedSnapshot.project = {}
+    Object.entries(proj).forEach(([ k, v ]) => {
+      this.lastSyncedSnapshot.project[k] = JSON.stringify(v)
+    })
+    this.lastSyncedSnapshot.tracks = new Map()
+    this.tracks.forEach((t) => {
+      this.lastSyncedSnapshot.tracks.set(t.id, {
+        clips: JSON.stringify(this.serializeTrackClips(t)),
+        automation: JSON.stringify(this.serializeTrackAutomation(t))
+      })
+    })
+  }
+
+  emitTimelineTelemetry(detail) {
+    if (!this.crdtHost) return
+    this.crdtHost.dispatchEvent(new CustomEvent("crdt:local-telemetry", { detail }))
+  }
+
+  emitTimelineCrdtDelta(entityType, entityMeta, changes, { sendViaCable = false } = {}) {
+    if (!this.crdtHost) return { hlc: null, nodeId: null }
+    let assignedHlc = null
+    let assignedNodeId = null
+    this.crdtHost.dispatchEvent(
+      new CustomEvent("crdt:local-change", {
+        detail: {
+          entity_type: entityType,
+          entity_uuid: entityMeta?.uuid,
+          entity_id: entityMeta?.id,
+          action: "update",
+          changes,
+          sendViaCable,
+          onHlcAssigned: (hlc, nodeId) => {
+            assignedHlc = hlc
+            assignedNodeId = nodeId
+          }
+        }
+      })
+    )
+    if (assignedNodeId) this.clientNodeId = assignedNodeId
+    return { hlc: assignedHlc, nodeId: assignedNodeId || this.clientNodeId || this.crdtHost.dataset.crdtNodeId }
+  }
+
   async persistTimelineState() {
-    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
-    const payload = {
-      timeline: {
-        bpm: this.bpmValue,
-        time_signature_numerator: this.beatsPerBar,
-        time_signature_denominator: this.beatUnit,
-        loop_enabled: this.loopEnabled,
-        loop_start_bar: this.loopStartBar,
-        loop_end_bar: this.loopEndBar,
-        snap_enabled: this.snapEnabled,
-        grid_step_bars: this.gridStepBars,
-        follow_playhead: this.followPlayhead,
-        metronome_enabled: this.metronomeEnabled,
-        total_bars: this.totalBars,
-        markers: this.markers,
-        tracks: this.tracks.map((t) => ({
-          id: t.id,
-          clips: t.clips.map((c) => ({
-            id: c.id,
-            title: c.title,
-            kind: c.kind,
-            start_bar: c.startBar,
-            length_bars: c.lengthBars,
-            source_offset_bars: c.sourceOffsetBars || 0,
-            natural_length_bars: c.naturalLengthBars || null,
-            fade_in_bars: c.fadeInBars || 0,
-            fade_out_bars: c.fadeOutBars || 0,
-            gain_db: c.gainDb || 0,
-            muted: Boolean(c.muted),
-            loop_enabled: Boolean(c.loopEnabled),
-            color: c.color || "cyan",
-            sound_library_item_id: c.soundLibraryItemId || null,
-            url: c.soundLibraryItemId ? null : (c.url && c.url.startsWith("/rails/active_storage/blobs/") ? c.url : null)
-          })),
-          automation: (t.automation || []).map((pt) => ({ bar: pt.bar, value: pt.value }))
-        }))
+    const curProj = this.currentProjectTimelineSnapshot()
+    const dirtyTimeline = {}
+    const dirtyProjectCrdt = {}
+    const dirtyTimelineSettings = {}
+
+    Object.entries(curProj).forEach(([ k, v ]) => {
+      const serialized = JSON.stringify(v)
+      if (this.lastSyncedSnapshot.project[k] !== serialized) {
+        dirtyTimeline[k] = v
+        this.lastSyncedSnapshot.project[k] = serialized
+        if (k === "bpm" || k === "time_signature_numerator" || k === "time_signature_denominator") {
+          dirtyProjectCrdt[k] = v
+        } else {
+          dirtyTimelineSettings[k] = v
+        }
+      }
+    })
+    if (Object.keys(dirtyTimelineSettings).length > 0) {
+      dirtyProjectCrdt.settings_jsonb = { timeline: dirtyTimelineSettings }
+    }
+
+    const dirtyTracksPayload = []
+    const dirtyTrackCrdtOps = []
+    this.tracks.forEach((t) => {
+      const prev = this.lastSyncedSnapshot.tracks.get(t.id) || { clips: "", automation: "" }
+      const clips = this.serializeTrackClips(t)
+      const automation = this.serializeTrackAutomation(t)
+      const clipsStr = JSON.stringify(clips)
+      const autoStr = JSON.stringify(automation)
+      const entry = { id: t.id }
+      const routingPatch = {}
+
+      if (prev.clips !== clipsStr) {
+        entry.clips = clips
+        routingPatch.clips = clips
+        prev.clips = clipsStr
+      }
+      if (prev.automation !== autoStr) {
+        entry.automation = automation
+        routingPatch.automation = automation
+        prev.automation = autoStr
+      }
+      this.lastSyncedSnapshot.tracks.set(t.id, prev)
+
+      if (Object.keys(routingPatch).length > 0) {
+        dirtyTracksPayload.push(entry)
+        dirtyTrackCrdtOps.push({ track: t, routingPatch })
+      }
+    })
+
+    if (Object.keys(dirtyTimeline).length === 0 && dirtyTracksPayload.length === 0) {
+      return
+    }
+    if (dirtyTracksPayload.length > 0) {
+      dirtyTimeline.tracks = dirtyTracksPayload
+    }
+
+    // Assign unified HLC watermark & record locally (and queue to crdt-sync if offline)
+    let hlc = null
+    let nodeId = this.clientNodeId || this.crdtHost?.dataset?.crdtNodeId || null
+
+    if (Object.keys(dirtyProjectCrdt).length > 0) {
+      const res = this.emitTimelineCrdtDelta(
+        "Project",
+        {
+          uuid: this.crdtHost?.dataset?.crdtSyncProjectUuidValue,
+          id: Number(this.crdtHost?.dataset?.crdtSyncProjectIdValue) || undefined
+        },
+        dirtyProjectCrdt,
+        { sendViaCable: false }
+      )
+      hlc = res.hlc || hlc
+      nodeId = res.nodeId || nodeId
+      if (hlc) {
+        Object.entries(dirtyProjectCrdt).forEach(([ k, v ]) => {
+          if (k === "settings_jsonb") {
+            HybridLogicalClock.recordJsonbWatermarks(this.crdtProjectState, "settings_jsonb", v, hlc, nodeId || "local")
+          } else {
+            HybridLogicalClock.recordFieldWatermark(this.crdtProjectState, k, hlc, nodeId || "local")
+          }
+        })
       }
     }
 
+    dirtyTrackCrdtOps.forEach(({ track, routingPatch }) => {
+      const res = this.emitTimelineCrdtDelta(
+        "Track",
+        { id: track.id, uuid: track.uuid },
+        { input_routing_jsonb: routingPatch },
+        { sendViaCable: false }
+      )
+      hlc = res.hlc || hlc
+      nodeId = res.nodeId || nodeId
+      if (hlc) {
+        HybridLogicalClock.recordJsonbWatermarks(track, "input_routing_jsonb", routingPatch, hlc, nodeId || "local")
+      }
+    })
+
+    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
     try {
       await fetch("/workstation/timeline", {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
           "Accept": "application/json",
-          "X-CSRF-Token": csrfToken || ""
+          "X-CSRF-Token": csrfToken || "",
+          ...(nodeId ? { "X-Saanskara-Node-Id": nodeId } : {}),
+          ...(hlc ? { "X-Saanskara-Hlc": hlc } : {})
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          hlc,
+          client_node_id: nodeId,
+          timeline: dirtyTimeline
+        })
       })
     } catch (_e) {
-      // Offline resilient: keep in-memory state intact
+      // Offline resilient: deltas are queued in crdt-sync controller
+    }
+  }
+
+  onCrdtRemoteTelemetry(data) {
+    if (!data || !data.origin_node_id) return
+    if (typeof data.cursor_bar === "number" || typeof data.preview_start_bar === "number") {
+      this.remotePeers.set(data.origin_node_id, {
+        node_id: data.origin_node_id,
+        username: data.username || data.origin_node_id,
+        color_hex: data.color_hex || "#38bdf8",
+        cursor_bar: typeof data.cursor_bar === "number" ? data.cursor_bar : null,
+        cursor_track_id: data.cursor_track_id ? Number(data.cursor_track_id) : null,
+        dragging_clip_id: data.dragging_clip_id || null,
+        preview_start_bar: typeof data.preview_start_bar === "number" ? data.preview_start_bar : null,
+        preview_length_bars: typeof data.preview_length_bars === "number" ? data.preview_length_bars : null,
+        updated_at: performance.now()
+      })
+      this.renderFrame()
+    }
+    if (data.transport && typeof data.transport.playhead_bar === "number") {
+      this.setPlayheadBar(data.transport.playhead_bar)
+    }
+  }
+
+  onCrdtPeerLeave(data) {
+    if (!data?.node_id) return
+    if (this.remotePeers.delete(data.node_id)) {
+      this.renderFrame()
+    }
+  }
+
+  onCrdtRemoteDelta(data) {
+    if (!data || !data.applied) return
+    const { entity_type: entityType, entity_uuid: entityUuid, entity_id: entityId, action, applied_changes: changes, hlc, actor } = data
+    if (action !== "update") return
+
+    if (entityType === "Project") {
+      const configUpdate = {}
+      let dirtyRender = false
+
+      if ("time_signature_numerator" in (changes || {})) {
+        if (HybridLogicalClock.shouldApplyField(this.crdtProjectState.state_jsonb, "time_signature_numerator", hlc)) {
+          this.beatsPerBar = Number(changes.time_signature_numerator) || 4
+          HybridLogicalClock.recordFieldWatermark(this.crdtProjectState, "time_signature_numerator", hlc, actor)
+          this.lastSyncedSnapshot.project.time_signature_numerator = JSON.stringify(this.beatsPerBar)
+          configUpdate.time_signature_numerator = this.beatsPerBar
+          dirtyRender = true
+        }
+      }
+      if ("time_signature_denominator" in (changes || {})) {
+        if (HybridLogicalClock.shouldApplyField(this.crdtProjectState.state_jsonb, "time_signature_denominator", hlc)) {
+          this.beatUnit = Number(changes.time_signature_denominator) || 4
+          HybridLogicalClock.recordFieldWatermark(this.crdtProjectState, "time_signature_denominator", hlc, actor)
+          this.lastSyncedSnapshot.project.time_signature_denominator = JSON.stringify(this.beatUnit)
+          configUpdate.time_signature_denominator = this.beatUnit
+          dirtyRender = true
+        }
+      }
+
+      const incomingTimeline = changes?.settings_jsonb?.timeline
+      if (incomingTimeline && HybridLogicalClock.isPlainObject(incomingTimeline)) {
+        const accepted = HybridLogicalClock.mergeJsonbField(
+          this.crdtProjectState,
+          "settings_jsonb",
+          { timeline: incomingTimeline },
+          hlc,
+          actor
+        )
+        const tl = accepted.timeline || {}
+        if (typeof tl.loop_enabled === "boolean") {
+          this.loopEnabled = tl.loop_enabled
+          this.lastSyncedSnapshot.project.loop_enabled = JSON.stringify(this.loopEnabled)
+          configUpdate.loop_enabled = this.loopEnabled
+          dirtyRender = true
+        }
+        if (typeof tl.loop_start_bar === "number") {
+          this.loopStartBar = tl.loop_start_bar
+          this.lastSyncedSnapshot.project.loop_start_bar = JSON.stringify(this.loopStartBar)
+          dirtyRender = true
+        }
+        if (typeof tl.loop_end_bar === "number") {
+          this.loopEndBar = tl.loop_end_bar
+          this.lastSyncedSnapshot.project.loop_end_bar = JSON.stringify(this.loopEndBar)
+          dirtyRender = true
+        }
+        if (typeof tl.snap_enabled === "boolean") {
+          this.snapEnabled = tl.snap_enabled
+          this.lastSyncedSnapshot.project.snap_enabled = JSON.stringify(this.snapEnabled)
+          configUpdate.snap_enabled = this.snapEnabled
+        }
+        if (typeof tl.grid_step_bars === "number") {
+          this.gridStepBars = tl.grid_step_bars
+          this.lastSyncedSnapshot.project.grid_step_bars = JSON.stringify(this.gridStepBars)
+          configUpdate.grid_step_bars = this.gridStepBars
+          dirtyRender = true
+        }
+        if (typeof tl.follow_playhead === "boolean") {
+          this.followPlayhead = tl.follow_playhead
+          this.lastSyncedSnapshot.project.follow_playhead = JSON.stringify(this.followPlayhead)
+          configUpdate.follow_playhead = this.followPlayhead
+        }
+        if (typeof tl.metronome_enabled === "boolean") {
+          this.metronomeEnabled = tl.metronome_enabled
+          this.lastSyncedSnapshot.project.metronome_enabled = JSON.stringify(this.metronomeEnabled)
+          configUpdate.metronome_enabled = this.metronomeEnabled
+        }
+        if (typeof tl.total_bars === "number") {
+          this.totalBars = Math.max(8, tl.total_bars)
+          this.lastSyncedSnapshot.project.total_bars = JSON.stringify(this.totalBars)
+          this.syncScrollerGeometry()
+          dirtyRender = true
+        }
+        if (Array.isArray(tl.markers)) {
+          this.markers = tl.markers.map((m, idx) => ({
+            id: m.id || `marker_${idx + 1}`,
+            bar: Math.max(1.0, Number(m.bar) || 1.0),
+            label: String(m.label || `M${idx + 1}`),
+            color: m.color || MARKER_PALETTE[idx % MARKER_PALETTE.length]
+          }))
+          this.lastSyncedSnapshot.project.markers = JSON.stringify(this.markers)
+          dirtyRender = true
+        }
+      }
+
+      if (Object.keys(configUpdate).length > 0) {
+        this.element.dispatchEvent(
+          new CustomEvent("daw-timeline:remote-config-updated", { bubbles: true, detail: configUpdate })
+        )
+      }
+      if (dirtyRender) {
+        this.emitPlayheadPosition()
+        this.renderFrame()
+      }
+    } else if (entityType === "Track") {
+      const routing = changes?.input_routing_jsonb
+      if (!routing || !HybridLogicalClock.isPlainObject(routing)) return
+
+      const track = this.tracks.find((t) => (entityUuid && t.uuid === entityUuid) || Number(t.id) === Number(entityId))
+      if (!track) return
+
+      const accepted = HybridLogicalClock.mergeJsonbField(track, "input_routing_jsonb", routing, hlc, actor)
+      const prevSnap = this.lastSyncedSnapshot.tracks.get(track.id) || { clips: "", automation: "" }
+      let changed = false
+
+      if (Array.isArray(accepted.clips)) {
+        const existingById = new Map((track.clips || []).map((c) => [ c.id, c ]))
+        const style = TRACK_STYLES[track.kind] || TRACK_STYLES.audio
+        track.clips = accepted.clips.map((c, cIdx) => {
+          const prev = existingById.get(c.id)
+          const clipKind = c.kind || track.kind || "audio"
+          const clipStyle = TRACK_STYLES[clipKind] || style
+          const nextClip = {
+            id: c.id || `track_${track.id}_clip_${cIdx + 1}`,
+            title: c.title || "CLIP",
+            kind: clipKind,
+            startBar: Math.max(1.0, Number(c.start_bar ?? 1.0)),
+            lengthBars: Math.max(0.0625, Number(c.length_bars ?? 2.0)),
+            sourceOffsetBars: Math.max(0, Number(c.source_offset_bars ?? 0)),
+            naturalLengthBars: c.natural_length_bars ? Number(c.natural_length_bars) : null,
+            fadeInBars: Math.max(0, Number(c.fade_in_bars ?? 0)),
+            fadeOutBars: Math.max(0, Number(c.fade_out_bars ?? 0)),
+            gainDb: Number(c.gain_db ?? 0),
+            muted: Boolean(c.muted),
+            loopEnabled: Boolean(c.loop_enabled),
+            color: c.color || "cyan",
+            soundLibraryItemId: c.sound_library_item_id || null,
+            url: c.url || prev?.url || null,
+            waveStyle: c.wave_style || track.waveStyle || clipStyle.waveStyle,
+            tint: clipStyle.tint,
+            bg: clipStyle.bg,
+            border: clipStyle.border,
+            peaks: prev?.peaks || null,
+            audioBuffer: prev?.audioBuffer || null,
+            midiNotes: prev?.midiNotes || null,
+            midiMinPitch: prev?.midiMinPitch,
+            midiMaxPitch: prev?.midiMaxPitch
+          }
+          if (nextClip.url && !nextClip.audioBuffer && !nextClip.midiNotes) {
+            this.loadClipMedia(nextClip, { resizeToNatural: false })
+          }
+          return nextClip
+        })
+        prevSnap.clips = JSON.stringify(this.serializeTrackClips(track))
+        changed = true
+      }
+
+      if (Array.isArray(accepted.automation)) {
+        track.automation = accepted.automation.map((pt) => ({
+          bar: Math.max(1.0, Number(pt.bar) || 1.0),
+          value: Math.max(0.0, Math.min(1.0, Number(pt.value) ?? 0.5))
+        }))
+        prevSnap.automation = JSON.stringify(this.serializeTrackAutomation(track))
+        changed = true
+      }
+
+      this.lastSyncedSnapshot.tracks.set(track.id, prevSnap)
+      if (changed) {
+        this.updateClipInspector()
+        this.renderFrame()
+      }
     }
   }
 
@@ -2141,7 +2565,8 @@ export default class extends Controller {
         razorPreview: this.razorPreview,
         animPhase: this.animPhase,
         tooltip: this.tooltip,
-        activeTool: this.activeTool
+        activeTool: this.activeTool,
+        remotePeers: this.remotePeers
       },
       theme
     )

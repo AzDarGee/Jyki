@@ -110,4 +110,14 @@ class StudioSyncChannelTest < ActionCable::Channel::TestCase
 
     assert_equal "sitar-stem-v2", @project.reload.crdt_branch.name
   end
+
+  test "presence_announce broadcasts peer presence with zero DB writes" do
+    subscribe(project_uuid: @project.uuid, client_node_id: "node_peer_1")
+
+    assert_no_difference -> { Project.count + Track.count + CrdtBranch.count } do
+      assert_broadcasts(@stream_name, 1) do
+        perform :presence_announce, {}
+      end
+    end
+  end
 end

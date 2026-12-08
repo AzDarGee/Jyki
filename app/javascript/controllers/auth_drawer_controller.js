@@ -33,6 +33,57 @@ export default class extends Controller {
     this.activeAuthTab = "identity"
   }
 
+  connect() {
+    this.boundCollabAdded = (e) => this.onRemoteCollaboratorAdded(e.detail)
+    this.boundCollabRemoved = (e) => this.onRemoteCollaboratorRemoved(e.detail)
+    this.element.addEventListener("crdt:collaborator-added", this.boundCollabAdded)
+    this.element.addEventListener("crdt:collaborator-removed", this.boundCollabRemoved)
+  }
+
+  disconnect() {
+    this.element.removeEventListener("crdt:collaborator-added", this.boundCollabAdded)
+    this.element.removeEventListener("crdt:collaborator-removed", this.boundCollabRemoved)
+  }
+
+  onRemoteCollaboratorAdded(data) {
+    const collab = data?.collaborator
+    const listEl = document.getElementById("project_collaborators_list")
+    if (!collab || !listEl) return
+    if (collab.id && document.getElementById(`project_collaborator_${collab.id}`)) return
+
+    const card = document.createElement("div")
+    if (collab.id) card.id = `project_collaborator_${collab.id}`
+    card.className = "p-2.5 rounded-md bg-[#0b0b0d] border border-[#1f1e1c] flex items-center justify-between gap-2"
+    card.innerHTML = `
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-semibold text-[#f4f4f0] font-mono truncate">@${this.escapeHtml(collab.username)}</span>
+          <span class="text-[10px] font-mono text-[#5e5b56] truncate">${this.escapeHtml(collab.external_user_id || "")}</span>
+        </div>
+        <div class="text-[10px] font-mono text-[#7c7872] truncate mt-0.5">
+          ${this.escapeHtml(collab.email || "")} · ${this.escapeHtml(collab.added_at_label || "Added now")}
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="px-2 py-0.5 rounded text-[9px] font-mono uppercase bg-[#1a1816] border border-[#3a342e] text-[#c4bfb6]">${this.escapeHtml(collab.role || "EDITOR")}</span>
+      </div>
+    `
+    listEl.appendChild(card)
+  }
+
+  onRemoteCollaboratorRemoved(data) {
+    if (!data?.collaborator_id) return
+    document.getElementById(`project_collaborator_${data.collaborator_id}`)?.remove()
+  }
+
+  escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+  }
+
   open() {
     this.isOpen = true
     if (this.hasBackdropTarget) {

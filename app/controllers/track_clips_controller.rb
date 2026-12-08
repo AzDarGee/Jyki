@@ -16,6 +16,30 @@ class TrackClipsController < ApplicationController
     raw_params[:name] = "#{@track.name.sub(/^\d+\s*•\s*/, '')} • Bar #{bar_num}" if raw_params[:name].blank?
 
     project = @track.project
+    if params[:midi_events].is_a?(Array) && params[:midi_events].any? && inferred_kind == "midi"
+      sanitized_notes = params[:midi_events].first(512).filter_map do |ev|
+        next unless ev.respond_to?(:[])
+
+        {
+          "t" => ev[:t].to_i.clamp(0, 1_000_000),
+          "d" => ev[:d].to_i.clamp(30, 61_440),
+          "n" => ev[:n].to_i.clamp(0, 127),
+          "v" => ev[:v].to_i.clamp(1, 127),
+          "ch" => ev[:ch].to_i.clamp(0, 15)
+        }
+      end
+      if sanitized_notes.any?
+        midi_clip = project.midi_clips.create!(
+          name: raw_params[:name],
+          length_ticks: raw_params[:duration_ticks],
+          note_count: sanitized_notes.size,
+          events_jsonb: sanitized_notes,
+          events_binary: sanitized_notes.flat_map { |e| [ e["t"], e["d"], e["n"], e["v"], e["ch"], 0 ] }.pack("V2C4" * sanitized_notes.size)
+        )
+        raw_params[:midi_clip_id] = midi_clip.id
+      end
+    end
+
     origin_node = params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
     actor_handle = current_user&.username.presence || params[:actor].presence || "studio_rest"
     incoming_hlc = params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)
@@ -33,7 +57,7 @@ class TrackClipsController < ApplicationController
         hlc: incoming_hlc
       }
     )
-    StudioSyncChannel.broadcast_delta_ack(project, result)
+    StudioSyncChannel.broadcast_delta_ack(project, result) if result[:applied]
     payload = result[:serialized_entity]
 
     respond_to do |format|
@@ -96,7 +120,7 @@ class TrackClipsController < ApplicationController
         hlc: incoming_hlc
       }
     )
-    StudioSyncChannel.broadcast_delta_ack(project, result)
+    StudioSyncChannel.broadcast_delta_ack(project, result) if result[:applied]
 
     respond_to do |format|
       format.json { render json: { ok: true, id: clip_id, uuid: clip_uuid, crdt: result } }

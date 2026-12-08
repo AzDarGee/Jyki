@@ -134,28 +134,46 @@ class WorkstationController < ApplicationController
     track_name = track_params[:name].presence || "#{formatted_num}. #{default_names[kind]}"
     nr_enabled = kind == "audio"
 
-    db_track = project.tracks.create!(
-      name: track_name,
-      track_type: kind,
-      position: next_pos,
-      color_hex: color_map[kind] || "#f59e0b",
-      volume_db: 0.0,
-      pan: 0.0,
-      muted: false,
-      soloed: false,
-      armed: false,
-      input_routing_jsonb: {
-        "number" => formatted_num,
-        "short_name" => track_name,
-        "mixer_name" => track_name,
-        "nr" => nr_enabled,
-        "fx_active" => 1,
-        "fx_total" => 4,
-        "wave_style" => wave_map[kind],
-        "clips" => []
+    origin_node = extract_client_node_id
+    actor_handle = extract_actor_handle
+    incoming_hlc = extract_incoming_hlc(origin_node)
+
+    result = CrdtSyncEngine.apply_delta!(
+      project,
+      {
+        op_id: params[:op_id],
+        origin_node_id: origin_node,
+        actor: actor_handle,
+        entity_type: "Track",
+        entity_uuid: params[:uuid],
+        action: "create",
+        changes: {
+          name: track_name,
+          track_type: kind,
+          position: next_pos,
+          color_hex: color_map[kind] || "#f59e0b",
+          volume_db: 0.0,
+          pan: 0.0,
+          muted: false,
+          soloed: false,
+          armed: false,
+          input_routing_jsonb: {
+            "number" => formatted_num,
+            "short_name" => track_name,
+            "mixer_name" => track_name,
+            "nr" => nr_enabled,
+            "fx_active" => 1,
+            "fx_total" => 4,
+            "wave_style" => wave_map[kind],
+            "clips" => []
+          }
+        },
+        hlc: incoming_hlc
       }
     )
+    StudioSyncChannel.broadcast_delta_ack(project, result) if result[:applied]
 
+    db_track = project.tracks.find(result[:entity_id])
     @new_track = build_workstation_track_hash(db_track, next_index, selected: false)
     collapsed = ActiveModel::Type::Boolean.new.cast(params[:collapsed])
 
@@ -174,13 +192,38 @@ class WorkstationController < ApplicationController
           )
         ]
       end
-      format.json { render json: { status: "ok", track: @new_track, collapsed: collapsed }, status: :created }
+      format.json { render json: { status: "ok", track: @new_track, collapsed: collapsed, crdt: result }, status: :created }
     end
   end
 
   def destroy_track
-    track_id = params[:id].to_i
-    Track.find_by(id: track_id)&.destroy
+    raw_id = params[:id].to_s
+    track = Track.find_by(id: raw_id.to_i)
+    track ||= Track.find_by(uuid: raw_id) if raw_id.match?(CrdtSyncEngine::UUID_REGEX)
+    track_id = track&.id || raw_id.to_i
+    result = nil
+
+    if track
+      origin_node = extract_client_node_id
+      actor_handle = extract_actor_handle
+      incoming_hlc = extract_incoming_hlc(origin_node)
+      project = track.project
+
+      result = CrdtSyncEngine.apply_delta!(
+        project,
+        {
+          op_id: params[:op_id],
+          origin_node_id: origin_node,
+          actor: actor_handle,
+          entity_type: "Track",
+          entity_uuid: track.uuid,
+          entity_id: track.id,
+          action: "delete",
+          hlc: incoming_hlc
+        }
+      )
+      StudioSyncChannel.broadcast_delta_ack(project, result) if result[:applied]
+    end
 
     respond_to do |format|
       format.turbo_stream do
@@ -190,32 +233,70 @@ class WorkstationController < ApplicationController
           turbo_stream.remove("ideas_track_column_#{track_id}")
         ]
       end
-      format.json { render json: { status: "ok", track_id: track_id }, status: :ok }
+      format.json { render json: { status: "ok", track_id: track_id, crdt: result }, status: :ok }
     end
   end
 
   def update_mixer
-    mixer_params = params.expect(mixer: [ :track_id, :gain_db, :pan, :muted, :soloed, :armed, :nr ])
+    mixer_params = params.expect(mixer: [ :track_id, :track_uuid, :gain_db, :pan, :muted, :soloed, :armed, :nr ])
     track = Track.find_by(id: mixer_params[:track_id])
+    if track.nil? && mixer_params[:track_uuid].present?
+      track = Track.find_by(uuid: mixer_params[:track_uuid])
+    end
 
+    result = nil
     if track
-      updates = {}
-      updates[:volume_db] = mixer_params[:gain_db].to_f if mixer_params.key?(:gain_db)
+      changes = {}
+      changes["volume_db"] = mixer_params[:gain_db].to_f if mixer_params.key?(:gain_db)
       if mixer_params.key?(:pan)
         pan_val = mixer_params[:pan].to_f
-        updates[:pan] = (pan_val.abs > 1.0 ? pan_val / 50.0 : pan_val).clamp(-1.0, 1.0)
+        changes["pan"] = (pan_val.abs > 1.0 ? pan_val / 50.0 : pan_val).clamp(-1.0, 1.0)
       end
-      updates[:muted] = ActiveModel::Type::Boolean.new.cast(mixer_params[:muted]) if mixer_params.key?(:muted)
-      updates[:soloed] = ActiveModel::Type::Boolean.new.cast(mixer_params[:soloed]) if mixer_params.key?(:soloed)
-      updates[:armed] = ActiveModel::Type::Boolean.new.cast(mixer_params[:armed]) if mixer_params.key?(:armed)
+      changes["muted"] = ActiveModel::Type::Boolean.new.cast(mixer_params[:muted]) if mixer_params.key?(:muted)
+      changes["soloed"] = ActiveModel::Type::Boolean.new.cast(mixer_params[:soloed]) if mixer_params.key?(:soloed)
+      changes["armed"] = ActiveModel::Type::Boolean.new.cast(mixer_params[:armed]) if mixer_params.key?(:armed)
 
       if mixer_params.key?(:nr)
-        routing = (track.input_routing_jsonb || {}).dup
-        routing["nr"] = ActiveModel::Type::Boolean.new.cast(mixer_params[:nr])
-        updates[:input_routing_jsonb] = routing
+        changes["input_routing_jsonb"] = { "nr" => ActiveModel::Type::Boolean.new.cast(mixer_params[:nr]) }
       end
 
-      track.update(updates) if updates.any?
+      raw_fx_chain = params.dig(:mixer, :fx_chain)
+      if raw_fx_chain.is_a?(Array)
+        changes["fx_chain_jsonb"] = raw_fx_chain.first(16).filter_map do |slot|
+          next unless slot.respond_to?(:[])
+
+          {
+            "slot" => slot[:slot].to_i,
+            "name" => slot[:name].to_s.slice(0, 64),
+            "full_name" => (slot[:full_name].presence || slot[:name]).to_s.slice(0, 120),
+            "type" => slot[:type].to_s.slice(0, 32),
+            "cpu" => slot[:cpu].to_s.slice(0, 16),
+            "active" => ActiveModel::Type::Boolean.new.cast(slot[:active])
+          }
+        end
+      end
+
+      if changes.any?
+        origin_node = extract_client_node_id
+        actor_handle = extract_actor_handle
+        incoming_hlc = extract_incoming_hlc(origin_node)
+
+        result = CrdtSyncEngine.apply_delta!(
+          track.project,
+          {
+            op_id: params[:op_id],
+            origin_node_id: origin_node,
+            actor: actor_handle,
+            entity_type: "Track",
+            entity_uuid: track.uuid,
+            entity_id: track.id,
+            action: "update",
+            changes: changes,
+            hlc: incoming_hlc
+          }
+        )
+        StudioSyncChannel.broadcast_delta_ack(track.project, result) if result[:applied]
+      end
     end
 
     respond_to do |format|
@@ -223,7 +304,8 @@ class WorkstationController < ApplicationController
         render json: {
           status: "synced",
           engine: "wasm_dsp_arena",
-          telemetry: mixer_params.to_h
+          telemetry: mixer_params.to_h,
+          crdt: result
         }
       end
       format.turbo_stream { head :ok }
@@ -234,82 +316,123 @@ class WorkstationController < ApplicationController
     project = ensure_workstation_project!
     raw_timeline = params[:timeline].is_a?(ActionController::Parameters) ? params[:timeline] : ActionController::Parameters.new
 
-    ActiveRecord::Base.transaction do
-      project_updates = {}
-      if raw_timeline.key?(:bpm)
-        project_updates[:bpm] = raw_timeline[:bpm].to_f.clamp(40.0, 240.0).round(2)
-      end
-      if raw_timeline.key?(:time_signature_numerator)
-        project_updates[:time_signature_numerator] = raw_timeline[:time_signature_numerator].to_i.clamp(2, 12)
-      end
-      if raw_timeline.key?(:time_signature_denominator)
-        denom = raw_timeline[:time_signature_denominator].to_i
-        project_updates[:time_signature_denominator] = [ 2, 4, 8, 16 ].include?(denom) ? denom : 4
-      end
+    origin_node = extract_client_node_id
+    actor_handle = extract_actor_handle
+    incoming_hlc = extract_incoming_hlc(origin_node)
 
-      existing_settings = (project.settings_jsonb || {}).deep_dup
-      existing_timeline = (existing_settings["timeline"] || {}).deep_dup
-      merged_timeline = DEFAULT_TIMELINE_CONFIG.merge(existing_timeline)
+    project_changes = {}
+    if raw_timeline.key?(:bpm)
+      project_changes["bpm"] = raw_timeline[:bpm].to_f.clamp(40.0, 240.0).round(2)
+    end
+    if raw_timeline.key?(:time_signature_numerator)
+      project_changes["time_signature_numerator"] = raw_timeline[:time_signature_numerator].to_i.clamp(2, 12)
+    end
+    if raw_timeline.key?(:time_signature_denominator)
+      denom = raw_timeline[:time_signature_denominator].to_i
+      project_changes["time_signature_denominator"] = [ 2, 4, 8, 16 ].include?(denom) ? denom : 4
+    end
+    if raw_timeline.key?(:theme_name) && %w[midnight saffron frost].include?(raw_timeline[:theme_name].to_s)
+      project_changes["theme_name"] = raw_timeline[:theme_name].to_s
+    end
+    if raw_timeline.key?(:workspace_mode) && Project.workspace_modes.key?(raw_timeline[:workspace_mode].to_s)
+      project_changes["workspace_mode"] = raw_timeline[:workspace_mode].to_s
+    end
+    if raw_timeline.key?(:sample_rate) && raw_timeline[:sample_rate].to_i.positive?
+      project_changes["sample_rate"] = raw_timeline[:sample_rate].to_i.clamp(22_050, 384_000)
+    end
 
-      if raw_timeline.key?(:loop_enabled)
-        merged_timeline["loop_enabled"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:loop_enabled])
-      end
-      if raw_timeline.key?(:loop_start_bar)
-        merged_timeline["loop_start_bar"] = raw_timeline[:loop_start_bar].to_f.clamp(1.0, 255.0).round(4)
-      end
-      if raw_timeline.key?(:loop_end_bar)
-        min_end = merged_timeline["loop_start_bar"].to_f + 0.25
-        merged_timeline["loop_end_bar"] = raw_timeline[:loop_end_bar].to_f.clamp(min_end, 256.0).round(4)
-      end
-      if raw_timeline.key?(:snap_enabled)
-        merged_timeline["snap_enabled"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:snap_enabled])
-      end
-      if raw_timeline.key?(:grid_step_bars)
-        merged_timeline["grid_step_bars"] = raw_timeline[:grid_step_bars].to_f.clamp(0.0625, 4.0).round(4)
-      end
-      if raw_timeline.key?(:follow_playhead)
-        merged_timeline["follow_playhead"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:follow_playhead])
-      end
-      if raw_timeline.key?(:metronome_enabled)
-        merged_timeline["metronome_enabled"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:metronome_enabled])
-      end
-      if raw_timeline.key?(:total_bars)
-        merged_timeline["total_bars"] = raw_timeline[:total_bars].to_i.clamp(8, 256)
-      end
-      if raw_timeline.key?(:markers)
-        merged_timeline["markers"] = sanitize_markers_payload(raw_timeline[:markers])
-      end
+    timeline_sub = {}
+    timeline_keys = %i[
+      loop_enabled loop_start_bar loop_end_bar snap_enabled grid_step_bars
+      follow_playhead metronome_enabled auto_lanes total_bars markers
+    ]
+    timeline_keys.each do |k|
+      next unless raw_timeline.key?(k)
 
-      merged_timeline["time_signature_numerator"] = project_updates[:time_signature_numerator] || project.time_signature_numerator || 4
-      merged_timeline["time_signature_denominator"] = project_updates[:time_signature_denominator] || project.time_signature_denominator || 4
-      existing_settings["timeline"] = merged_timeline
-      project_updates[:settings_jsonb] = existing_settings
+      val = raw_timeline[k]
+      timeline_sub[k.to_s] = val.respond_to?(:to_unsafe_h) ? val.to_unsafe_h : (val.is_a?(Array) ? val.map { |item| item.respond_to?(:to_unsafe_h) ? item.to_unsafe_h : item } : val)
+    end
+    if project_changes.key?("time_signature_numerator")
+      timeline_sub["time_signature_numerator"] = project_changes["time_signature_numerator"]
+    end
+    if project_changes.key?("time_signature_denominator")
+      timeline_sub["time_signature_denominator"] = project_changes["time_signature_denominator"]
+    end
 
-      project.update!(project_updates)
+    settings_patch = {}
+    settings_patch["timeline"] = CrdtSyncEngine.sanitize_timeline_settings(timeline_sub) if timeline_sub.any?
+    if raw_timeline[:audio].respond_to?(:to_unsafe_h)
+      settings_patch["audio"] = raw_timeline[:audio].to_unsafe_h.stringify_keys.slice("bit_depth", "low_latency")
+    end
+    if raw_timeline[:dj].respond_to?(:to_unsafe_h)
+      settings_patch["dj"] = raw_timeline[:dj].to_unsafe_h.deep_stringify_keys
+    end
+    project_changes["settings_jsonb"] = settings_patch if settings_patch.any?
 
-      if raw_timeline.key?(:tracks) && raw_timeline[:tracks].is_a?(Array)
-        tracks_by_id = project.tracks.index_by(&:id)
-        raw_timeline[:tracks].each do |track_entry|
-          next unless track_entry.respond_to?(:[])
+    project_result = nil
+    if project_changes.any?
+      project_result = CrdtSyncEngine.apply_delta!(
+        project,
+        {
+          op_id: params[:op_id],
+          origin_node_id: origin_node,
+          actor: actor_handle,
+          entity_type: "Project",
+          entity_uuid: project.uuid,
+          action: "update",
+          changes: project_changes,
+          hlc: incoming_hlc
+        }
+      )
+      StudioSyncChannel.broadcast_delta_ack(project, project_result) if project_result[:applied]
+    end
 
-          track_id = track_entry[:id].to_i
-          db_track = tracks_by_id[track_id]
-          next unless db_track
+    track_results = []
+    if raw_timeline.key?(:tracks) && raw_timeline[:tracks].is_a?(Array)
+      tracks_by_id = project.tracks.index_by(&:id)
+      raw_timeline[:tracks].each do |track_entry|
+        next unless track_entry.respond_to?(:[])
 
-          routing = (db_track.input_routing_jsonb || {}).deep_dup
-          if track_entry.key?(:clips)
-            routing["clips"] = sanitize_clips_payload(track_entry[:clips], fallback_kind: db_track.track_type)
-          end
-          if track_entry.key?(:automation)
-            routing["automation"] = sanitize_automation_payload(track_entry[:automation])
-          end
-          db_track.update!(input_routing_jsonb: routing)
+        track_id = track_entry[:id].to_i
+        db_track = tracks_by_id[track_id]
+        next unless db_track
+
+        routing_patch = {}
+        if track_entry.key?(:clips)
+          routing_patch["clips"] = CrdtSyncEngine.sanitize_clips_payload(track_entry[:clips], fallback_kind: db_track.track_type)
         end
+        if track_entry.key?(:automation)
+          routing_patch["automation"] = CrdtSyncEngine.sanitize_automation_payload(track_entry[:automation])
+        end
+        next if routing_patch.empty?
+
+        track_res = CrdtSyncEngine.apply_delta!(
+          project,
+          {
+            op_id: params[:op_id],
+            origin_node_id: origin_node,
+            actor: actor_handle,
+            entity_type: "Track",
+            entity_uuid: db_track.uuid,
+            entity_id: db_track.id,
+            action: "update",
+            changes: { "input_routing_jsonb" => routing_patch },
+            hlc: incoming_hlc
+          }
+        )
+        StudioSyncChannel.broadcast_delta_ack(project, track_res) if track_res[:applied]
+        track_results << track_res
       end
     end
 
     respond_to do |format|
-      format.json { render json: { status: "synced", saved_at: Time.current.iso8601 }, status: :ok }
+      format.json do
+        render json: {
+          status: "synced",
+          saved_at: Time.current.iso8601,
+          crdt: { project: project_result, tracks: track_results }
+        }, status: :ok
+      end
       format.turbo_stream { head :ok }
     end
   end
@@ -344,19 +467,25 @@ class WorkstationController < ApplicationController
 
     def load_workstation_state
       project = ensure_workstation_project!
+      @project = project
+      @crdt_branches = CrdtBranch.default_branches
+      @active_branch = @project.crdt_branch || @crdt_branches.first
+      @studio_note = @project.settings_jsonb&.dig("studio_note") || {}
       stored_timeline = project.settings_jsonb&.dig("timeline") || {}
       @timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
         "time_signature_numerator" => (project.time_signature_numerator || 4).to_i,
         "time_signature_denominator" => (project.time_signature_denominator || 4).to_i
       )
 
+      audio_cfg = project.settings_jsonb&.dig("audio") || {}
+      sample_rate_khz = (project.sample_rate.to_f / 1000.0).round(1)
       @transport = {
         bpm: project.bpm.to_f.round,
         position: "1.1",
         time_signature: "#{@timeline_config['time_signature_numerator']}/#{@timeline_config['time_signature_denominator']}",
-        sample_rate: "48.0 kHz",
-        bit_depth: "24-bit",
-        low_latency: true,
+        sample_rate: "#{sample_rate_khz} kHz",
+        bit_depth: audio_cfg["bit_depth"].presence || "24-bit",
+        low_latency: audio_cfg.key?("low_latency") ? ActiveModel::Type::Boolean.new.cast(audio_cfg["low_latency"]) : true,
         crdt_status: "CRDT Ready",
         lufs: "-∞ LUFS"
       }
@@ -531,16 +660,28 @@ class WorkstationController < ApplicationController
       ]
 
       @chat_messages = StudioChatMessage.default_messages_for("project_room")
-      @crdt_branches = CrdtBranch.default_branches
+    end
+
+    def extract_client_node_id
+      params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
+    end
+
+    def extract_actor_handle
+      current_user&.username.presence || params[:actor].presence || "workstation_rest"
+    end
+
+    def extract_incoming_hlc(origin_node)
+      params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)
     end
 
     def ensure_workstation_project!
       project = Project.find_by(name: WORKSTATION_PROJECT_NAME)
 
       ActiveRecord::Base.transaction do
+        default_branch = CrdtBranch.default_branches.first
         if project.nil?
           owner = User.find_by(email: "saanskarastudios@gmail.com") || User.first
-          branch = CrdtBranch.find_by(name: "main") || CrdtBranch.first
+          branch = CrdtBranch.find_by(name: "main") || default_branch
 
           project = Project.create!(
             name: WORKSTATION_PROJECT_NAME,
@@ -558,6 +699,9 @@ class WorkstationController < ApplicationController
             workspace_mode: "daw",
             theme_name: "midnight"
           )
+        elsif project.crdt_branch_id.nil? && default_branch.present?
+          project.update_column(:crdt_branch_id, default_branch.id)
+          project.crdt_branch = default_branch
         end
 
         if project.tracks.empty? && !project.settings_jsonb&.dig("seeded_defaults")
@@ -644,6 +788,7 @@ class WorkstationController < ApplicationController
 
       {
         id: db_track.id,
+        uuid: db_track.uuid,
         number: formatted_num,
         name: db_track.name,
         short_name: routing["short_name"].presence || db_track.name,
@@ -659,6 +804,8 @@ class WorkstationController < ApplicationController
         selected: selected,
         fx_active: (routing["fx_active"] || 1).to_i,
         fx_total: (routing["fx_total"] || 4).to_i,
+        fx_chain: db_track.fx_chain_jsonb || [],
+        state_jsonb: db_track.state_jsonb || {},
         mode_badge: nr_enabled ? "NR ON" : "DIRECT",
         wave_style: routing["wave_style"].presence || (kind == "midi" ? "midiArp" : (kind == "bus" ? "drumBus" : "sub808")),
         clips: clips,
@@ -666,81 +813,15 @@ class WorkstationController < ApplicationController
       }
     end
 
-    def sanitize_clips_payload(raw_clips, fallback_kind:)
-      Array(raw_clips).first(256).filter_map do |clip|
-        next unless clip.respond_to?(:[])
-
-        item_id = clip[:sound_library_item_id].to_i
-        item_id = nil if item_id <= 0
-        start_bar = clip[:start_bar].to_f.clamp(1.0, 256.0).round(4)
-        length_bars = clip[:length_bars].to_f.clamp(0.0625, 256.0).round(4)
-        max_fade = (length_bars * 0.5).round(4)
-
-        {
-          "id" => clip[:id].to_s.strip.slice(0, 64).presence || "clip_#{SecureRandom.hex(4)}",
-          "title" => clip[:title].to_s.strip.slice(0, 120).presence || "UNTITLED CLIP",
-          "kind" => normalize_clip_kind(clip[:kind], fallback: fallback_kind),
-          "start_bar" => start_bar,
-          "length_bars" => length_bars,
-          "source_offset_bars" => clip[:source_offset_bars].to_f.clamp(0.0, 256.0).round(4),
-          "natural_length_bars" => positive_float_or_nil(clip[:natural_length_bars]),
-          "fade_in_bars" => clip[:fade_in_bars].to_f.clamp(0.0, max_fade).round(4),
-          "fade_out_bars" => clip[:fade_out_bars].to_f.clamp(0.0, max_fade).round(4),
-          "gain_db" => clip[:gain_db].to_f.clamp(-36.0, 12.0).round(2),
-          "muted" => ActiveModel::Type::Boolean.new.cast(clip[:muted]) || false,
-          "loop_enabled" => ActiveModel::Type::Boolean.new.cast(clip[:loop_enabled]) || false,
-          "color" => clip[:color].to_s.strip.slice(0, 32).presence || "cyan",
-          "sound_library_item_id" => item_id,
-          "url" => item_id ? nil : sanitize_blob_path(clip[:url])
-        }
-      end
-    end
-
-    def sanitize_automation_payload(raw_points)
-      Array(raw_points).first(256).filter_map do |pt|
-        next unless pt.respond_to?(:[])
-
-        {
-          "bar" => pt[:bar].to_f.clamp(1.0, 256.0).round(4),
-          "value" => pt[:value].to_f.clamp(0.0, 1.0).round(4)
-        }
-      end.sort_by { |pt| pt["bar"] }
-    end
-
-    def sanitize_markers_payload(raw_markers)
-      Array(raw_markers).first(64).filter_map do |marker|
-        next unless marker.respond_to?(:[])
-
-        color = marker[:color].to_s.strip
-        color = "#f59e0b" unless color.match?(/\A#[0-9a-fA-F]{3,8}\z/)
-
-        {
-          "id" => marker[:id].to_s.strip.slice(0, 48).presence || "marker_#{SecureRandom.hex(3)}",
-          "bar" => marker[:bar].to_f.clamp(1.0, 256.0).round(4),
-          "label" => marker[:label].to_s.strip.slice(0, 40).presence || "Marker",
-          "color" => color
-        }
-      end.sort_by { |m| m["bar"] }
-    end
-
     def normalize_clip_kind(kind, fallback:)
-      val = kind.to_s.downcase
-      return val if [ "audio", "midi", "bus" ].include?(val)
-
-      [ "audio", "midi", "bus" ].include?(fallback.to_s) ? fallback.to_s : "audio"
+      CrdtSyncEngine.normalize_clip_kind(kind, fallback: fallback)
     end
 
     def sanitize_blob_path(url)
-      str = url.to_s.strip
-      return str if str.match?(%r{\A/rails/active_storage/blobs/[^\s"'<>]+\z})
-
-      nil
+      CrdtSyncEngine.sanitize_blob_path(url)
     end
 
     def positive_float_or_nil(val)
-      return nil if val.blank?
-
-      num = val.to_f
-      num.positive? ? num.clamp(0.0625, 256.0).round(4) : nil
+      CrdtSyncEngine.positive_float_or_nil(val)
     end
 end

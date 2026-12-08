@@ -1,0 +1,94 @@
+// ext/master_meter/src/lib.rs
+const MAX_SAMPLES: usize = 2048;
+const FFT_BARS: usize = 48;
+
+static mut LEFT_BUF: [f32; MAX_SAMPLES] = [0.0; MAX_SAMPLES];
+static mut RIGHT_BUF: [f32; MAX_SAMPLES] = [0.0; MAX_SAMPLES];
+static mut MONO_SCOPE_BUF: [f32; MAX_SAMPLES] = [0.0; MAX_SAMPLES];
+static mut FFT_BARS_BUF: [f32; FFT_BARS] = [0.0; FFT_BARS];
+static mut METER_MODE: i32 = 0; // 0 = Time-Domain Waveform, 1 = 48-Band Log FFT Spectrum
+
+extern "C" {
+    fn c_meter_reset();
+    fn c_meter_process_stereo(left: *const f32, right: *const f32, len: i32, sample_rate: f32, dt_sec: f32);
+    fn c_meter_compute_fft(left: *const f32, right: *const f32, len: i32, sample_rate: f32, dt_sec: f32, out_bars: *mut f32);
+    fn c_meter_bar_pct_l() -> f32;
+    fn c_meter_bar_pct_r() -> f32;
+    fn c_meter_get_lufs() -> f32;
+    fn c_meter_get_trigger() -> i32;
+    fn c_meter_get_peak_l() -> f32;
+    fn c_meter_get_peak_r() -> f32;
+}
+
+#[no_mangle]
+pub extern "C" fn meter_left_ptr() -> *mut f32 { unsafe { LEFT_BUF.as_mut_ptr() } }
+
+#[no_mangle]
+pub extern "C" fn meter_right_ptr() -> *mut f32 { unsafe { RIGHT_BUF.as_mut_ptr() } }
+
+#[no_mangle]
+pub extern "C" fn meter_scope_ptr() -> *const f32 { unsafe { MONO_SCOPE_BUF.as_ptr() } }
+
+#[no_mangle]
+pub extern "C" fn meter_fft_ptr() -> *const f32 { unsafe { FFT_BARS_BUF.as_ptr() } }
+
+#[no_mangle]
+pub extern "C" fn meter_fft_bins() -> i32 { FFT_BARS as i32 }
+
+#[no_mangle]
+pub extern "C" fn meter_set_mode(mode: i32) {
+    unsafe { METER_MODE = if mode == 1 { 1 } else { 0 }; }
+}
+
+#[no_mangle]
+pub extern "C" fn meter_get_mode() -> i32 {
+    unsafe { METER_MODE }
+}
+
+#[no_mangle]
+pub extern "C" fn meter_reset() {
+    unsafe { c_meter_reset(); }
+}
+
+#[no_mangle]
+pub extern "C" fn meter_process(len: i32, sample_rate: f32, dt_sec: f32) -> i32 {
+    let n = (len.max(0) as usize).min(MAX_SAMPLES);
+    unsafe {
+        c_meter_process_stereo(LEFT_BUF.as_ptr(), RIGHT_BUF.as_ptr(), n as i32, sample_rate, dt_sec);
+
+        if METER_MODE == 1 {
+            c_meter_compute_fft(
+                LEFT_BUF.as_ptr(),
+                RIGHT_BUF.as_ptr(),
+                n as i32,
+                sample_rate,
+                dt_sec,
+                FFT_BARS_BUF.as_mut_ptr(),
+            );
+            return FFT_BARS as i32;
+        }
+
+        let trig = (c_meter_get_trigger().max(0) as usize).min(n.saturating_sub(1));
+        let out_len = n.saturating_sub(trig);
+        for i in 0..out_len {
+            let src_idx = trig + i;
+            MONO_SCOPE_BUF[i] = 0.5 * (LEFT_BUF[src_idx] + RIGHT_BUF[src_idx]);
+        }
+        out_len as i32
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn meter_bar_pct_l() -> f32 { unsafe { c_meter_bar_pct_l() } }
+
+#[no_mangle]
+pub extern "C" fn meter_bar_pct_r() -> f32 { unsafe { c_meter_bar_pct_r() } }
+
+#[no_mangle]
+pub extern "C" fn meter_lufs() -> f32 { unsafe { c_meter_get_lufs() } }
+
+#[no_mangle]
+pub extern "C" fn meter_peak_l() -> f32 { unsafe { c_meter_get_peak_l() } }
+
+#[no_mangle]
+pub extern "C" fn meter_peak_r() -> f32 { unsafe { c_meter_get_peak_r() } }

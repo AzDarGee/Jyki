@@ -1,0 +1,15 @@
+[package]
+name = "jyki_master_meter"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"

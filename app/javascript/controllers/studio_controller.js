@@ -74,15 +74,21 @@ export default class extends Controller {
     this.debounceTimers = {}
     this.remotePeers = new Map()
     this.lastAssignedHlc = null
-    this.clientNodeId = null
+    this.clientNodeId = this.element.dataset.crdtNodeId || null
 
+    this.boundCrdtReady = (e) => {
+      if (e.detail?.nodeId) this.clientNodeId = e.detail.nodeId
+    }
     this.boundRemoteDelta = (e) => this.onRemoteDelta(e.detail)
     this.boundRemoteTelemetry = (e) => this.onRemoteTelemetry(e.detail)
     this.boundPeerLeave = (e) => this.onPeerLeave(e.detail)
+    this.boundImGuiMidiClip = (e) => this.onImGuiMidiClipRecorded(e)
     this.boundDeviceChange = () => this.refreshAudioOutputDevices()
+    this.element.addEventListener("crdt:ready", this.boundCrdtReady)
     this.element.addEventListener("crdt:remote-delta", this.boundRemoteDelta)
     this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteTelemetry)
     this.element.addEventListener("crdt:peer-leave", this.boundPeerLeave)
+    this.element.addEventListener("imgui:midi-clip-recorded", this.boundImGuiMidiClip)
     if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === "function") {
       navigator.mediaDevices.addEventListener("devicechange", this.boundDeviceChange)
     }
@@ -103,9 +109,11 @@ export default class extends Controller {
   disconnect() {
     if (this.rafId) cancelAnimationFrame(this.rafId)
     if (this.boundResize) window.removeEventListener("resize", this.boundResize)
+    if (this.boundCrdtReady) this.element.removeEventListener("crdt:ready", this.boundCrdtReady)
     if (this.boundRemoteDelta) this.element.removeEventListener("crdt:remote-delta", this.boundRemoteDelta)
     if (this.boundRemoteTelemetry) this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteTelemetry)
     if (this.boundPeerLeave) this.element.removeEventListener("crdt:peer-leave", this.boundPeerLeave)
+    if (this.boundImGuiMidiClip) this.element.removeEventListener("imgui:midi-clip-recorded", this.boundImGuiMidiClip)
     if (this.boundDeviceChange && navigator.mediaDevices && typeof navigator.mediaDevices.removeEventListener === "function") {
       navigator.mediaDevices.removeEventListener("devicechange", this.boundDeviceChange)
     }
@@ -211,6 +219,14 @@ export default class extends Controller {
       this.playButtonTarget.textContent = this.isPlaying ? "⏸ Pause" : "▶ Play"
       this.playButtonTarget.setAttribute("aria-pressed", this.isPlaying ? "true" : "false")
     }
+    this.emitLocalTelemetry({
+      immediate: true,
+      transport: {
+        playing: this.isPlaying,
+        current_tick: Math.round(this.currentTick),
+        loop_enabled: this.loopEnabled
+      }
+    })
   }
 
   stopTransport() {
@@ -223,6 +239,14 @@ export default class extends Controller {
     }
     this.updateClockReadout()
     this.renderTimelineCanvas()
+    this.emitLocalTelemetry({
+      immediate: true,
+      transport: {
+        playing: false,
+        current_tick: 0,
+        loop_enabled: this.loopEnabled
+      }
+    })
   }
 
   toggleLoop() {
@@ -230,6 +254,14 @@ export default class extends Controller {
     if (this.hasLoopButtonTarget) {
       this.loopButtonTarget.setAttribute("aria-pressed", this.loopEnabled ? "true" : "false")
     }
+    this.emitLocalTelemetry({
+      immediate: true,
+      transport: {
+        playing: this.isPlaying,
+        current_tick: Math.round(this.currentTick),
+        loop_enabled: this.loopEnabled
+      }
+    })
   }
 
   initAudioEngine() {
@@ -384,6 +416,8 @@ export default class extends Controller {
     if (this.hasMasterVolumeDisplayTarget) {
       this.masterVolumeDisplayTarget.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`
     }
+
+    this.emitLocalTelemetry({ live_master_volume: db })
 
     this.debounce("master_vol", 180, () => {
       this.persistProject({ master_volume_db: db })
@@ -559,21 +593,29 @@ export default class extends Controller {
 
   async addTrack(event) {
     const trackType = event.currentTarget.dataset.trackType || "audio"
+    const clientUuid = HybridLogicalClock.randomUuid()
+    const hlc = this.emitLocalDelta("Track", { uuid: clientUuid }, "create", { track_type: trackType }, { sendViaCable: false })
     this.setSavingStatus("Adding track...")
 
     try {
       const response = await this.apiFetch(`/projects/${this.project.id}/tracks`, "POST", {
+        uuid: clientUuid,
+        hlc,
+        client_node_id: this.clientNodeId,
         track: { track_type: trackType }
       })
       if (response && response.ok && response.track) {
-        this.project.tracks.push(response.track)
-        this.appendTrackRowToDOM(response.track)
-        this.updateCounts()
-        this.resizeCanvases()
+        const exists = (this.project.tracks || []).some((t) => t.uuid === response.track.uuid || t.id === response.track.id)
+        if (!exists) {
+          this.project.tracks.push(response.track)
+          this.appendTrackRowToDOM(response.track)
+          this.updateCounts()
+          this.resizeCanvases()
+        }
         this.setSavingStatus("✓ Track Added • 960 PPQN")
       }
     } catch (_) {
-      this.setSavingStatus("⚠ Track Save Error")
+      this.setSavingStatus("⚠ Offline • Queued CRDT")
     }
   }
 
@@ -581,22 +623,41 @@ export default class extends Controller {
     const trackId = parseInt(event.currentTarget.dataset.trackId, 10)
     if (!trackId) return
 
+    const targetTrack = (this.project.tracks || []).find((t) => t.id === trackId) || { id: trackId }
+    const hlc = this.emitLocalDelta("Track", targetTrack, "delete", {})
+
+    this.project.tracks = (this.project.tracks || []).filter((t) => t.id !== trackId)
+    this.element.querySelectorAll(`[data-track-row-id="${trackId}"]`).forEach((el) => el.remove())
+    this.updateCounts()
+    this.resizeCanvases()
     this.setSavingStatus("Removing track...")
+
     try {
-      const response = await this.apiFetch(`/tracks/${trackId}`, "DELETE")
+      const response = await this.apiFetch(`/tracks/${trackId}`, "DELETE", {
+        hlc,
+        client_node_id: this.clientNodeId
+      })
       if (response && response.ok) {
-        this.project.tracks = (this.project.tracks || []).filter((t) => t.id !== trackId)
-        this.element.querySelectorAll(`[data-track-row-id="${trackId}"]`).forEach((el) => el.remove())
-        this.updateCounts()
-        this.resizeCanvases()
         this.setSavingStatus("✓ Track Removed")
       }
     } catch (_) {
-      this.setSavingStatus("⚠ Delete Failed")
+      this.setSavingStatus("⚠ Offline • Queued CRDT")
     }
   }
 
   // --- 6-DECK DJ CONTROLS ---
+
+  changeCrossfader(event) {
+    const val = parseFloat(event.currentTarget.value)
+    if (Number.isNaN(val)) return
+    this.project.settings = this.project.settings || {}
+    this.project.settings.crossfader = val
+
+    this.emitLocalTelemetry({ dj_state: { crossfader: val } })
+    this.debounce("dj_crossfader", 150, () => {
+      this.persistProject({ settings_jsonb: { crossfader: val } })
+    })
+  }
 
   jumpToCuePoint(event) {
     const tick = parseInt(event.currentTarget.dataset.cueTick, 10)
@@ -606,6 +667,14 @@ export default class extends Controller {
     this.updateClockReadout()
     this.renderTimelineCanvas()
     this.renderDeckCanvases()
+    this.emitLocalTelemetry({
+      immediate: true,
+      transport: {
+        playing: this.isPlaying,
+        current_tick: Math.round(this.currentTick),
+        loop_enabled: this.loopEnabled
+      }
+    })
   }
 
   changeDeckPitch(event) {
@@ -614,20 +683,33 @@ export default class extends Controller {
     const pct = parseFloat(input.value)
     if (Number.isNaN(pct)) return
 
+    this.applyDeckPitchUI(trackId, pct)
+    this.emitLocalTelemetry({ dj_state: { deck_pitch: { track_id: trackId, pct } } })
+    this.debounce(`deck_pitch_${trackId}`, 160, () => {
+      this.persistProject({ settings_jsonb: { dj_pitches: { [String(trackId)]: pct } } })
+    })
+  }
+
+  applyDeckPitchUI(trackId, pct, syncLabel = false) {
     const baseBpm = this.project.bpm || 124.0
     const effectiveBpm = baseBpm * (1 + pct / 100)
+    const pitchSlider = this.element.querySelector(`input[data-deck-pitch="${trackId}"]`)
+    if (pitchSlider && Number(pitchSlider.value) !== pct) {
+      pitchSlider.value = pct
+    }
     const badge = this.element.querySelector(`[data-deck-bpm-label="${trackId}"]`)
-    if (badge) badge.textContent = `${effectiveBpm.toFixed(2)} BPM (${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%)`
+    if (badge) {
+      badge.textContent = syncLabel
+        ? `${baseBpm.toFixed(2)} BPM (SYNC)`
+        : `${effectiveBpm.toFixed(2)} BPM (${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%)`
+    }
   }
 
   syncDeckToMaster(event) {
     const trackId = parseInt(event.currentTarget.dataset.trackId, 10)
-    const pitchSlider = this.element.querySelector(`input[data-deck-pitch="${trackId}"]`)
-    if (pitchSlider) {
-      pitchSlider.value = 0
-      const badge = this.element.querySelector(`[data-deck-bpm-label="${trackId}"]`)
-      if (badge) badge.textContent = `${(this.project.bpm || 124.0).toFixed(2)} BPM (SYNC)`
-    }
+    this.applyDeckPitchUI(trackId, 0, true)
+    this.emitLocalTelemetry({ immediate: true, dj_state: { deck_pitch: { track_id: trackId, pct: 0, synced: true } } })
+    this.persistProject({ settings_jsonb: { dj_pitches: { [String(trackId)]: 0 } } })
   }
 
   // --- MULTI-TRACK DAW CANVAS TIMELINE & INTERACTION ---
@@ -1001,6 +1083,14 @@ export default class extends Controller {
       this.currentTick = Math.max(0, Math.min(this.totalTicks, clickedTick))
       this.updateClockReadout()
       this.renderTimelineCanvas()
+      this.emitLocalTelemetry({
+        immediate: true,
+        transport: {
+          playing: this.isPlaying,
+          current_tick: Math.round(this.currentTick),
+          loop_enabled: this.loopEnabled
+        }
+      })
       return
     }
 
@@ -1038,6 +1128,14 @@ export default class extends Controller {
       this.currentTick = Math.max(0, Math.min(this.totalTicks, snappedTick))
       this.updateClockReadout()
       this.renderTimelineCanvas()
+      this.emitLocalTelemetry({
+        immediate: true,
+        transport: {
+          playing: this.isPlaying,
+          current_tick: Math.round(this.currentTick),
+          loop_enabled: this.loopEnabled
+        }
+      })
     }
   }
 
@@ -1097,6 +1195,7 @@ export default class extends Controller {
     this.dragState = null
 
     this.emitLocalTelemetry({
+      immediate: true,
       cursor_tick: clip.start_tick,
       cursor_track_uuid: track ? track.uuid : null,
       dragging_clip_uuid: null
@@ -1123,10 +1222,21 @@ export default class extends Controller {
     const rawTick = (x / rect.width) * this.totalTicks
     const startTick = Math.max(0, Math.min(this.totalTicks - 3840, Math.floor(rawTick / 3840) * 3840))
     const clipKind = track.track_type === "midi" || track.track_type === "instrument" ? "midi" : "audio"
+    const clientUuid = HybridLogicalClock.randomUuid()
+    const hlc = this.emitLocalDelta(
+      "TrackClip",
+      { uuid: clientUuid },
+      "create",
+      { track_id: track.id, clip_kind: clipKind, start_tick: startTick, duration_ticks: 3840 },
+      { sendViaCable: false }
+    )
 
     this.setSavingStatus("Creating clip...")
     try {
       const response = await this.apiFetch(`/tracks/${track.id}/track_clips`, "POST", {
+        uuid: clientUuid,
+        hlc,
+        client_node_id: this.clientNodeId,
         track_clip: {
           clip_kind: clipKind,
           start_tick: startTick,
@@ -1135,19 +1245,69 @@ export default class extends Controller {
       })
       if (response && response.ok && response.track_clip) {
         track.clips = track.clips || []
-        track.clips.push(response.track_clip)
-        this.updateCounts()
-        this.renderTimelineCanvas()
+        const exists = track.clips.some((c) => c.uuid === response.track_clip.uuid || c.id === response.track_clip.id)
+        if (!exists) {
+          track.clips.push(response.track_clip)
+          this.updateCounts()
+          this.renderTimelineCanvas()
+        }
         this.setSavingStatus("✓ Clip Saved • 960 PPQN")
       }
     } catch (_) {
-      this.setSavingStatus("⚠ Clip Create Failed")
+      this.setSavingStatus("⚠ Offline • Queued CRDT")
+    }
+  }
+
+  async onImGuiMidiClipRecorded(event) {
+    const detail = event.detail || {}
+    const events = Array.isArray(detail.events) ? detail.events : []
+    const tracks = this.project.tracks || []
+    const targetTrack = tracks.find((t) => t.track_type === "midi" || t.track_type === "instrument") || tracks[0]
+    if (!targetTrack) return
+
+    const startTick = Math.max(0, Math.min(this.totalTicks - 3840, Math.floor(this.currentTick / 3840) * 3840))
+    const durationTicks = Math.max(3840, Number(detail.lengthTicks) || 7680)
+    const clientUuid = HybridLogicalClock.randomUuid()
+    const hlc = this.emitLocalDelta(
+      "TrackClip",
+      { uuid: clientUuid },
+      "create",
+      { track_id: targetTrack.id, clip_kind: "midi", name: detail.name || "Sitar Synth MIDI", start_tick: startTick, duration_ticks: durationTicks },
+      { sendViaCable: false }
+    )
+
+    this.setSavingStatus("Saving synth MIDI clip...")
+    try {
+      const response = await this.apiFetch(`/tracks/${targetTrack.id}/track_clips`, "POST", {
+        uuid: clientUuid,
+        hlc,
+        client_node_id: this.clientNodeId,
+        midi_events: events,
+        track_clip: {
+          clip_kind: "midi",
+          name: detail.name || "Sitar Synth MIDI",
+          start_tick: startTick,
+          duration_ticks: durationTicks
+        }
+      })
+      if (response && response.ok && response.track_clip) {
+        targetTrack.clips = targetTrack.clips || []
+        const exists = targetTrack.clips.some((c) => c.uuid === response.track_clip.uuid || c.id === response.track_clip.id)
+        if (!exists) {
+          targetTrack.clips.push(response.track_clip)
+          this.updateCounts()
+          this.renderTimelineCanvas()
+        }
+        this.setSavingStatus("✓ Synth MIDI Clip Synced")
+      }
+    } catch (_) {
+      this.setSavingStatus("⚠ Offline • Queued CRDT")
     }
   }
 
   // --- PERSISTENCE HELPERS (DUAL-PATH CRDT + FETCH TO RAILS 8 BACKEND) ---
 
-  emitLocalDelta(entityType, entity, action, changes) {
+  emitLocalDelta(entityType, entity, action, changes, options = {}) {
     let assignedHlc = null
     let assignedNodeId = null
 
@@ -1159,6 +1319,7 @@ export default class extends Controller {
           entity_id: entity?.id,
           action,
           changes,
+          sendViaCable: options.sendViaCable,
           onHlcAssigned: (hlc, nodeId) => {
             assignedHlc = hlc
             assignedNodeId = nodeId
@@ -1168,13 +1329,17 @@ export default class extends Controller {
     )
 
     if (assignedHlc && entity && action === "update") {
-      Object.keys(changes || {}).forEach((field) => {
-        HybridLogicalClock.recordFieldWatermark(entity, field, assignedHlc, assignedNodeId || "local")
+      Object.entries(changes || {}).forEach(([ field, value ]) => {
+        if ((field === "settings_jsonb" || field === "input_routing_jsonb") && HybridLogicalClock.isPlainObject(value)) {
+          HybridLogicalClock.recordJsonbWatermarks(entity, field, value, assignedHlc, assignedNodeId || "local")
+        } else {
+          HybridLogicalClock.recordFieldWatermark(entity, field, assignedHlc, assignedNodeId || "local")
+        }
       })
     }
 
     this.lastAssignedHlc = assignedHlc
-    this.clientNodeId = assignedNodeId || this.clientNodeId
+    this.clientNodeId = assignedNodeId || this.clientNodeId || this.element.dataset.crdtNodeId || null
     return assignedHlc
   }
 
@@ -1207,6 +1372,45 @@ export default class extends Controller {
       }
     }
 
+    if (typeof data.live_master_volume === "number") {
+      this.project.master_volume_db = data.live_master_volume
+      this.syncProjectDOMControls()
+    }
+
+    if (data.transport && typeof data.transport === "object") {
+      if (typeof data.transport.playing === "boolean" && data.transport.playing !== this.isPlaying) {
+        this.isPlaying = data.transport.playing
+        this.lastFrameTime = performance.now()
+        if (this.hasPlayButtonTarget) {
+          this.playButtonTarget.textContent = this.isPlaying ? "⏸ Pause" : "▶ Play"
+          this.playButtonTarget.setAttribute("aria-pressed", this.isPlaying ? "true" : "false")
+        }
+      }
+      if (typeof data.transport.loop_enabled === "boolean") {
+        this.loopEnabled = data.transport.loop_enabled
+        if (this.hasLoopButtonTarget) {
+          this.loopButtonTarget.setAttribute("aria-pressed", this.loopEnabled ? "true" : "false")
+        }
+      }
+      if (typeof data.transport.current_tick === "number") {
+        this.currentTick = Math.max(0, Math.min(this.totalTicks, data.transport.current_tick))
+        this.updateClockReadout()
+      }
+    }
+
+    if (data.dj_state && typeof data.dj_state === "object") {
+      if (typeof data.dj_state.crossfader === "number" && this.hasCrossfaderInputTarget) {
+        this.crossfaderInputTarget.value = data.dj_state.crossfader
+      }
+      if (data.dj_state.deck_pitch && data.dj_state.deck_pitch.track_id) {
+        this.applyDeckPitchUI(
+          data.dj_state.deck_pitch.track_id,
+          Number(data.dj_state.deck_pitch.pct) || 0,
+          Boolean(data.dj_state.deck_pitch.synced)
+        )
+      }
+    }
+
     this.renderTimelineCanvas()
   }
 
@@ -1221,7 +1425,11 @@ export default class extends Controller {
 
     if (entityType === "Project") {
       Object.entries(changes || {}).forEach(([ field, value ]) => {
-        if (HybridLogicalClock.shouldApplyField(this.project.state_jsonb, field, hlc)) {
+        if ((field === "settings_jsonb" || field === "settings") && HybridLogicalClock.isPlainObject(value)) {
+          this.project.settings_jsonb = this.project.settings_jsonb || this.project.settings || {}
+          HybridLogicalClock.mergeJsonbField(this.project, "settings_jsonb", value, hlc, actor)
+          this.project.settings = this.project.settings_jsonb
+        } else if (HybridLogicalClock.shouldApplyField(this.project.state_jsonb, field, hlc)) {
           this.project[field] = value
           HybridLogicalClock.recordFieldWatermark(this.project, field, hlc, actor)
         }
@@ -1247,7 +1455,9 @@ export default class extends Controller {
         const track = (this.project.tracks || []).find((t) => t.uuid === entityUuid || t.id === entityId)
         if (track) {
           Object.entries(changes || {}).forEach(([ field, value ]) => {
-            if (HybridLogicalClock.shouldApplyField(track.state_jsonb, field, hlc)) {
+            if (field === "input_routing_jsonb" && HybridLogicalClock.isPlainObject(value)) {
+              HybridLogicalClock.mergeJsonbField(track, "input_routing_jsonb", value, hlc, actor)
+            } else if (HybridLogicalClock.shouldApplyField(track.state_jsonb, field, hlc)) {
               track[field] = value
               HybridLogicalClock.recordFieldWatermark(track, field, hlc, actor)
             }
@@ -1273,17 +1483,30 @@ export default class extends Controller {
         this.updateCounts()
       } else {
         let targetClip = null
+        let ownerTrack = null
         ;(this.project.tracks || []).forEach((track) => {
           const found = (track.clips || []).find((c) => c.uuid === entityUuid || c.id === entityId)
-          if (found) targetClip = found
+          if (found) {
+            targetClip = found
+            ownerTrack = track
+          }
         })
         if (targetClip) {
+          const prevTrackId = targetClip.track_id
           Object.entries(changes || {}).forEach(([ field, value ]) => {
             if (HybridLogicalClock.shouldApplyField(targetClip.state_jsonb, field, hlc)) {
               targetClip[field] = value
               HybridLogicalClock.recordFieldWatermark(targetClip, field, hlc, actor)
             }
           })
+          if (targetClip.track_id && targetClip.track_id !== prevTrackId && ownerTrack) {
+            const nextTrack = (this.project.tracks || []).find((t) => t.id === targetClip.track_id)
+            if (nextTrack) {
+              ownerTrack.clips = (ownerTrack.clips || []).filter((c) => c !== targetClip)
+              nextTrack.clips = nextTrack.clips || []
+              nextTrack.clips.push(targetClip)
+            }
+          }
         }
       }
     }
@@ -1309,6 +1532,15 @@ export default class extends Controller {
     if (this.hasMasterVolumeDisplayTarget && this.project.master_volume_db != null) {
       const db = Number(this.project.master_volume_db)
       this.masterVolumeDisplayTarget.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`
+    }
+    const settings = this.project.settings_jsonb || this.project.settings || {}
+    if (this.hasCrossfaderInputTarget && typeof settings.crossfader === "number") {
+      this.crossfaderInputTarget.value = settings.crossfader
+    }
+    if (settings.dj_pitches && typeof settings.dj_pitches === "object") {
+      Object.entries(settings.dj_pitches).forEach(([ tid, pct ]) => {
+        this.applyDeckPitchUI(Number(tid), Number(pct) || 0)
+      })
     }
     if (this.project.theme_name) {
       this.applyThemeUI(this.project.theme_name, false)
@@ -1345,6 +1577,11 @@ export default class extends Controller {
         btn.classList.toggle("is-active", active)
       })
     })
+
+    const row = this.element.querySelector(`[data-track-row-id="${trackId}"]`)
+    if (row) {
+      row.classList.toggle("armed", Boolean(track.armed))
+    }
   }
 
   async persistProject(attributes) {
@@ -1439,38 +1676,55 @@ export default class extends Controller {
     if (this.hasClipCountBadgeTarget) {
       this.clipCountBadgeTarget.textContent = `${clipCount} Clips`
     }
+    const activeHeading = this.element.querySelector("#studio-active-tracks-heading")
+    if (activeHeading) {
+      activeHeading.textContent = `Active Tracks (${tracks.length})`
+    }
   }
 
   appendTrackRowToDOM(track) {
     if (!this.hasTrackListTarget) return
+    if (this.trackListTarget.querySelector(`[data-track-row-id="${track.id}"]`)) return
+    const pan = Number(track.pan || 0)
+    const panText = pan === 0 ? "C" : pan < 0 ? `L${Math.round(Math.abs(pan) * 100)}` : `R${Math.round(pan * 100)}`
+    const volDb = Number(track.volume_db || 0)
     const div = document.createElement("div")
-    div.className = `track-row ${track.armed ? "armed" : ""}`
+    div.className = `track-row flex-wrap sm:flex-nowrap gap-2 ${track.armed ? "armed" : ""}`
     div.dataset.trackRowId = track.id
     div.style.borderLeftColor = track.color_hex || "#f59e0b"
 
     div.innerHTML = `
-      <div class="flex-1 min-w-0 pr-2">
-        <div class="flex items-center gap-2">
+      <div class="flex-1 min-w-0 sm:pr-2">
+        <div class="flex items-center justify-between gap-1">
           <span class="font-semibold truncate text-xs">${this.escapeHtml(track.name)}</span>
-          <span class="text-[10px] uppercase px-1.5 py-0.5 rounded font-mono" style="background-color: var(--saanskara-bg-canvas); color: ${track.color_hex}">
+          <span class="text-[10px] uppercase px-1.5 py-0.5 rounded font-mono shrink-0" style="background-color: var(--saanskara-bg-canvas); color: ${track.color_hex}">
             ${this.escapeHtml(track.track_type)}
           </span>
         </div>
-        <div class="flex items-center gap-2 mt-1.5 text-[11px] font-mono">
+        <div class="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] font-mono" style="color: var(--saanskara-text-muted)">
           <label class="flex items-center gap-1">
             <span>Vol</span>
-            <input type="range" min="-24" max="6" step="0.5" value="${track.volume_db}"
+            <input type="range" min="-24" max="6" step="0.5" value="${volDb}"
                    data-track-id="${track.id}"
                    data-action="input->studio#changeTrackVolume"
                    class="w-16 accent-amber-500 cursor-pointer" />
-            <span data-track-volume-label="${track.id}">${track.volume_db >= 0 ? "+" : ""}${Number(track.volume_db).toFixed(1)} dB</span>
+            <span data-track-volume-label="${track.id}">${volDb >= 0 ? "+" : ""}${volDb.toFixed(1)} dB</span>
+          </label>
+          <label class="flex items-center gap-1">
+            <span>Pan</span>
+            <input type="range" min="-1" max="1" step="0.05" value="${pan}"
+                   data-track-id="${track.id}"
+                   data-action="input->studio#changeTrackPan"
+                   class="w-12 accent-amber-500 cursor-pointer" />
+            <span data-track-pan-label="${track.id}">${panText}</span>
           </label>
         </div>
       </div>
-      <div class="flex items-center gap-1">
-        <button type="button" class="daw-msr-btn" data-track-id="${track.id}" data-field="muted" aria-pressed="false" data-action="click->studio#toggleTrackFlag">M</button>
-        <button type="button" class="daw-msr-btn" data-track-id="${track.id}" data-field="soloed" aria-pressed="false" data-action="click->studio#toggleTrackFlag">S</button>
-        <button type="button" class="daw-msr-btn" data-track-id="${track.id}" data-field="armed" aria-pressed="false" data-action="click->studio#toggleTrackFlag">R</button>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" class="daw-msr-btn ${track.muted ? "is-active" : ""}" data-track-id="${track.id}" data-field="muted" aria-pressed="${Boolean(track.muted)}" data-action="click->studio#toggleTrackFlag">M</button>
+        <button type="button" class="daw-msr-btn ${track.soloed ? "is-active" : ""}" data-track-id="${track.id}" data-field="soloed" aria-pressed="${Boolean(track.soloed)}" data-action="click->studio#toggleTrackFlag">S</button>
+        <button type="button" class="daw-msr-btn ${track.armed ? "is-active" : ""}" data-track-id="${track.id}" data-field="armed" aria-pressed="${Boolean(track.armed)}" data-action="click->studio#toggleTrackFlag">R</button>
+        <button type="button" class="daw-msr-btn" title="Delete Track" data-track-id="${track.id}" data-action="click->studio#deleteTrack">×</button>
       </div>
     `
     this.trackListTarget.appendChild(div)

@@ -46,6 +46,20 @@ class StudioSyncChannel < ApplicationCable::Channel
     self.class.broadcast_delta_ack(@project, result, peer_metadata)
   end
 
+  def presence_announce(_data = {})
+    return if @stream_name.blank?
+
+    ActionCable.server.broadcast(
+      @stream_name,
+      {
+        type: "presence_announce",
+        peer: peer_metadata,
+        branch: CrdtSyncEngine.serialize_branch(@project&.crdt_branch),
+        timestamp_ms: (Time.current.to_f * 1000).to_i
+      }
+    )
+  end
+
   def ephemeral_telemetry(data)
     return if @stream_name.blank?
 
@@ -59,12 +73,19 @@ class StudioSyncChannel < ApplicationCable::Channel
         display_name: peer_metadata[:display_name],
         color_hex: payload[:color_hex].presence || peer_metadata[:color_hex],
         cursor_tick: payload[:cursor_tick]&.to_i,
+        cursor_bar: payload[:cursor_bar]&.to_f,
         cursor_track_uuid: payload[:cursor_track_uuid],
+        cursor_track_id: payload[:cursor_track_id],
         dragging_clip_uuid: payload[:dragging_clip_uuid],
+        dragging_clip_id: payload[:dragging_clip_id],
         preview_start_tick: payload[:preview_start_tick]&.to_i,
         preview_duration_ticks: payload[:preview_duration_ticks]&.to_i,
+        preview_start_bar: payload[:preview_start_bar]&.to_f,
+        preview_length_bars: payload[:preview_length_bars]&.to_f,
         live_fader: payload[:live_fader],
+        live_master_volume: payload[:live_master_volume],
         transport: payload[:transport],
+        dj_state: payload[:dj_state],
         timestamp_ms: (Time.current.to_f * 1000).to_i
       }
     )
@@ -179,6 +200,62 @@ class StudioSyncChannel < ApplicationCable::Channel
           state_jsonb: result[:state_jsonb],
           serialized_entity: result[:serialized_entity],
           branch: result[:branch]
+        }
+      )
+    end
+
+    def broadcast_branch_switched(project, branch, origin_node_id: "rest_api", actor: "studio", hlc: nil)
+      return if project.nil? || branch.nil?
+
+      ActionCable.server.broadcast(
+        stream_name_for(project),
+        {
+          type: "branch_switched",
+          origin_node_id: origin_node_id,
+          actor: actor,
+          hlc: hlc || CrdtSyncEngine.generate_hlc(node_id: origin_node_id),
+          branch: CrdtSyncEngine.serialize_branch(branch),
+          branches: CrdtBranch.order(:id).map { |b| CrdtSyncEngine.serialize_branch(b) }
+        }
+      )
+    end
+
+    def broadcast_chat_message(project, message, origin_node_id: "rest_api")
+      return if project.nil? || message.nil?
+
+      ActionCable.server.broadcast(
+        stream_name_for(project),
+        {
+          type: "chat_message",
+          origin_node_id: origin_node_id,
+          message: StudioBootstrapper.serialize_chat_message(message)
+        }
+      )
+    end
+
+    def broadcast_collaborator_added(project, collaborator, origin_node_id: "rest_api")
+      return if project.nil? || collaborator.nil?
+
+      ActionCable.server.broadcast(
+        stream_name_for(project),
+        {
+          type: "collaborator_added",
+          origin_node_id: origin_node_id,
+          collaborator: StudioBootstrapper.serialize_collaborator(collaborator)
+        }
+      )
+    end
+
+    def broadcast_collaborator_removed(project, collaborator_id:, username:, origin_node_id: "rest_api")
+      return if project.nil?
+
+      ActionCable.server.broadcast(
+        stream_name_for(project),
+        {
+          type: "collaborator_removed",
+          origin_node_id: origin_node_id,
+          collaborator_id: collaborator_id,
+          username: username
         }
       )
     end

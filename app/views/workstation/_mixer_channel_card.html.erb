@@ -3,6 +3,7 @@
      class="flex-1 min-w-[180px] max-w-[240px] bg-[#111315] border <%= track[:selected] ? 'border-[#5c3d1e]' : 'border-[#22252a]' %> rounded p-3 flex flex-col justify-between transition-colors cursor-pointer"
      data-mixer-target="channelStripCard"
      data-track-id="<%= track[:id] %>"
+     data-track-uuid="<%= track[:uuid] %>"
      data-track-name="<%= track[:name] %>"
      data-action="click->mixer#selectTrack">
   <%# Top Header: Track Name + AUDIO/MIDI/BUS Badge + Delete Button %>

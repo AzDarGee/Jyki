@@ -476,7 +476,46 @@ export function buildTimelineScene(scene, state, theme) {
     cObsidian
   })
 
-  // 10. Floating Interactive Tooltip (scrubbing / dragging clip / dragging automation / fades)
+  // 10. Live Remote Collaborator Presence Cursors & Ghost Clip Previews (WebGPU/WebGL2/Canvas2D)
+  const remotePeers = state.remotePeers
+  if (remotePeers && remotePeers.size > 0) {
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now()
+    remotePeers.forEach((peer) => {
+      if (!peer || (peer.updated_at && nowMs - peer.updated_at > 15000)) return
+      const peerRgb = parseCssColor(peer.color_hex || "#38bdf8")
+
+      if (typeof peer.preview_start_bar === "number" && typeof peer.preview_length_bars === "number" && peer.cursor_track_id) {
+        const tIdx = tracks.findIndex((t) => Number(t.id) === Number(peer.cursor_track_id))
+        if (tIdx >= 0) {
+          const laneTop = rulerHeight + tIdx * laneHeight - scrollY
+          const clipTop = Math.max(rulerHeight, laneTop + 3)
+          const clipBot = Math.min(height, laneTop + laneHeight - 3)
+          if (clipBot > clipTop + 4) {
+            const gx = barToX(peer.preview_start_bar, zoom, scrollX)
+            const gw = Math.max(12, peer.preview_length_bars * ppb)
+            scene.pushRect(gx, clipTop, gw, clipBot - clipTop, withAlpha(peerRgb, 0.2), 2)
+            scene.pushStrokeRect(gx, clipTop, gw, clipBot - clipTop, withAlpha(peerRgb, 0.85), 1.5)
+          }
+        }
+      }
+
+      if (typeof peer.cursor_bar === "number") {
+        const cx = barToX(peer.cursor_bar, zoom, scrollX)
+        if (cx >= -2 && cx <= width + 2) {
+          scene.pushRect(Math.floor(cx), rulerHeight, 1.5, Math.max(0, height - rulerHeight), withAlpha(peerRgb, 0.78))
+          const label = `@${String(peer.username || "peer").slice(0, 14)}`
+          const bw = label.length * 6.0 + 10
+          const bx = Math.max(2, Math.min(width - bw - 2, cx + 3))
+          scene.pushRect(bx, 3, bw, 14, withAlpha(peerRgb, 0.92), 2)
+          scene.pushText(label, bx + 5, 10, "#09090b", {
+            font: "700 9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+          })
+        }
+      }
+    })
+  }
+
+  // 11. Floating Interactive Tooltip (scrubbing / dragging clip / dragging automation / fades)
   if (tooltip && tooltip.text) {
     const tw = Math.min(260, tooltip.text.length * 6.3 + 14)
     const th = 18

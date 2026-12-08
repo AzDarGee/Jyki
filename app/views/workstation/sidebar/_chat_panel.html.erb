@@ -67,12 +67,15 @@
 </div>
 
 <%# 2D. Bottom Chat Composer Bar %>
+<% project = local_assigns[:project] %>
 <div class="p-2.5 border-t border-[#1f1d1b] bg-[#0b0a09] shrink-0">
   <%= form_with url: studio_chat_messages_path,
         scope: :chat_message,
         method: :post,
-        data: { turbo: true, action: "turbo:submit-end->right-sidebar#resetChatInput" },
+        data: { turbo: true, action: "turbo:submit-start->right-sidebar#attachCrdtMetadata turbo:submit-end->right-sidebar#resetChatInput" },
         class: "flex items-center gap-1.5" do |f| %>
+    <%= hidden_field_tag :project_uuid, project&.uuid %>
+    <%= hidden_field_tag :client_node_id, "", data: { right_sidebar_target: "crdtNodeIdInput" } %>
     <%= f.hidden_field :room_type, value: "project_room", data: { right_sidebar_target: "chatRoomTypeInput" } %>
     <%= f.hidden_field :recipient_handle, value: "", data: { right_sidebar_target: "chatRecipientInput" } %>
     <%= f.text_field :body,

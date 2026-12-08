@@ -15,7 +15,13 @@
 </div>
 
 <div class="p-3 flex-1 overflow-y-auto flex flex-col gap-3" data-zone="ai-lab" data-workstation-target="aiLabPanel">
-  <%# Card 1: Studio Notes & Patch Scratchpad %>
+<%# Card 1: Studio Notes & Patch Scratchpad %>
+<%
+  studio_note = local_assigns[:studio_note] || {}
+  project = local_assigns[:project]
+  note_tuning = studio_note["tuning_hz"].presence || "440 Hz"
+  note_content = studio_note["content"].presence || "Sub-bass 808 fundamental @ 43.65 Hz (F1). Keep Buchla pluck high-passed @ 180 Hz; tape saturation drive +2.4 dB."
+%>
   <div class="p-3 rounded-lg bg-[#121215] border border-[#222120] flex flex-col gap-2.5">
     <div class="flex items-center justify-between">
       <span class="text-xs font-semibold text-[#f4f4f0]">Studio Notes &amp; Patch Scratchpad</span>
@@ -25,21 +31,25 @@
     <%= form_with url: right_sidebar_save_note_path,
           scope: :studio_note,
           method: :post,
-          data: { turbo: true },
+          data: { turbo: true, action: "turbo:submit-start->right-sidebar#attachCrdtMetadata" },
           class: "flex flex-col gap-2" do |f| %>
+      <%= hidden_field_tag :project_uuid, project&.uuid %>
+      <%= hidden_field_tag :client_node_id, "", data: { right_sidebar_target: "crdtNodeIdInput" } %>
       <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
         <span class="text-[#7c7872]">TUNING REF / SUB KEY</span>
         <%= f.select :tuning_hz,
               [ [ "440 Hz · F Minor (8A)", "440 Hz" ], [ "432 Hz · Raga Bhairav", "432 Hz" ], [ "444 Hz · C# Sub Lock", "444 Hz" ] ],
-              { selected: "440 Hz" },
+              { selected: note_tuning },
               aria_label: "Tuning frequency reference",
+              data: { right_sidebar_target: "noteTuningSelect", action: "change->right-sidebar#onNoteInput" },
               class: "px-2 py-0.5 rounded bg-[#09090b] border border-[#262320] text-[10px] font-mono text-[#f3be7a] focus:outline-none cursor-pointer" %>
       </div>
 
       <%= f.text_area :content,
             rows: 3,
             aria_label: "Studio mix notes and patch scratchpad",
-            value: "Sub-bass 808 fundamental @ 43.65 Hz (F1). Keep Buchla pluck high-passed @ 180 Hz; tape saturation drive +2.4 dB.",
+            value: note_content,
+            data: { right_sidebar_target: "noteContentInput", action: "input->right-sidebar#onNoteInput" },
             class: "w-full rounded bg-[#09090b] border border-[#242220] focus:border-[#6b4926] focus:outline-none p-2 text-[11px] font-mono text-[#d4d0c8] leading-relaxed resize-none" %>
 
       <div class="flex items-center justify-between gap-2">

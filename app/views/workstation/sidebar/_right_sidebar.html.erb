@@ -3,6 +3,8 @@
   active_tool = local_assigns[:active_tool] || "chat"
   chat_messages = local_assigns[:chat_messages] || StudioChatMessage.default_messages_for("project_room")
   crdt_branches = local_assigns[:crdt_branches] || CrdtBranch.default_branches
+  studio_note = local_assigns[:studio_note] || {}
+  project = local_assigns[:project]
 %>
 
 <%# 1. The Dockable Utility Sidebar Panel (#jyki_right_sidebar) %>
@@ -15,14 +17,14 @@
   <div data-right-sidebar-target="toolPanel"
        data-panel-name="chat"
        class="<%= active_tool == 'chat' ? 'flex' : 'hidden' %> flex-1 flex-col overflow-hidden">
-    <%= render "workstation/sidebar/chat_panel", chat_messages: chat_messages %>
+    <%= render "workstation/sidebar/chat_panel", chat_messages: chat_messages, project: project %>
   </div>
 
   <%# Panel 2: ⑂ Branches %>
   <div data-right-sidebar-target="toolPanel"
        data-panel-name="branches"
        class="<%= active_tool == 'branches' ? 'flex' : 'hidden' %> flex-1 flex-col overflow-hidden">
-    <%= render "workstation/sidebar/branches_panel", crdt_branches: crdt_branches %>
+    <%= render "workstation/sidebar/branches_panel", crdt_branches: crdt_branches, project: project %>
   </div>
 
   <%# Panel 3: 📱 Remote %>
@@ -36,7 +38,7 @@
   <div data-right-sidebar-target="toolPanel"
        data-panel-name="notes"
        class="<%= active_tool == 'notes' ? 'flex' : 'hidden' %> flex-1 flex-col overflow-hidden">
-    <%= render "workstation/sidebar/notes_panel" %>
+    <%= render "workstation/sidebar/notes_panel", studio_note: studio_note, project: project %>
   </div>
 </aside>
 

@@ -4,7 +4,7 @@ class CrdtSyncEngine
   MUTABLE_FIELDS = {
     "Project" => %w[
       name bpm time_signature_numerator time_signature_denominator
-      root_note scale_name master_volume_db swing_amount
+      sample_rate root_note scale_name master_volume_db swing_amount
       workspace_mode theme_name settings_jsonb
     ].freeze,
     "Track" => %w[
@@ -24,6 +24,8 @@ class CrdtSyncEngine
       parameter_path min_value max_value points_jsonb bypassed
     ].freeze
   }.freeze
+
+  JSONB_MERGE_FIELDS = %w[settings_jsonb input_routing_jsonb].freeze
 
   FIELD_ALIASES = {
     "settings" => "settings_jsonb",
@@ -168,6 +170,120 @@ class CrdtSyncEngine
       }
     end
 
+    def sanitize_clips_payload(raw_clips, fallback_kind: "audio")
+      Array(raw_clips).first(256).filter_map do |raw_clip|
+        next unless raw_clip.respond_to?(:[])
+
+        clip = coerce_indifferent_hash(raw_clip)
+        item_id = clip[:sound_library_item_id].to_i
+        item_id = nil if item_id <= 0
+        start_bar = clip[:start_bar].to_f.clamp(1.0, 256.0).round(4)
+        length_bars = clip[:length_bars].to_f.clamp(0.0625, 256.0).round(4)
+        max_fade = (length_bars * 0.5).round(4)
+
+        {
+          "id" => clip[:id].to_s.strip.slice(0, 64).presence || "clip_#{SecureRandom.hex(4)}",
+          "title" => clip[:title].to_s.strip.slice(0, 120).presence || "UNTITLED CLIP",
+          "kind" => normalize_clip_kind(clip[:kind], fallback: fallback_kind),
+          "start_bar" => start_bar,
+          "length_bars" => length_bars,
+          "source_offset_bars" => clip[:source_offset_bars].to_f.clamp(0.0, 256.0).round(4),
+          "natural_length_bars" => positive_float_or_nil(clip[:natural_length_bars]),
+          "fade_in_bars" => clip[:fade_in_bars].to_f.clamp(0.0, max_fade).round(4),
+          "fade_out_bars" => clip[:fade_out_bars].to_f.clamp(0.0, max_fade).round(4),
+          "gain_db" => clip[:gain_db].to_f.clamp(-36.0, 12.0).round(2),
+          "muted" => ActiveModel::Type::Boolean.new.cast(clip[:muted]) || false,
+          "loop_enabled" => ActiveModel::Type::Boolean.new.cast(clip[:loop_enabled]) || false,
+          "color" => clip[:color].to_s.strip.slice(0, 32).presence || "cyan",
+          "sound_library_item_id" => item_id,
+          "url" => item_id ? nil : sanitize_blob_path(clip[:url])
+        }
+      end
+    end
+
+    def sanitize_automation_payload(raw_points)
+      Array(raw_points).first(256).filter_map do |raw_pt|
+        next unless raw_pt.respond_to?(:[])
+
+        pt = coerce_indifferent_hash(raw_pt)
+        {
+          "bar" => pt[:bar].to_f.clamp(1.0, 256.0).round(4),
+          "value" => pt[:value].to_f.clamp(0.0, 1.0).round(4)
+        }
+      end.sort_by { |pt| pt["bar"] }
+    end
+
+    def sanitize_markers_payload(raw_markers)
+      Array(raw_markers).first(64).filter_map do |raw_marker|
+        next unless raw_marker.respond_to?(:[])
+
+        marker = coerce_indifferent_hash(raw_marker)
+        color = marker[:color].to_s.strip
+        color = "#f59e0b" unless color.match?(/\A#[0-9a-fA-F]{3,8}\z/)
+
+        {
+          "id" => marker[:id].to_s.strip.slice(0, 48).presence || "marker_#{SecureRandom.hex(3)}",
+          "bar" => marker[:bar].to_f.clamp(1.0, 256.0).round(4),
+          "label" => marker[:label].to_s.strip.slice(0, 40).presence || "Marker",
+          "color" => color
+        }
+      end.sort_by { |m| m["bar"] }
+    end
+
+    def coerce_indifferent_hash(obj)
+      return obj.to_unsafe_h.with_indifferent_access if obj.respond_to?(:to_unsafe_h)
+      return obj.to_h.with_indifferent_access if obj.respond_to?(:to_h)
+
+      {}.with_indifferent_access
+    end
+
+    def sanitize_timeline_settings(raw_timeline)
+      return {} unless raw_timeline.is_a?(Hash)
+
+      src = raw_timeline.stringify_keys
+      out = {}
+      out["loop_enabled"] = ActiveModel::Type::Boolean.new.cast(src["loop_enabled"]) if src.key?("loop_enabled")
+      out["loop_start_bar"] = src["loop_start_bar"].to_f.clamp(1.0, 255.0).round(4) if src.key?("loop_start_bar")
+      if src.key?("loop_end_bar")
+        min_end = (out["loop_start_bar"] || 1.0).to_f + 0.25
+        out["loop_end_bar"] = src["loop_end_bar"].to_f.clamp(min_end, 256.0).round(4)
+      end
+      out["snap_enabled"] = ActiveModel::Type::Boolean.new.cast(src["snap_enabled"]) if src.key?("snap_enabled")
+      out["grid_step_bars"] = src["grid_step_bars"].to_f.clamp(0.0625, 4.0).round(4) if src.key?("grid_step_bars")
+      out["follow_playhead"] = ActiveModel::Type::Boolean.new.cast(src["follow_playhead"]) if src.key?("follow_playhead")
+      out["metronome_enabled"] = ActiveModel::Type::Boolean.new.cast(src["metronome_enabled"]) if src.key?("metronome_enabled")
+      out["auto_lanes"] = ActiveModel::Type::Boolean.new.cast(src["auto_lanes"]) if src.key?("auto_lanes")
+      out["total_bars"] = src["total_bars"].to_i.clamp(8, 256) if src.key?("total_bars")
+      out["time_signature_numerator"] = src["time_signature_numerator"].to_i.clamp(2, 12) if src.key?("time_signature_numerator")
+      if src.key?("time_signature_denominator")
+        denom = src["time_signature_denominator"].to_i
+        out["time_signature_denominator"] = [ 2, 4, 8, 16 ].include?(denom) ? denom : 4
+      end
+      out["markers"] = sanitize_markers_payload(src["markers"]) if src.key?("markers")
+      out
+    end
+
+    def sanitize_blob_path(url)
+      str = url.to_s.strip
+      return str if str.match?(%r{\A/rails/active_storage/blobs/[^\s"'<>]+\z})
+
+      nil
+    end
+
+    def normalize_clip_kind(kind, fallback: "audio")
+      val = kind.to_s.downcase
+      return val if [ "audio", "midi", "bus" ].include?(val)
+
+      [ "audio", "midi", "bus" ].include?(fallback.to_s) ? fallback.to_s : "audio"
+    end
+
+    def positive_float_or_nil(val)
+      return nil if val.blank?
+
+      num = val.to_f
+      num.positive? ? num.clamp(0.0625, 256.0).round(4) : nil
+    end
+
     private
 
       def apply_update_delta!(project:, op_id:, origin_node_id:, actor:, entity_type:, entity_uuid:, entity_id:, raw_changes:, incoming_hlc:, branch_name:)
@@ -204,6 +320,24 @@ class CrdtSyncEngine
             canonical_field = FIELD_ALIASES.fetch(field_key.to_s, field_key.to_s)
             unless allowed_fields.include?(canonical_field)
               rejected_fields << field_key.to_s
+              next
+            end
+
+            if JSONB_MERGE_FIELDS.include?(canonical_field) && value.is_a?(Hash)
+              sanitized_hash = sanitize_jsonb_hash(record, entity_type, canonical_field, value)
+              existing_hash = (record.public_send(canonical_field) || {}).deep_dup
+              accepted_sub = merge_jsonb_lww!(
+                existing_hash,
+                sanitized_hash,
+                canonical_field,
+                hlc_map,
+                incoming_hlc,
+                rejected_fields
+              )
+              if accepted_sub.any?
+                record.public_send("#{canonical_field}=", existing_hash)
+                applied_changes[field_key.to_s] = accepted_sub
+              end
               next
             end
 
@@ -253,39 +387,64 @@ class CrdtSyncEngine
         allowed_fields = MUTABLE_FIELDS.fetch(entity_type, [])
         record = nil
         applied_changes = {}
+        already_created = false
 
         project.with_lock do
           record = locate_entity(project, entity_type, entity_uuid, raw_changes["id"])
-          record ||= build_new_entity(project, entity_type, entity_uuid, raw_changes)
-
-          state = (record.state_jsonb || {}).deep_dup
-          hlc_map = (state["hlc"] || {}).stringify_keys
-
-          raw_changes.each do |field_key, value|
-            canonical_field = FIELD_ALIASES.fetch(field_key.to_s, field_key.to_s)
-            next unless allowed_fields.include?(canonical_field)
-
-            coerced_value = coerce_field_value(project, entity_type, canonical_field, value)
-            record.public_send("#{canonical_field}=", coerced_value)
-            hlc_map[canonical_field] = incoming_hlc
-            applied_changes[field_key.to_s] = record.public_send(canonical_field)
+          if record.present? && record.persisted?
+            existing_last = record.state_jsonb&.dig("last_hlc")
+            if existing_last.present? && compare_hlc(incoming_hlc, existing_last) <= 0
+              already_created = true
+            end
           end
 
-          ensure_entity_defaults!(project, record, entity_type, raw_changes)
+          unless already_created
+            record ||= build_new_entity(project, entity_type, entity_uuid, raw_changes)
 
-          state["hlc"] = hlc_map
-          state["tombstone"] = false
-          state["last_actor"] = actor
-          state["last_hlc"] = incoming_hlc
-          record.state_jsonb = state
-          record.save!
+            state = (record.state_jsonb || {}).deep_dup
+            hlc_map = (state["hlc"] || {}).stringify_keys
+
+            raw_changes.each do |field_key, value|
+              canonical_field = FIELD_ALIASES.fetch(field_key.to_s, field_key.to_s)
+              next unless allowed_fields.include?(canonical_field)
+
+              if JSONB_MERGE_FIELDS.include?(canonical_field) && value.is_a?(Hash)
+                sanitized_hash = sanitize_jsonb_hash(record, entity_type, canonical_field, value)
+                existing_hash = (record.public_send(canonical_field) || {}).deep_dup
+                accepted_sub = merge_jsonb_lww!(
+                  existing_hash,
+                  sanitized_hash,
+                  canonical_field,
+                  hlc_map,
+                  incoming_hlc,
+                  []
+                )
+                record.public_send("#{canonical_field}=", existing_hash)
+                applied_changes[field_key.to_s] = accepted_sub if accepted_sub.any?
+              else
+                coerced_value = coerce_field_value(project, entity_type, canonical_field, value)
+                record.public_send("#{canonical_field}=", coerced_value)
+                hlc_map[canonical_field] = incoming_hlc
+                applied_changes[field_key.to_s] = record.public_send(canonical_field)
+              end
+            end
+
+            ensure_entity_defaults!(project, record, entity_type, raw_changes)
+
+            state["hlc"] = hlc_map
+            state["tombstone"] = false
+            state["last_actor"] = actor
+            state["last_hlc"] = incoming_hlc
+            record.state_jsonb = state
+            record.save!
+          end
         end
 
-        advance_project_branch!(project, incoming_hlc, actor, branch_name)
+        advance_project_branch!(project, incoming_hlc, actor, branch_name) unless already_created
 
         build_response(
           ok: true,
-          applied: true,
+          applied: !already_created,
           op_id: op_id,
           origin_node_id: origin_node_id,
           actor: actor,
@@ -311,25 +470,27 @@ class CrdtSyncEngine
         project.with_lock do
           state = (project.state_jsonb || {}).deep_dup
           tombstones = (state["tombstones"] || {}).stringify_keys
+          existing_tombstone = target_uuid.present? ? tombstones[target_uuid] : nil
 
-          if target_uuid.present?
-            existing_tombstone = tombstones[target_uuid]
-            if compare_hlc(incoming_hlc, existing_tombstone) > 0
+          if record.nil? && existing_tombstone.present? && compare_hlc(incoming_hlc, existing_tombstone) <= 0
+            deleted = false
+          else
+            if target_uuid.present? && compare_hlc(incoming_hlc, existing_tombstone) > 0
               tombstones[target_uuid] = incoming_hlc
             end
-          end
 
-          state["tombstones"] = tombstones
-          state["last_actor"] = actor
-          state["last_hlc"] = incoming_hlc
-          project.state_jsonb = state
-          project.save!
+            state["tombstones"] = tombstones
+            state["last_actor"] = actor
+            state["last_hlc"] = incoming_hlc
+            project.state_jsonb = state
+            project.save!
 
-          if record.present? && entity_type != "Project"
-            record.destroy!
-            deleted = true
-          elsif target_uuid.present?
-            deleted = true
+            if record.present? && entity_type != "Project"
+              record.destroy!
+              deleted = true
+            elsif target_uuid.present?
+              deleted = true
+            end
           end
         end
 
@@ -345,7 +506,7 @@ class CrdtSyncEngine
           entity_uuid: target_uuid,
           entity_id: target_id,
           action: "delete",
-          applied_changes: { "tombstone" => true },
+          applied_changes: deleted ? { "tombstone" => true } : {},
           rejected_fields: [],
           hlc: incoming_hlc,
           state_jsonb: project.state_jsonb || {},
@@ -420,6 +581,12 @@ class CrdtSyncEngine
           default_kind = track&.track_type.in?(%w[midi instrument]) ? "midi" : "audio"
           record.clip_kind = raw_changes["clip_kind"].presence || record.clip_kind.presence || default_kind
 
+          if raw_changes["midi_clip_id"].present? && record.clip_kind == "midi"
+            record.midi_clip = project.midi_clips.find_by(id: raw_changes["midi_clip_id"])
+          elsif raw_changes["audio_sample_id"].present? && record.clip_kind == "audio"
+            record.audio_sample = project.audio_samples.find_by(id: raw_changes["audio_sample_id"])
+          end
+
           if record.audio_sample_id.nil? && record.midi_clip_id.nil? && track
             sample, midi = StudioBootstrapper.ensure_default_clip_source_for!(track, record.clip_kind)
             record.audio_sample = sample
@@ -438,7 +605,53 @@ class CrdtSyncEngine
           target_track = project.tracks.find_by(uuid: value)
           return target_track.id if target_track
         end
+        if entity_type == "Track" && canonical_field == "pan"
+          pan_val = value.to_f
+          return (pan_val.abs > 1.0 ? pan_val / 50.0 : pan_val).clamp(-1.0, 1.0)
+        end
+        if entity_type == "Project" && canonical_field == "bpm"
+          return value.to_f.clamp(30.0, 300.0).round(2)
+        end
         value
+      end
+
+      def sanitize_jsonb_hash(record, entity_type, canonical_field, raw_hash)
+        out = raw_hash.to_h.deep_stringify_keys
+        if entity_type == "Track" && canonical_field == "input_routing_jsonb"
+          fallback_kind = record.respond_to?(:track_type) ? record.track_type : "audio"
+          out["clips"] = sanitize_clips_payload(out["clips"], fallback_kind: fallback_kind) if out.key?("clips")
+          out["automation"] = sanitize_automation_payload(out["automation"]) if out.key?("automation")
+          out["nr"] = ActiveModel::Type::Boolean.new.cast(out["nr"]) if out.key?("nr")
+        elsif entity_type == "Project" && canonical_field == "settings_jsonb"
+          if out["timeline"].is_a?(Hash)
+            out["timeline"] = sanitize_timeline_settings(out["timeline"])
+          end
+        end
+        out
+      end
+
+      def merge_jsonb_lww!(target_hash, incoming_hash, prefix, hlc_map, incoming_hlc, rejected_fields, depth = 0)
+        accepted = {}
+        incoming_hash.each do |raw_key, val|
+          key = raw_key.to_s
+          leaf_path = "#{prefix}.#{key}"
+
+          if val.is_a?(Hash) && depth < 4 && val.any?
+            target_hash[key] = {} unless target_hash[key].is_a?(Hash)
+            sub = merge_jsonb_lww!(target_hash[key], val, leaf_path, hlc_map, incoming_hlc, rejected_fields, depth + 1)
+            accepted[key] = sub if sub.any?
+          else
+            existing_leaf_hlc = hlc_map[leaf_path]
+            if compare_hlc(incoming_hlc, existing_leaf_hlc) > 0
+              target_hash[key] = val
+              hlc_map[leaf_path] = incoming_hlc
+              accepted[key] = val
+            else
+              rejected_fields << leaf_path
+            end
+          end
+        end
+        accepted
       end
 
       def advance_project_branch!(project, incoming_hlc, actor, branch_name = nil)

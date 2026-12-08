@@ -1,7 +1,8 @@
 import { Controller } from "@hotwired/stimulus"
+import { HybridLogicalClock } from "lib/crdt_clock"
 
 // Manages the Bottom Mixer Console, Web Audio GainNode.setTargetAtTime de-zippered automation,
-// bidirectional fader sync with Track Headers, double-click fader reset, and Inserts Rack.
+// bidirectional fader sync with Track Headers, double-click fader reset, Inserts Rack, and real-time CRDT sync.
 export default class extends Controller {
   static targets = [
     "trackHeaderRow",
@@ -32,15 +33,56 @@ export default class extends Controller {
     this.masterMerger = null
     this.selectedSinkId = ""
     this.trackNodes = new Map()
+    this.trackCrdtStates = new Map()
     this.mixerDebounceTimers = new Map()
+    this.clientNodeId = this.element.dataset.crdtNodeId || null
+
+    this.boundCrdtReady = (e) => {
+      if (e.detail?.nodeId) this.clientNodeId = e.detail.nodeId
+    }
     this.boundTrackRemoved = this.onTrackRemoved.bind(this)
+    this.boundRemoteCrdtDelta = (e) => this.onRemoteCrdtDelta(e.detail)
+    this.boundRemoteCrdtTelemetry = (e) => this.onRemoteCrdtTelemetry(e.detail)
+    this.element.addEventListener("crdt:ready", this.boundCrdtReady)
     this.element.addEventListener("mixer:track-removed", this.boundTrackRemoved)
+    this.element.addEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
+    this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
   }
 
   disconnect() {
+    this.element.removeEventListener("crdt:ready", this.boundCrdtReady)
     this.element.removeEventListener("mixer:track-removed", this.boundTrackRemoved)
+    this.element.removeEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
+    this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
     this.mixerDebounceTimers.forEach((timerId) => clearTimeout(timerId))
     this.mixerDebounceTimers.clear()
+  }
+
+  resolveTrackUuid(trackId) {
+    const row = this.trackHeaderRowTargets.find((r) => Number(r.dataset.trackId) === Number(trackId))
+    if (row?.dataset?.trackUuid) return row.dataset.trackUuid
+    const card = this.channelStripCardTargets.find((c) => Number(c.dataset.trackId) === Number(trackId))
+    return card?.dataset?.trackUuid || null
+  }
+
+  getTrackCrdtState(trackId) {
+    const key = Number(trackId)
+    if (!this.trackCrdtStates.has(key)) {
+      this.trackCrdtStates.set(key, { state_jsonb: { hlc: {} }, input_routing_jsonb: {} })
+    }
+    return this.trackCrdtStates.get(key)
+  }
+
+  emitTrackTelemetry(trackId, liveFader) {
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:local-telemetry", {
+        detail: {
+          cursor_track_id: trackId,
+          cursor_track_uuid: this.resolveTrackUuid(trackId),
+          live_fader: { track_id: trackId, track_uuid: this.resolveTrackUuid(trackId), ...liveFader }
+        }
+      })
+    )
   }
 
   persistMixerState(trackId, attrs, debounceMs = 150) {
@@ -52,6 +94,45 @@ export default class extends Controller {
 
     const sendRequest = async () => {
       this.mixerDebounceTimers.delete(key)
+      const trackUuid = this.resolveTrackUuid(trackId)
+      const crdtChanges = {}
+      if ("gain_db" in attrs) crdtChanges.volume_db = Number(attrs.gain_db)
+      if ("pan" in attrs) crdtChanges.pan = Math.max(-1, Math.min(1, Number(attrs.pan) / 50))
+      if ("muted" in attrs) crdtChanges.muted = Boolean(attrs.muted)
+      if ("soloed" in attrs) crdtChanges.soloed = Boolean(attrs.soloed)
+      if ("armed" in attrs) crdtChanges.armed = Boolean(attrs.armed)
+      if ("nr" in attrs) crdtChanges.input_routing_jsonb = { nr: Boolean(attrs.nr) }
+      if ("fx_chain" in attrs) crdtChanges.fx_chain_jsonb = attrs.fx_chain
+
+      let assignedHlc = null
+      let assignedNodeId = null
+      this.element.dispatchEvent(
+        new CustomEvent("crdt:local-change", {
+          detail: {
+            entity_type: "Track",
+            entity_id: trackId,
+            entity_uuid: trackUuid,
+            action: "update",
+            changes: crdtChanges,
+            onHlcAssigned: (hlc, nodeId) => {
+              assignedHlc = hlc
+              assignedNodeId = nodeId
+            }
+          }
+        })
+      )
+      const nodeId = assignedNodeId || this.clientNodeId || this.element.dataset.crdtNodeId
+      if (assignedHlc) {
+        const st = this.getTrackCrdtState(trackId)
+        Object.entries(crdtChanges).forEach(([ field, val ]) => {
+          if (field === "input_routing_jsonb" && HybridLogicalClock.isPlainObject(val)) {
+            HybridLogicalClock.recordJsonbWatermarks(st, "input_routing_jsonb", val, assignedHlc, nodeId || "local")
+          } else {
+            HybridLogicalClock.recordFieldWatermark(st, field, assignedHlc, nodeId || "local")
+          }
+        })
+      }
+
       const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
       try {
         await fetch("/workstation/mixer", {
@@ -59,12 +140,18 @@ export default class extends Controller {
           headers: {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "X-CSRF-Token": csrfToken || ""
+            "X-CSRF-Token": csrfToken || "",
+            ...(nodeId ? { "X-Saanskara-Node-Id": nodeId } : {}),
+            ...(assignedHlc ? { "X-Saanskara-Hlc": assignedHlc } : {})
           },
-          body: JSON.stringify({ mixer: { track_id: trackId, ...attrs } })
+          body: JSON.stringify({
+            hlc: assignedHlc,
+            client_node_id: nodeId,
+            mixer: { track_id: trackId, track_uuid: trackUuid, ...attrs }
+          })
         })
       } catch (_e) {
-        // Ignore network errors when offline
+        // Ignore network errors when offline (queued in crdt-sync controller)
       }
     }
 
@@ -145,7 +232,13 @@ export default class extends Controller {
 
         this.trackNodes.set(trackId, { gainNode, panNode, splitter, cueLeftGain, cueRightGain })
       } else {
-        panNode.connect(this.audioCtx.destination)
+
+        if (window.JykiMasterBus) {
+          window.JykiMasterBus.connectNode(this.workletNode)
+        } else {
+          panNode.connect(this.audioCtx.destination)
+        }
+
         this.trackNodes.set(trackId, { gainNode, panNode })
       }
     }
@@ -284,7 +377,7 @@ export default class extends Controller {
     this.applyGainToTrack(trackId, dbValue)
   }
 
-  applyGainToTrack(trackId, dbValue) {
+  applyGainToTrack(trackId, dbValue, { remote = false } = {}) {
     // 1. Update Web Audio GainNode smoothly with 15ms timeConstant (zero zipper noise)
     const nodes = this.ensureAudioNode(trackId)
     if (nodes && this.audioCtx) {
@@ -311,7 +404,10 @@ export default class extends Controller {
       }
     })
 
-    this.persistMixerState(trackId, { gain_db: dbValue }, 150)
+    if (!remote) {
+      this.emitTrackTelemetry(trackId, { volume_db: dbValue })
+      this.persistMixerState(trackId, { gain_db: dbValue }, 150)
+    }
     window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, gainDb: dbValue } }))
   }
 
@@ -323,7 +419,7 @@ export default class extends Controller {
     this.applyPanToTrack(trackId, panVal)
   }
 
-  applyPanToTrack(trackId, panVal) {
+  applyPanToTrack(trackId, panVal, { remote = false } = {}) {
     const nodes = this.ensureAudioNode(trackId)
     if (nodes && this.audioCtx) {
       const normPan = Math.max(-1, Math.min(1, panVal / 50))
@@ -342,7 +438,10 @@ export default class extends Controller {
       }
     })
 
-    this.persistMixerState(trackId, { pan: panVal }, 150)
+    if (!remote) {
+      this.emitTrackTelemetry(trackId, { pan: panVal })
+      this.persistMixerState(trackId, { pan: panVal }, 150)
+    }
     window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, pan: panVal } }))
   }
 
@@ -364,30 +463,41 @@ export default class extends Controller {
     const flag = btn.dataset.flag
     const trackId = Number(btn.dataset.trackId)
     const active = btn.getAttribute("aria-pressed") !== "true"
-    btn.setAttribute("aria-pressed", active ? "true" : "false")
+    this.applyTrackFlagUI(trackId, flag, active, { remote: false })
+  }
 
-    if (flag === "muted") {
-      btn.className = `w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors ${
-        active
-          ? "bg-[#d97706] text-[#09090b] border-[#f59e0b]"
-          : "bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"
-      }`
-    } else if (flag === "soloed") {
-      this.syncSoloState(trackId, active)
-    } else if (flag === "armed") {
-      btn.className = `w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors ${
-        active
-          ? "bg-[#dc2626] text-white border-[#ef4444] shadow-[0_0_6px_rgba(220,38,38,0.5)]"
-          : "bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"
-      }`
-    } else if (flag === "nr") {
-      btn.className = `px-1 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors ${
-        active
-          ? "bg-[#14b8a6] text-[#042f2e] border-[#2dd4bf] shadow-[0_0_6px_rgba(20,184,166,0.4)]"
-          : "bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"
-      }`
+  applyTrackFlagUI(trackId, flag, active, { remote = false } = {}) {
+    if (flag === "soloed") {
+      this.syncSoloState(trackId, active, { remote })
+      return
+    }
 
-      // Sync bottom channel strip mode badge (⚡ NR ON / ⚡ DIRECT)
+    const row = document.getElementById(`track_header_row_${trackId}`)
+    const btn = row?.querySelector(`button[data-track-id="${trackId}"][data-flag="${flag}"]`)
+    if (btn) {
+      btn.setAttribute("aria-pressed", active ? "true" : "false")
+      if (flag === "muted") {
+        btn.className = `w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors ${
+          active
+            ? "bg-[#d97706] text-[#09090b] border-[#f59e0b]"
+            : "bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"
+        }`
+      } else if (flag === "armed") {
+        btn.className = `w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors ${
+          active
+            ? "bg-[#dc2626] text-white border-[#ef4444] shadow-[0_0_6px_rgba(220,38,38,0.5)]"
+            : "bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"
+        }`
+      } else if (flag === "nr") {
+        btn.className = `px-1 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors ${
+          active
+            ? "bg-[#14b8a6] text-[#042f2e] border-[#2dd4bf] shadow-[0_0_6px_rgba(20,184,166,0.4)]"
+            : "bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"
+        }`
+      }
+    }
+
+    if (flag === "nr") {
       this.stripModeBadgeTargets.forEach((badge) => {
         if (Number(badge.dataset.trackId) === trackId) {
           badge.innerHTML = `<span>⚡</span><span>${active ? "NR ON" : "DIRECT"}</span>`
@@ -395,11 +505,11 @@ export default class extends Controller {
       })
     }
 
-    if (flag && flag !== "soloed") {
+    if (!remote && flag) {
       this.persistMixerState(trackId, { [flag]: active }, 0)
-      if (flag === "muted") {
-        window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, muted: active } }))
-      }
+    }
+    if (flag === "muted") {
+      window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, muted: active } }))
     }
   }
 
@@ -409,7 +519,7 @@ export default class extends Controller {
     this.syncSoloState(trackId, !currentlySoloed)
   }
 
-  syncSoloState(trackId, active) {
+  syncSoloState(trackId, active, { remote = false } = {}) {
     this.trackHeaderRowTargets.forEach((row) => {
       if (Number(row.dataset.trackId) === trackId) {
         row.dataset.soloed = active ? "true" : "false"
@@ -446,7 +556,9 @@ export default class extends Controller {
       nodes.cueRightGain.gain.setTargetAtTime(targetCue, this.audioCtx.currentTime, 0.015)
     }
 
-    this.persistMixerState(trackId, { soloed: active }, 0)
+    if (!remote) {
+      this.persistMixerState(trackId, { soloed: active }, 0)
+    }
     window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, soloed: active } }))
   }
 
@@ -459,6 +571,7 @@ export default class extends Controller {
       ? "w-3.5 h-3.5 rounded-full bg-[#14b8a6]/20 border border-[#14b8a6] text-[#2dd4bf] flex items-center justify-center text-[8px] cursor-pointer shrink-0"
       : "w-3.5 h-3.5 rounded-full bg-[#1f2229] border border-[#3f3f46] text-[#71717a] flex items-center justify-center text-[8px] cursor-pointer shrink-0"
     this.recalculateInsertsCpu()
+    this.persistCurrentInserts()
   }
 
   removePluginSlot(event) {
@@ -466,6 +579,7 @@ export default class extends Controller {
     if (slotEl) {
       slotEl.remove()
       this.recalculateInsertsCpu()
+      this.persistCurrentInserts()
     }
   }
 
@@ -480,7 +594,14 @@ export default class extends Controller {
       { name: "Saanskara Clipper", full: "Saanskara Soft Clipper", type: "Stock DSP", cpu: "0.6%" }
     ]
     const pick = presets[currentSlots % presets.length]
+    this.appendPluginSlotElement({ name: pick.name, full_name: pick.full, type: pick.type, cpu: pick.cpu, active: true })
+    this.recalculateInsertsCpu()
+    this.persistCurrentInserts()
+  }
 
+  appendPluginSlotElement(slot) {
+    if (!this.hasInsertsListTarget) return
+    const active = slot.active !== false
     const row = document.createElement("div")
     row.className = "h-6 px-2 rounded bg-[#17191e] border border-[#242830] flex items-center justify-between gap-2 text-[10px] font-mono"
     row.setAttribute("data-mixer-target", "pluginSlot")
@@ -488,26 +609,49 @@ export default class extends Controller {
       <div class="flex items-center gap-1.5 min-w-0">
         <button type="button"
                 data-action="click->mixer#togglePluginSlot"
-                aria-pressed="true"
-                class="w-3.5 h-3.5 rounded-full bg-[#14b8a6]/20 border border-[#14b8a6] text-[#2dd4bf] flex items-center justify-center text-[8px] cursor-pointer shrink-0">
+                aria-pressed="${active ? "true" : "false"}"
+                class="${active
+                  ? "w-3.5 h-3.5 rounded-full bg-[#14b8a6]/20 border border-[#14b8a6] text-[#2dd4bf] flex items-center justify-center text-[8px] cursor-pointer shrink-0"
+                  : "w-3.5 h-3.5 rounded-full bg-[#1f2229] border border-[#3f3f46] text-[#71717a] flex items-center justify-center text-[8px] cursor-pointer shrink-0"}">
           ⏻
         </button>
-        <span class="text-[#e5e2dc] truncate" title="${pick.full}">${pick.name}</span>
+        <span class="text-[#e5e2dc] truncate" title="${this.escapeHtml(slot.full_name || slot.name)}">${this.escapeHtml(slot.name)}</span>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <span class="px-1.5 py-0.2 rounded ${
-          pick.type === "Stock DSP"
+          slot.type === "Stock DSP"
             ? "bg-[#0f2926] border border-[#14b8a6]/50 text-[#2dd4bf]"
             : "bg-[#271b11] border border-[#d97706]/50 text-[#f59e0b]"
-        } text-[9px]">${pick.type}</span>
-        <span class="text-[#8e8a83] w-8 text-right">${pick.cpu}</span>
+        } text-[9px]">${this.escapeHtml(slot.type || "Stock DSP")}</span>
+        <span class="text-[#8e8a83] w-8 text-right">${this.escapeHtml(slot.cpu || "0.9%")}</span>
         <button type="button"
                 data-action="click->mixer#removePluginSlot"
                 class="text-[#8e8a83] hover:text-[#ef4444] cursor-pointer px-0.5">×</button>
       </div>
     `
     this.insertsListTarget.appendChild(row)
-    this.recalculateInsertsCpu()
+  }
+
+  serializeCurrentInserts() {
+    if (!this.hasInsertsListTarget) return []
+    return Array.from(this.insertsListTarget.children).map((row, idx) => {
+      const powerBtn = row.querySelector("button[data-action*='togglePluginSlot']")
+      const nameSpan = row.querySelector("span[title]")
+      const spans = row.querySelectorAll("div:last-child span")
+      return {
+        slot: idx + 1,
+        name: nameSpan?.textContent?.trim() || `FX Slot ${idx + 1}`,
+        full_name: nameSpan?.getAttribute("title") || nameSpan?.textContent?.trim() || `FX Slot ${idx + 1}`,
+        type: spans[0]?.textContent?.trim() || "Stock DSP",
+        cpu: spans[1]?.textContent?.trim() || "0.9%",
+        active: powerBtn ? powerBtn.getAttribute("aria-pressed") === "true" : true
+      }
+    })
+  }
+
+  persistCurrentInserts() {
+    if (!this.selectedTrackValue) return
+    this.persistMixerState(this.selectedTrackValue, { fx_chain: this.serializeCurrentInserts() }, 100)
   }
 
   recalculateInsertsCpu() {
@@ -515,6 +659,67 @@ export default class extends Controller {
     const count = this.insertsListTarget.children.length
     const cpu = (count * 1.45).toFixed(1)
     this.insertsCpuSummaryTarget.textContent = `${count}/8 · ${cpu}%`
+  }
+
+  // --- INBOUND REAL-TIME CRDT MIXER SYNC ---
+
+  onRemoteCrdtTelemetry(data) {
+    if (!data || !data.live_fader) return
+    const { track_id: trackId, volume_db: volDb, pan } = data.live_fader
+    const id = Number(trackId)
+    if (!id) return
+    if (typeof volDb === "number") {
+      this.applyGainToTrack(id, volDb, { remote: true })
+    }
+    if (typeof pan === "number") {
+      const panInt = Math.abs(pan) <= 1 ? Math.round(pan * 50) : Math.round(pan)
+      this.applyPanToTrack(id, panInt, { remote: true })
+    }
+  }
+
+  onRemoteCrdtDelta(data) {
+    if (!data || !data.applied || data.entity_type !== "Track" || data.action !== "update") return
+    const trackId = Number(data.entity_id)
+    if (!trackId) return
+    const changes = data.applied_changes || {}
+    const hlc = data.hlc
+    const actor = data.actor || "peer"
+    const st = this.getTrackCrdtState(trackId)
+
+    Object.entries(changes).forEach(([ field, value ]) => {
+      if (field === "input_routing_jsonb" && HybridLogicalClock.isPlainObject(value)) {
+        const accepted = HybridLogicalClock.mergeJsonbField(st, "input_routing_jsonb", value, hlc, actor)
+        if (typeof accepted.nr === "boolean") {
+          this.applyTrackFlagUI(trackId, "nr", accepted.nr, { remote: true })
+        }
+        return
+      }
+
+      if (!HybridLogicalClock.shouldApplyField(st.state_jsonb, field, hlc)) return
+      HybridLogicalClock.recordFieldWatermark(st, field, hlc, actor)
+
+      if (field === "volume_db") {
+        this.applyGainToTrack(trackId, Number(value), { remote: true })
+      } else if (field === "pan") {
+        const num = Number(value)
+        const panInt = Math.abs(num) <= 1 ? Math.round(num * 50) : Math.round(num)
+        this.applyPanToTrack(trackId, panInt, { remote: true })
+      } else if (field === "muted" || field === "soloed" || field === "armed") {
+        this.applyTrackFlagUI(trackId, field, Boolean(value), { remote: true })
+      } else if (field === "fx_chain_jsonb" && Array.isArray(value) && trackId === this.selectedTrackValue && this.hasInsertsListTarget) {
+        this.insertsListTarget.innerHTML = ""
+        value.forEach((slot) => this.appendPluginSlotElement(slot))
+        this.recalculateInsertsCpu()
+      }
+    })
+  }
+
+  escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
   }
 }
 

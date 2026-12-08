@@ -4,9 +4,11 @@
 # to make the web console appear.
 development:
   adapter: solid_cable
+  polling_interval: 0.05.seconds
 
 test:
   adapter: solid_cable
+  polling_interval: 0.05.seconds
 
 production:
   adapter: solid_cable

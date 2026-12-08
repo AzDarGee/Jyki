@@ -246,7 +246,8 @@ class DawDomainTest < ActiveSupport::TestCase
   end
 
   test "SaanskaraDsp compiles with C23 standard and executes apply_golden_ratio" do
-    assert_equal 202311, SaanskaraDsp.c_standard_version
+    # GCC 14+/Clang 18+ (-std=c23) report 202311; GCC 13/Clang <18 (-std=c2x fallback) report 202000
+    assert_includes [ 202000, 202311 ], SaanskaraDsp.c_standard_version
     result = SaanskaraDsp.apply_golden_ratio(0.5, 1)
     assert_in_delta 0.8090169943749475, result, 1e-9
     result_10 = SaanskaraDsp.apply_golden_ratio(0.5, 10)

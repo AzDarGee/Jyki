@@ -1,10 +1,17 @@
+<%
+  current_handle = current_user&.username.presence || "saanskara"
+  current_role = (current_user&.role.presence || "OWNER").upcase
+  initial_theme = @project&.theme_name.presence || "midnight"
+%>
 <%= turbo_frame_tag "jaku_workstation",
       class: "jaku-workstation-shell h-screen w-screen overflow-hidden select-none flex flex-col bg-[#0b0a09] text-[#e5e2dc]",
       data: {
-        controller: "workstation mixer auth-drawer right-sidebar",
-        theme: "midnight",
-        workstation_theme_value: "midnight",
-        workstation_mode_value: "create",
+        controller: "workstation mixer auth-drawer right-sidebar crdt-sync",
+        theme: initial_theme,
+        workstation_theme_value: initial_theme,
+        workstation_project_uuid_value: @project&.uuid,
+        workstation_project_id_value: @project&.id,
+        workstation_mode_value: @project&.workspace_mode == "dj_6deck" ? "dj" : "create",
         workstation_submode_value: "song",
         workstation_library_tab_value: "library",
         workstation_playing_value: false,
@@ -15,7 +22,13 @@
         workstation_ai_lab_open_value: true,
         workstation_renderer_value: "webgpu",
         workstation_zoom_value: 100,
-        mixer_selected_track_value: 1,
+        mixer_selected_track_value: @tracks.first&.dig(:id) || 1,
+        crdt_sync_project_uuid_value: @project&.uuid,
+        crdt_sync_project_id_value: @project&.id,
+        crdt_sync_current_username_value: current_handle,
+        crdt_sync_current_role_value: current_role,
+        crdt_sync_branch_name_value: @active_branch&.name,
+        crdt_sync_branch_vector_value: @active_branch&.delta_vector,
         action: "keydown@window->workstation#handleGlobalKeydown keydown.esc@window->auth-drawer#close"
       } do %>
 
@@ -66,7 +79,9 @@
     <%= render "workstation/sidebar/right_sidebar",
           active_tool: "chat",
           chat_messages: @chat_messages,
-          crdt_branches: @crdt_branches %>
+          crdt_branches: @crdt_branches,
+          studio_note: @studio_note,
+          project: @project %>
   </div>
 
   <%# ZONE E: Bottom Mixer Console & Smooth Gain Automation Drawer %>

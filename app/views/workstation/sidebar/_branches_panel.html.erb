@@ -17,7 +17,22 @@
 </div>
 
 <%# 3B. CRDT Version History & Branches Body %>
+<% project = local_assigns[:project] %>
 <div class="p-3 flex-1 overflow-y-auto flex flex-col gap-3">
+  <%# Live CRDT Sync Telemetry Card %>
+  <div class="p-2.5 rounded-md bg-[#121215] border border-[#222120] space-y-2">
+    <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
+      <span class="text-[#2dd4bf] font-semibold" data-crdt-sync-target="peerCountBadge">1 Live</span>
+      <span class="text-[#f3be7a] truncate" data-crdt-sync-target="hlcWatermark">HLC —</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-1" data-crdt-sync-target="presenceStrip"></div>
+    <div class="flex items-center justify-between text-[10px] font-mono text-[#7c7872]">
+      <span data-crdt-sync-target="vectorCountBadge">0 ops</span>
+      <span data-crdt-sync-target="pendingQueueBadge">0 Queued</span>
+    </div>
+    <div class="max-h-24 overflow-y-auto space-y-1 text-[10px] font-mono" data-crdt-sync-target="vectorFeedList"></div>
+  </div>
+
   <%# Section Title Stack %>
   <div>
     <div class="text-xs font-semibold text-[#f4f4f0]">CRDT Version History &amp; Branches</div>
@@ -30,8 +45,10 @@
   <%= form_with url: right_sidebar_branches_path,
         scope: :crdt_branch,
         method: :post,
-        data: { turbo: true, action: "turbo:submit-end->right-sidebar#resetBranchInput" },
+        data: { turbo: true, action: "turbo:submit-start->right-sidebar#attachCrdtMetadata turbo:submit-end->right-sidebar#resetBranchInput" },
         class: "flex items-center gap-1.5" do |f| %>
+    <%= hidden_field_tag :project_uuid, project&.uuid %>
+    <%= hidden_field_tag :client_node_id, "", data: { right_sidebar_target: "crdtNodeIdInput" } %>
     <%= f.text_field :name,
           required: true,
           autocomplete: "off",

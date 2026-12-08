@@ -122,9 +122,15 @@
     <button type="button"
             data-action="click->workstation#pingCrdtSync"
             data-workstation-target="crdtBadge"
+            data-crdt-sync-target="connectionBadge"
+            data-status="offline"
+            title="Live ActionCable CRDT Sync Status — Click to announce presence & verify HLC clock"
             class="h-7 px-2.5 rounded bg-[#141312] border border-[#262320] text-[#8e8a83] hover:text-[#e5e2dc] text-[11px] font-mono flex items-center gap-1.5 cursor-pointer transition-colors">
-      <span class="text-[#14b8a6]">☁</span>
-      <span id="top_bar_crdt_status_label" data-workstation-target="crdtLabel"><%= transport[:crdt_status] %></span>
+      <span class="w-2 h-2 rounded-full bg-[#14b8a6] inline-block" data-crdt-sync-target="connectionDot" data-status="offline"></span>
+      <span id="top_bar_crdt_status_label"
+            data-workstation-target="crdtLabel"
+            data-crdt-sync-target="connectionText"
+            data-crdt-label-compact="true"><%= transport[:crdt_status] %></span>
     </button>
 
     <button type="button"

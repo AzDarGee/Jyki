@@ -283,7 +283,7 @@
     <aside class="daw-panel p-3 sm:p-5 lg:col-span-1 min-w-0">
       <div>
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h2 class="text-xs font-bold uppercase tracking-widest" style="color: var(--saanskara-text-muted)">
+          <h2 id="studio-active-tracks-heading" class="text-xs font-bold uppercase tracking-widest" style="color: var(--saanskara-text-muted)">
             Active Tracks (<%= @tracks.size %>)
           </h2>
           <div class="flex items-center gap-1">
@@ -373,6 +373,12 @@
                         data-field="armed"
                         aria-pressed="<%= track.armed? %>"
                         data-action="click->studio#toggleTrackFlag">R</button>
+                <button type="button"
+                        class="daw-msr-btn"
+                        title="Delete Track"
+                        aria-label="Delete <%= track.name %>"
+                        data-track-id="<%= track.id %>"
+                        data-action="click->studio#deleteTrack">×</button>
               </div>
             </div>
           <% end %>
@@ -492,9 +498,10 @@
                  min="-1"
                  max="1"
                  step="0.02"
-                 value="0"
+                 value="<%= @project.settings_jsonb&.dig('crossfader') || 0 %>"
                  aria-label="Master DJ Crossfader"
                  data-studio-target="crossfaderInput"
+                 data-action="input->studio#changeCrossfader"
                  class="flex-1 sm:flex-initial sm:w-32 accent-amber-500 cursor-pointer" />
           <span class="font-bold shrink-0" style="color: var(--saanskara-accent-cyan)">BUS B</span>
         </div>

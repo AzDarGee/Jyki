@@ -53,6 +53,9 @@ export default class extends Controller {
     this.username = this.currentUsernameValue || `peer_${this.nodeId.slice(-4)}`
     this.userRole = this.currentRoleValue || "COLLABORATOR"
 
+    this.element.dataset.crdtNodeId = this.nodeId
+    this.element.dataset.crdtConnected = "false"
+
     this.clock = new HybridLogicalClock(this.nodeId)
     this.isConnected = false
     this.pendingDeltas = []
@@ -62,8 +65,10 @@ export default class extends Controller {
 
     this.boundLocalChange = (e) => this.onLocalChange(e)
     this.boundLocalTelemetry = (e) => this.onLocalTelemetry(e)
+    this.boundRequestPing = () => this.pingSync()
     this.element.addEventListener("crdt:local-change", this.boundLocalChange)
     this.element.addEventListener("crdt:local-telemetry", this.boundLocalTelemetry)
+    this.element.addEventListener("crdt:ping-request", this.boundRequestPing)
 
     // Register local session in presence map
     this.activePeers.set(this.nodeId, {
@@ -77,12 +82,23 @@ export default class extends Controller {
     this.renderPresenceAvatars()
     this.updateHlcBadge(this.clock.now())
 
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:ready", {
+        detail: {
+          nodeId: this.nodeId,
+          username: this.username,
+          peerColor: this.peerColor
+        }
+      })
+    )
+
     this.connectActionCable()
   }
 
   disconnect() {
     this.element.removeEventListener("crdt:local-change", this.boundLocalChange)
     this.element.removeEventListener("crdt:local-telemetry", this.boundLocalTelemetry)
+    this.element.removeEventListener("crdt:ping-request", this.boundRequestPing)
 
     if (this.subscription) {
       this.subscription.unsubscribe()
@@ -148,11 +164,12 @@ export default class extends Controller {
     const nowMs = Date.now()
     this.hlcWallMs = Math.max(this.hlcWallMs || 0, nowMs)
     this.hlcCounter = this.hlcWallMs === nowMs ? (this.hlcCounter || 0) + 1 : 0
-    return `${String(this.hlcWallMs).padStart(13, "0")}-${String(this.hlcCounter).padStart(4, "0")}-${this.nodeId}`
+    return `${String(this.hlcWallMs).padStart(13, "0")}-${this.hlcCounter.toString(16).padStart(4, "0")}-${this.nodeId}`
   }
 
   handleConnected() {
     this.isConnected = true
+    this.element.dataset.crdtConnected = "true"
     this.updateConnectionUI(true)
     this.appendVectorLogEntry({
       hlc: this.generateHlc(),
@@ -161,11 +178,46 @@ export default class extends Controller {
       direction: "sys"
     })
     this.flushPendingDeltas()
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:connected", {
+        detail: {
+          nodeId: this.nodeId,
+          projectUuid: this.projectUuidValue,
+          peerCount: this.activePeers.size
+        }
+      })
+    )
   }
 
   handleDisconnected() {
     this.isConnected = false
+    this.element.dataset.crdtConnected = "false"
     this.updateConnectionUI(false)
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:disconnected", {
+        detail: { pendingCount: this.pendingDeltas.length }
+      })
+    )
+  }
+
+  pingSync() {
+    const hlc = this.generateHlc()
+    this.updateHlcBadge(hlc)
+    if (this.isConnected && this.subscription) {
+      this.subscription.perform("presence_announce", {})
+    }
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:pinged", {
+        detail: {
+          online: this.isConnected,
+          hlc,
+          peerCount: this.activePeers.size,
+          pendingCount: this.pendingDeltas.length
+        }
+      })
+    )
   }
 
   handleReceived(data) {
@@ -173,7 +225,10 @@ export default class extends Controller {
 
     switch (data.type) {
       case "presence_join":
-        this.onPresenceJoin(data)
+        this.onPresenceJoin(data, { reply: true })
+        break
+      case "presence_announce":
+        this.onPresenceJoin(data, { reply: false })
         break
       case "presence_leave":
         this.onPresenceLeave(data)
@@ -189,6 +244,9 @@ export default class extends Controller {
         break
       case "collaborator_added":
         this.onCollaboratorAdded(data)
+        break
+      case "collaborator_removed":
+        this.onCollaboratorRemoved(data)
         break
       case "branch_switched":
         this.onBranchSwitched(data)
@@ -224,13 +282,16 @@ export default class extends Controller {
       direction: "out"
     })
 
-    // Provide HLC back to studio_controller so its REST fallback carries the identical HLC
+    // Provide HLC and nodeId synchronously so REST dual-path carries identical metadata
     if (typeof detail.onHlcAssigned === "function") {
       detail.onHlcAssigned(hlc, this.nodeId)
     }
 
+    const shouldSendViaCable = detail.sendViaCable !== false
     if (this.isConnected && this.subscription) {
-      this.subscription.perform("crdt_delta", packet)
+      if (shouldSendViaCable) {
+        this.subscription.perform("crdt_delta", packet)
+      }
     } else {
       this.pendingDeltas.push(packet)
       this.updatePendingQueueBadge()
@@ -260,44 +321,65 @@ export default class extends Controller {
 
   onLocalTelemetry(event) {
     if (!this.isConnected || !this.subscription) return
+    const detail = event.detail || {}
     const now = performance.now()
-    if (now - this.lastTelemetrySentAt < 33) return // 30fps throttle (33ms)
+    if (!detail.immediate && now - this.lastTelemetrySentAt < 33) return // 30fps throttle (33ms)
     this.lastTelemetrySentAt = now
 
-    const detail = event.detail || {}
     this.subscription.perform("ephemeral_telemetry", {
       node_id: this.nodeId,
       username: this.username,
       color_hex: this.peerColor,
       cursor_tick: detail.cursor_tick,
+      cursor_bar: detail.cursor_bar,
       cursor_track_uuid: detail.cursor_track_uuid,
+      cursor_track_id: detail.cursor_track_id,
       dragging_clip_uuid: detail.dragging_clip_uuid,
+      dragging_clip_id: detail.dragging_clip_id,
       preview_start_tick: detail.preview_start_tick,
       preview_duration_ticks: detail.preview_duration_ticks,
+      preview_start_bar: detail.preview_start_bar,
+      preview_length_bars: detail.preview_length_bars,
       live_fader: detail.live_fader,
-      transport: detail.transport
+      live_master_volume: detail.live_master_volume,
+      transport: detail.transport,
+      dj_state: detail.dj_state
     })
   }
 
   // --- INBOUND REMOTE EVENTS ---
 
-  onPresenceJoin(data) {
+  onPresenceJoin(data, { reply = true } = {}) {
     const peer = data.peer
     if (!peer || !peer.node_id) return
 
+    const wasNew = !this.activePeers.has(peer.node_id)
     this.activePeers.set(peer.node_id, {
       ...peer,
       isSelf: peer.node_id === this.nodeId
     })
     this.renderPresenceAvatars()
+    this.updateConnectionUI(this.isConnected)
 
     if (peer.node_id !== this.nodeId) {
-      this.appendVectorLogEntry({
-        hlc: this.clock.now(),
-        actor: peer.username || peer.node_id,
-        summary: `Peer joined studio stream (${peer.role || "COLLABORATOR"})`,
-        direction: "in"
-      })
+      if (wasNew) {
+        this.appendVectorLogEntry({
+          hlc: this.clock.now(),
+          actor: peer.username || peer.node_id,
+          summary: `Peer joined studio stream (${peer.role || "COLLABORATOR"})`,
+          direction: "in"
+        })
+      }
+
+      if (reply && this.isConnected && this.subscription) {
+        this.subscription.perform("presence_announce", {})
+      }
+
+      this.element.dispatchEvent(
+        new CustomEvent("crdt:peer-join", {
+          detail: { peer, peerCount: this.activePeers.size }
+        })
+      )
     }
   }
 
@@ -307,10 +389,11 @@ export default class extends Controller {
 
     this.activePeers.delete(peer.node_id)
     this.renderPresenceAvatars()
+    this.updateConnectionUI(this.isConnected)
 
     this.element.dispatchEvent(
       new CustomEvent("crdt:peer-leave", {
-        detail: { node_id: peer.node_id }
+        detail: { node_id: peer.node_id, peerCount: this.activePeers.size }
       })
     )
   }
@@ -363,6 +446,7 @@ export default class extends Controller {
         color_hex: data.color_hex || this.pickColorForNode(data.origin_node_id)
       })
       this.renderPresenceAvatars()
+      this.updateConnectionUI(this.isConnected)
     }
 
     this.element.dispatchEvent(
@@ -452,6 +536,18 @@ export default class extends Controller {
     if (data.hlc) {
       this.updateHlcBadge(this.clock.receive(data.hlc))
     }
+    if (Array.isArray(data.branches) && this.hasBranchSelectTarget) {
+      data.branches.forEach((b) => {
+        if (!b?.name) return
+        const exists = Array.from(this.branchSelectTarget.options).some((o) => o.value === b.name)
+        if (!exists) {
+          const opt = document.createElement("option")
+          opt.value = b.name
+          opt.textContent = b.name
+          this.branchSelectTarget.appendChild(opt)
+        }
+      })
+    }
     if (data.branch) {
       this.updateBranchUI(data.branch)
       this.appendVectorLogEntry({
@@ -461,6 +557,12 @@ export default class extends Controller {
         direction: "sys"
       })
     }
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:branch-switched", {
+        detail: data
+      })
+    )
   }
 
   sendChatMessage(event) {
@@ -491,6 +593,11 @@ export default class extends Controller {
   onChatMessageReceived(data) {
     if (!data || !data.message) return
     this.appendChatMessageToDOM(data.message)
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:chat-message", {
+        detail: data
+      })
+    )
   }
 
   addCollaborator(event) {
@@ -525,6 +632,20 @@ export default class extends Controller {
       summary: `Collaborator ACL granted: @${data.collaborator.username} (${data.collaborator.role})`,
       direction: "sys"
     })
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:collaborator-added", { detail: data })
+    )
+  }
+
+  onCollaboratorRemoved(data) {
+    if (!data) return
+    if (this.hasCollaboratorRosterTarget && data.username) {
+      const existing = this.collaboratorRosterTarget.querySelector(`[data-collab-username="${data.username}"]`)
+      if (existing) existing.remove()
+    }
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:collaborator-removed", { detail: data })
+    )
   }
 
   // --- DOM RENDERING HELPERS ---
@@ -533,10 +654,20 @@ export default class extends Controller {
     if (this.hasConnectionBadgeTarget) {
       this.connectionBadgeTarget.dataset.status = online ? "online" : "offline"
     }
+    if (this.hasConnectionDotTarget) {
+      this.connectionDotTarget.dataset.status = online ? "online" : "offline"
+    }
     if (this.hasConnectionTextTarget) {
-      this.connectionTextTarget.textContent = online
-        ? "⚡ CRDT Sync • Online"
-        : `⚡ CRDT Sync • Offline (${this.pendingDeltas.length} queued)`
+      const compact = this.connectionTextTarget.dataset.crdtLabelCompact === "true"
+      if (compact) {
+        this.connectionTextTarget.textContent = online
+          ? `CRDT Live · ${this.activePeers.size}`
+          : `CRDT Offline (${this.pendingDeltas.length})`
+      } else {
+        this.connectionTextTarget.textContent = online
+          ? "⚡ CRDT Sync • Online"
+          : `⚡ CRDT Sync • Offline (${this.pendingDeltas.length} queued)`
+      }
     }
   }
 
@@ -578,6 +709,7 @@ export default class extends Controller {
   }
 
   renderPresenceAvatars() {
+    this.element.dataset.crdtPeerCount = String(this.activePeers.size)
     if (this.hasPeerCountBadgeTarget) {
       this.peerCountBadgeTarget.textContent = `${this.activePeers.size} Live`
     }
@@ -629,8 +761,12 @@ export default class extends Controller {
 
   appendChatMessageToDOM(msg) {
     if (!this.hasChatMessagesListTarget) return
+    if (msg.id && this.chatMessagesListTarget.querySelector(`[data-chat-msg-id="${msg.id}"]`)) {
+      return
+    }
     const div = document.createElement("div")
     div.className = "crdt-chat-item"
+    if (msg.id) div.dataset.chatMsgId = String(msg.id)
     div.innerHTML = `
       <div class="flex items-center justify-between text-[10px] font-mono opacity-75">
         <span class="font-semibold" style="color: var(--saanskara-accent-primary);">${this.escapeHtml(msg.sender_name)} (${this.escapeHtml(msg.sender_role || "PEER")})</span>
@@ -663,7 +799,11 @@ export default class extends Controller {
     const action = packet.action || "update"
     if (action === "delete") return `${entity} deleted (tombstone)`
     const pairs = Object.entries(packet.changes || {})
-      .map(([ k, v ]) => `${k} -> ${typeof v === "number" ? Number(v.toFixed(2)) : v}`)
+      .map(([ k, v ]) => {
+        if (typeof v === "number") return `${k} -> ${Number(v.toFixed(2))}`
+        if (v && typeof v === "object") return `${k} -> {${Object.keys(v).slice(0, 3).join(",")}}`
+        return `${k} -> ${v}`
+      })
       .join(", ")
     return `${entity} ${action}: ${pairs || "state"}`
   }

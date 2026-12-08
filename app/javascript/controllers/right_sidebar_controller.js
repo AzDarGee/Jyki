@@ -1,11 +1,9 @@
 import { Controller } from "@hotwired/stimulus"
+import { HybridLogicalClock } from "lib/crdt_clock"
 
 // Controls the Dockable Right-Side Utility Sidebar (#jyki_right_sidebar) and
-// the 5-button Far-Right Vertical Icon Rail:
-// - Toggles dock open (w-80) / closed (w-0 hidden) and triggers window resize so the
-//   WebGPU/WebGL2/Canvas2D DAW timeline canvas recalculates its viewport width seamlessly.
-// - Switches active tool panel (notes, chat, branches, remote) and updates bronze rail highlights.
-// - Handles Chat / DM sub-mode switching, collaborator DM filtering, and CRDT branch checkout feedback.
+// the 5-button Far-Right Vertical Icon Rail, with real-time ActionCable CRDT sync for
+// Chat/DM messages, CRDT Branches, and Studio Notes & Patch Scratchpad.
 export default class extends Controller {
   static targets = [
     "dockPanel",
@@ -21,7 +19,10 @@ export default class extends Controller {
     "chatRecipientInput",
     "chatBodyInput",
     "branchNameInput",
-    "roundtripSyncReadout"
+    "roundtripSyncReadout",
+    "crdtNodeIdInput",
+    "noteTuningSelect",
+    "noteContentInput"
   ]
 
   initialize() {
@@ -29,6 +30,170 @@ export default class extends Controller {
     this.activeTool = "chat"
     this.activeChatSubmode = "project_room"
     this.activeDmRecipient = "aria_mastering"
+    this.noteDebounceTimer = null
+    this.noteCrdtState = { state_jsonb: { hlc: {} }, settings_jsonb: {} }
+  }
+
+  connect() {
+    this.boundCrdtReady = () => this.syncHiddenNodeInputs()
+    this.boundRemoteDelta = (e) => this.onRemoteCrdtDelta(e.detail)
+    this.boundBranchSwitched = (e) => this.onRemoteBranchSwitched(e.detail)
+    this.boundChatMessage = (e) => this.onRemoteChatMessage(e.detail)
+
+    this.element.addEventListener("crdt:ready", this.boundCrdtReady)
+    this.element.addEventListener("crdt:remote-delta", this.boundRemoteDelta)
+    this.element.addEventListener("crdt:branch-switched", this.boundBranchSwitched)
+    this.element.addEventListener("crdt:chat-message", this.boundChatMessage)
+    this.syncHiddenNodeInputs()
+  }
+
+  disconnect() {
+    this.element.removeEventListener("crdt:ready", this.boundCrdtReady)
+    this.element.removeEventListener("crdt:remote-delta", this.boundRemoteDelta)
+    this.element.removeEventListener("crdt:branch-switched", this.boundBranchSwitched)
+    this.element.removeEventListener("crdt:chat-message", this.boundChatMessage)
+    if (this.noteDebounceTimer) clearTimeout(this.noteDebounceTimer)
+  }
+
+  syncHiddenNodeInputs() {
+    const nodeId = this.element.dataset.crdtNodeId || ""
+    this.crdtNodeIdInputTargets.forEach((input) => {
+      input.value = nodeId
+    })
+  }
+
+  attachCrdtMetadata() {
+    this.syncHiddenNodeInputs()
+  }
+
+  onNoteInput() {
+    if (this.noteDebounceTimer) clearTimeout(this.noteDebounceTimer)
+    this.noteDebounceTimer = setTimeout(() => {
+      const content = this.hasNoteContentInputTarget ? this.noteContentInputTarget.value : ""
+      const tuningHz = this.hasNoteTuningSelectTarget ? this.noteTuningSelectTarget.value : "440 Hz"
+      const savedLabel = new Date().toISOString().slice(11, 19) + " UTC"
+      const patch = {
+        studio_note: {
+          content,
+          tuning_hz: tuningHz,
+          saved_at_label: savedLabel
+        }
+      }
+
+      let assignedHlc = null
+      this.element.dispatchEvent(
+        new CustomEvent("crdt:local-change", {
+          detail: {
+            entity_type: "Project",
+            entity_uuid: this.element.dataset.crdtSyncProjectUuidValue,
+            entity_id: Number(this.element.dataset.crdtSyncProjectIdValue) || undefined,
+            action: "update",
+            changes: { settings_jsonb: patch },
+            onHlcAssigned: (hlc) => {
+              assignedHlc = hlc
+            }
+          }
+        })
+      )
+      if (assignedHlc) {
+        HybridLogicalClock.recordJsonbWatermarks(this.noteCrdtState, "settings_jsonb", patch, assignedHlc, "local")
+      }
+      const statusEl = document.getElementById("studio_note_save_status")
+      if (statusEl) {
+        statusEl.textContent = `⚡ Auto-synced (${tuningHz}) · ${savedLabel}`
+      }
+    }, 220)
+  }
+
+  onRemoteCrdtDelta(data) {
+    if (!data || !data.applied || data.entity_type !== "Project") return
+    const settings = data.applied_changes?.settings_jsonb
+    if (!settings || !settings.studio_note) return
+
+    const accepted = HybridLogicalClock.mergeJsonbField(
+      this.noteCrdtState,
+      "settings_jsonb",
+      { studio_note: settings.studio_note },
+      data.hlc,
+      data.actor || "peer"
+    )
+    const note = accepted.studio_note
+    if (!note) return
+
+    if (typeof note.content === "string" && this.hasNoteContentInputTarget && this.noteContentInputTarget.value !== note.content) {
+      this.noteContentInputTarget.value = note.content
+    }
+    if (note.tuning_hz && this.hasNoteTuningSelectTarget && this.noteTuningSelectTarget.value !== note.tuning_hz) {
+      this.noteTuningSelectTarget.value = note.tuning_hz
+    }
+    const statusEl = document.getElementById("studio_note_save_status")
+    if (statusEl) {
+      statusEl.textContent = `⚡ Synced @${data.actor || "peer"} (${note.tuning_hz || "440 Hz"})`
+    }
+  }
+
+  onRemoteBranchSwitched(data) {
+    const branch = data?.branch
+    if (!branch) return
+
+    const topLabel = document.getElementById("top_bar_crdt_status_label")
+    if (topLabel && branch.name) {
+      topLabel.textContent = `CRDT · ${String(branch.name).slice(0, 18)}`
+    }
+
+    const listEl = document.getElementById("crdt_branches_list")
+    if (listEl && branch.id && !document.getElementById(`crdt_branch_${branch.id}`)) {
+      const card = document.createElement("div")
+      card.id = `crdt_branch_${branch.id}`
+      card.className = "p-3 rounded-md bg-[#121215] border border-[#222120] flex flex-col gap-1.5"
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-mono font-semibold text-[#f4f4f0] truncate">${this.escapeHtml(branch.name)}</span>
+          <span class="text-[10px] font-mono text-[#6e6a64] shrink-0">${this.escapeHtml(branch.committed_at_label || "now")}</span>
+        </div>
+        <div class="text-[10px] font-mono text-[#7c7872] truncate">
+          Yjs Delta: ${this.escapeHtml(branch.delta_vector || "")}
+        </div>
+        <form class="inline" method="post" action="/right_sidebar/branches/${branch.id}/checkout" data-turbo="true">
+          <button type="submit" data-action="click->right-sidebar#pulseCrdtCheckout"
+                  class="self-start mt-1 px-2.5 py-1 rounded bg-[#18181b] hover:bg-[#222226] border border-[#2e2c29] text-[11px] font-mono text-[#d4d0c8] transition cursor-pointer">
+            Merge / Checkout Delta
+          </button>
+        </form>
+      `
+      listEl.prepend(card)
+    }
+
+    const notice = document.getElementById("crdt_checkout_notice")
+    if (notice) {
+      notice.className = "px-2.5 py-1.5 rounded bg-[#0d2822] border border-[#115e59] text-[10px] font-mono text-[#2dd4bf]"
+      notice.textContent = `⚡ Synced CRDT branch: ${branch.name}`
+    }
+    this.pulseCrdtCheckout()
+  }
+
+  onRemoteChatMessage(data) {
+    const msg = data?.message
+    if (!msg || !this.hasChatMessagesListTarget) return
+    if (msg.id && document.getElementById(`studio_chat_message_${msg.id}`)) return
+
+    const card = document.createElement("div")
+    if (msg.id) card.id = `studio_chat_message_${msg.id}`
+    card.dataset.roomType = msg.room_type || "project_room"
+    card.dataset.recipient = msg.recipient_handle || ""
+    card.className = "p-2.5 rounded-md bg-[#121215] border border-[#222120] flex flex-col gap-1"
+    card.innerHTML = `
+      <div class="flex items-center justify-between">
+        <span class="text-[11px] font-semibold text-[#f3be7a]">${this.escapeHtml(msg.sender_name)}</span>
+        <span class="text-[10px] font-mono text-[#6e6a64]">${this.escapeHtml(msg.sent_at_label || "now")}</span>
+      </div>
+      <div class="text-[11px] leading-relaxed text-[#d4d0c8]">
+        ${this.escapeHtml(msg.body)}
+      </div>
+    `
+    this.chatMessagesListTarget.appendChild(card)
+    this.filterChatMessages()
+    this.chatMessagesListTarget.scrollTop = this.chatMessagesListTarget.scrollHeight
   }
 
   toggleDock() {
@@ -42,7 +207,6 @@ export default class extends Controller {
     if (!selectedTool) return
 
     if (this.isDockedOpen && this.activeTool === selectedTool) {
-      // Clicking the already-active tool stays open or ensures it is visible
       this.applyActiveTool(selectedTool)
     } else {
       this.activeTool = selectedTool
@@ -202,5 +366,12 @@ export default class extends Controller {
       window.history.replaceState(window.history.state, "", "/")
     }
   }
-}
 
+  escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+  }
+}

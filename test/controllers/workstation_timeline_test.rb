@@ -170,4 +170,47 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     other_clip = other_tracks.find { |t| t["id"] == target_track.id }["clips"].first
     assert_nil other_clip["url"]
   end
+
+  test "timeline updates write per-field CRDT HLC watermarks and reject stale concurrent overwrites" do
+    get workstation_url
+    assert_response :success
+    project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
+    track = project.tracks.order(:position, :id).first
+
+    # Peer A updates BPM and track clips at t=6000
+    patch workstation_timeline_url, params: {
+      hlc: "1762809600000-0002-node_a",
+      client_node_id: "node_a",
+      timeline: {
+        bpm: 136,
+        loop_enabled: false,
+        tracks: [
+          {
+            id: track.id,
+            clips: [ { id: "c_fresh", title: "Fresh Clip", kind: "audio", start_bar: 2.0, length_bars: 2.0 } ]
+          }
+        ]
+      }
+    }, as: :json
+    assert_response :success
+
+    # Peer B sends an older HLC trying to revert BPM=120 while updating sibling snap_enabled=false
+    patch workstation_timeline_url, params: {
+      hlc: "1762809550000-0001-node_b",
+      client_node_id: "node_b",
+      timeline: {
+        bpm: 120,
+        snap_enabled: false
+      }
+    }, as: :json
+    assert_response :success
+
+    project.reload
+    track.reload
+    assert_in_delta 136.0, project.bpm.to_f, 0.01
+    assert_equal false, project.settings_jsonb.dig("timeline", "loop_enabled")
+    assert_equal false, project.settings_jsonb.dig("timeline", "snap_enabled")
+    assert_equal "1762809600000-0002-node_a", project.state_jsonb.dig("hlc", "bpm")
+    assert_equal "1762809600000-0002-node_a", track.state_jsonb.dig("hlc", "input_routing_jsonb.clips")
+  end
 end

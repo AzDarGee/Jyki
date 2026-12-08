@@ -1,8 +1,9 @@
 import { Controller } from "@hotwired/stimulus"
+import { HybridLogicalClock } from "lib/crdt_clock"
 
 // Hardware-accelerated 6-Lane Phase-Locked Parallel Beatgrid Renderer
 // Renders Decks A–F in parallel swimlanes with beat-grid ticks, downbeat transient spikes,
-// dashed zero-crossing centerlines, and smooth right-to-left scrolling across the center red playhead.
+// dashed zero-crossing centerlines, smooth right-to-left scrolling, and real-time CRDT sync.
 export default class extends Controller {
   static targets = [
     "canvas",
@@ -33,16 +34,22 @@ export default class extends Controller {
       { id: "F", baseBpm: 64.0, bpm: 64.0, targetBpm: 64.0, halftime: true, phase: 0.0, targetPhase: 0.0, playing: false, synced: false, master: false, color: "#b58952", spikeColor: "#d4a76a", seed: 7.4 }
     ]
     this.syncingAnimation = false
+    this.crdtHost = null
+    this.crdtDjState = { state_jsonb: { hlc: {} }, settings_jsonb: { dj: {} } }
   }
 
   connect() {
     this.isReady = true
+    this.crdtHost = this.element.closest("[data-controller*='crdt-sync']")
     this.boundResize = this.resizeAndRender.bind(this)
     this.boundThemeChanged = this.renderFrame.bind(this)
     this.boundDeckChange = this.onDeckStateChanged.bind(this)
     this.boundMasterHandoff = this.onMasterHandoff.bind(this)
     this.boundDeckNudge = this.onDeckNudge.bind(this)
     this.boundDeckCue = this.onDeckCue.bind(this)
+    this.boundDeckMixer = this.onDeckMixerChanged.bind(this)
+    this.boundCrdtDelta = (e) => this.onCrdtRemoteDelta(e.detail)
+    this.boundCrdtTelemetry = (e) => this.onCrdtRemoteTelemetry(e.detail)
 
     window.addEventListener("resize", this.boundResize)
     window.addEventListener("workstation:theme-changed", this.boundThemeChanged)
@@ -50,6 +57,11 @@ export default class extends Controller {
     this.element.addEventListener("dj-deck:master-handoff", this.boundMasterHandoff)
     this.element.addEventListener("dj-deck:nudge", this.boundDeckNudge)
     this.element.addEventListener("dj-deck:cue", this.boundDeckCue)
+    this.element.addEventListener("dj-deck:mixer-changed", this.boundDeckMixer)
+    if (this.crdtHost) {
+      this.crdtHost.addEventListener("crdt:remote-delta", this.boundCrdtDelta)
+      this.crdtHost.addEventListener("crdt:remote-telemetry", this.boundCrdtTelemetry)
+    }
 
     if (typeof ResizeObserver !== "undefined" && this.hasCanvasTarget) {
       this.resizeObserver = new ResizeObserver(() => this.resizeAndRender())
@@ -68,8 +80,44 @@ export default class extends Controller {
     this.element.removeEventListener("dj-deck:master-handoff", this.boundMasterHandoff)
     this.element.removeEventListener("dj-deck:nudge", this.boundDeckNudge)
     this.element.removeEventListener("dj-deck:cue", this.boundDeckCue)
+    this.element.removeEventListener("dj-deck:mixer-changed", this.boundDeckMixer)
+    if (this.crdtHost) {
+      this.crdtHost.removeEventListener("crdt:remote-delta", this.boundCrdtDelta)
+      this.crdtHost.removeEventListener("crdt:remote-telemetry", this.boundCrdtTelemetry)
+    }
     if (this.resizeObserver) this.resizeObserver.disconnect()
     if (this.rafId) cancelAnimationFrame(this.rafId)
+  }
+
+  emitDjCrdtPatch(djPatch) {
+    if (!this.crdtHost || !djPatch) return
+    let assignedHlc = null
+    this.crdtHost.dispatchEvent(
+      new CustomEvent("crdt:local-change", {
+        detail: {
+          entity_type: "Project",
+          entity_uuid: this.crdtHost.dataset.crdtSyncProjectUuidValue,
+          entity_id: Number(this.crdtHost.dataset.crdtSyncProjectIdValue) || undefined,
+          action: "update",
+          changes: { settings_jsonb: { dj: djPatch } },
+          onHlcAssigned: (hlc) => {
+            assignedHlc = hlc
+          }
+        }
+      })
+    )
+    if (assignedHlc) {
+      HybridLogicalClock.recordJsonbWatermarks(this.crdtDjState, "settings_jsonb", { dj: djPatch }, assignedHlc, "local")
+    }
+  }
+
+  emitDjTelemetry(djState, immediate = false) {
+    if (!this.crdtHost) return
+    this.crdtHost.dispatchEvent(
+      new CustomEvent("crdt:local-telemetry", {
+        detail: { immediate, dj_state: djState }
+      })
+    )
   }
 
   playingValueChanged() {
@@ -78,8 +126,8 @@ export default class extends Controller {
     this.renderFrame()
   }
 
-  toggleQuantize() {
-    this.quantizeValue = !this.quantizeValue
+  toggleQuantize(_event, { remote = false, forceValue = null } = {}) {
+    this.quantizeValue = forceValue !== null ? Boolean(forceValue) : !this.quantizeValue
     if (this.hasQuantizeButtonTarget) {
       this.quantizeButtonTarget.setAttribute("aria-pressed", String(this.quantizeValue))
       this.quantizeButtonTarget.textContent = this.quantizeValue ? "QUANTIZE ON" : "QUANTIZE OFF"
@@ -87,10 +135,13 @@ export default class extends Controller {
         ? "px-2.5 py-1 text-xs font-mono rounded border border-[#5c3d1e] bg-[#1f160e] text-[#e5a952] cursor-pointer transition-colors"
         : "px-2.5 py-1 text-xs font-mono rounded border border-[#2a2826] bg-[#141312] text-[#8e8a83] cursor-pointer transition-colors"
     }
+    if (!remote) {
+      this.emitDjCrdtPatch({ quantize: this.quantizeValue })
+    }
   }
 
   // Smoothly beatmatches & phase-locks all 6 decks to Master Deck A (128.00 BPM, Deck F at 64.00 BPM half-time)
-  syncAllToMaster() {
+  syncAllToMaster(_event, { remote = false } = {}) {
     const masterLane = this.lanes.find((l) => l.id === this.masterDeckValue) || this.lanes[0]
     const masterEffectiveBpm = masterLane.halftime ? masterLane.bpm * 2 : masterLane.bpm
     this.masterBpmValue = masterEffectiveBpm
@@ -122,10 +173,18 @@ export default class extends Controller {
         })
       )
     })
+
+    if (!remote) {
+      this.emitDjCrdtPatch({
+        master_deck: this.masterDeckValue,
+        master_bpm: masterEffectiveBpm,
+        sync_all_ts: Date.now()
+      })
+    }
   }
 
   onDeckStateChanged(event) {
-    const { letter, bpm, playing, synced } = event.detail || {}
+    const { letter, bpm, playing, synced, remote } = event.detail || {}
     const lane = this.lanes.find((l) => l.id === letter)
     if (!lane) return
 
@@ -140,10 +199,16 @@ export default class extends Controller {
     if (typeof playing === "boolean") lane.playing = playing
     if (typeof synced === "boolean") lane.synced = synced
     this.renderFrame()
+
+    if (!remote) {
+      this.emitDjCrdtPatch({
+        decks: { [letter]: { bpm: lane.bpm, playing: lane.playing, synced: lane.synced } }
+      })
+    }
   }
 
   onMasterHandoff(event) {
-    const { letter, bpm, halftime } = event.detail || {}
+    const { letter, bpm, halftime, remote } = event.detail || {}
     if (!letter) return
 
     this.masterDeckValue = letter
@@ -169,24 +234,101 @@ export default class extends Controller {
 
     this.updateHeaderReadout()
     this.renderFrame()
+
+    if (!remote) {
+      this.emitDjCrdtPatch({ master_deck: letter, master_bpm: this.masterBpmValue })
+    }
   }
 
   onDeckNudge(event) {
-    const { letter, direction } = event.detail || {}
+    const { letter, direction, remote } = event.detail || {}
     const lane = this.lanes.find((l) => l.id === letter)
     if (!lane) return
     lane.phase += (direction || 1) * 12
     lane.targetPhase = lane.phase
     this.renderFrame()
+    if (!remote) {
+      this.emitDjTelemetry({ nudge: { letter, direction } }, true)
+    }
   }
 
   onDeckCue(event) {
-    const { letter, cue } = event.detail || {}
+    const { letter, cue, remote } = event.detail || {}
     const lane = this.lanes.find((l) => l.id === letter)
     if (!lane) return
     lane.phase = (Number(cue) - 1) * 148
     lane.targetPhase = lane.phase
     this.renderFrame()
+    if (!remote) {
+      this.emitDjTelemetry({ cue: { letter, cue: Number(cue) } }, true)
+    }
+  }
+
+  onDeckMixerChanged(event) {
+    const { letter, param, value, remote } = event.detail || {}
+    if (!letter || !param || remote) return
+    this.emitDjCrdtPatch({ decks: { [letter]: { [param]: value } } })
+  }
+
+  onCrdtRemoteTelemetry(data) {
+    const dj = data?.dj_state
+    if (!dj) return
+    if (dj.nudge?.letter) {
+      this.onDeckNudge({ detail: { ...dj.nudge, remote: true } })
+    }
+    if (dj.cue?.letter) {
+      this.onDeckCue({ detail: { ...dj.cue, remote: true } })
+    }
+    if (typeof dj.scrub_dx === "number") {
+      this.lanes.forEach((lane) => {
+        lane.phase -= dj.scrub_dx * 1.25
+        lane.targetPhase = lane.phase
+      })
+      this.renderFrame()
+    }
+  }
+
+  onCrdtRemoteDelta(data) {
+    if (!data || !data.applied || data.entity_type !== "Project") return
+    const incomingDj = data.applied_changes?.settings_jsonb?.dj
+    if (!incomingDj || !HybridLogicalClock.isPlainObject(incomingDj)) return
+
+    const accepted = HybridLogicalClock.mergeJsonbField(
+      this.crdtDjState,
+      "settings_jsonb",
+      { dj: incomingDj },
+      data.hlc,
+      data.actor || "peer"
+    )
+    const dj = accepted.dj || {}
+
+    if (typeof dj.quantize === "boolean") {
+      this.toggleQuantize(null, { remote: true, forceValue: dj.quantize })
+    }
+    if (dj.master_deck) {
+      const lane = this.lanes.find((l) => l.id === dj.master_deck)
+      if (lane) {
+        this.onMasterHandoff({
+          detail: {
+            letter: dj.master_deck,
+            bpm: Number(dj.master_bpm) || lane.bpm,
+            halftime: lane.halftime,
+            remote: true
+          }
+        })
+      }
+    }
+    if (dj.sync_all_ts) {
+      this.syncAllToMaster(null, { remote: true })
+    }
+    if (dj.decks && HybridLogicalClock.isPlainObject(dj.decks)) {
+      Object.entries(dj.decks).forEach(([ letter, patch ]) => {
+        const deckEl = this.element.querySelector(`[data-controller='dj-deck'][data-dj-deck-letter-value='${letter}']`)
+        if (deckEl) {
+          deckEl.dispatchEvent(new CustomEvent("dj-beatgrid:remote-deck-patch", { detail: patch }))
+        }
+      })
+    }
   }
 
   updateHeaderReadout() {
@@ -208,6 +350,7 @@ export default class extends Controller {
       lane.phase -= dx * 1.25
       lane.targetPhase = lane.phase
     })
+    this.emitDjTelemetry({ scrub_dx: dx })
     this.renderFrame()
   }
 

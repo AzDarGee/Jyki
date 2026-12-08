@@ -98,7 +98,15 @@ class StudioAuthController < ApplicationController
     @collaborator.role = collab_params[:role].to_s.upcase.presence || "EDITOR"
     @collaborator.external_user_id = "usr_#{clean_handle}"
     @collaborator.added_at_label = "Added #{Time.current.utc.strftime('%H:%M')} UTC"
-    @collaborator.save
+    if @collaborator.save
+      Project.find_each do |proj|
+        StudioSyncChannel.broadcast_collaborator_added(
+          proj,
+          @collaborator,
+          origin_node_id: params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
+        )
+      end
+    end
 
     respond_to do |format|
       format.turbo_stream do
@@ -120,7 +128,18 @@ class StudioAuthController < ApplicationController
   def destroy_collaborator
     @collaborator = ProjectCollaborator.find_by(id: params[:id])
     dom_target = @collaborator ? ActionView::RecordIdentifier.dom_id(@collaborator) : nil
-    @collaborator&.destroy
+    collab_id = @collaborator&.id
+    collab_username = @collaborator&.username
+    if @collaborator&.destroy
+      Project.find_each do |proj|
+        StudioSyncChannel.broadcast_collaborator_removed(
+          proj,
+          collaborator_id: collab_id,
+          username: collab_username,
+          origin_node_id: params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
+        )
+      end
+    end
 
     respond_to do |format|
       format.turbo_stream do
@@ -134,4 +153,3 @@ class StudioAuthController < ApplicationController
     end
   end
 end
-

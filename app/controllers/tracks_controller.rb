@@ -42,7 +42,7 @@ class TracksController < ApplicationController
         hlc: incoming_hlc
       }
     )
-    StudioSyncChannel.broadcast_delta_ack(@project, result)
+    StudioSyncChannel.broadcast_delta_ack(@project, result) if result[:applied]
     payload = result[:serialized_entity]
 
     respond_to do |format|
@@ -105,7 +105,7 @@ class TracksController < ApplicationController
         hlc: incoming_hlc
       }
     )
-    StudioSyncChannel.broadcast_delta_ack(project, result)
+    StudioSyncChannel.broadcast_delta_ack(project, result) if result[:applied]
 
     respond_to do |format|
       format.json { render json: { ok: true, id: track_id, uuid: track_uuid, crdt: result } }
@@ -135,7 +135,9 @@ class TracksController < ApplicationController
         :muted,
         :soloed,
         :armed,
-        :parent_bus_track_id
+        :parent_bus_track_id,
+        { input_routing_jsonb: {} },
+        { fx_chain_jsonb: [] }
       ]
 
       if params[:track].present?

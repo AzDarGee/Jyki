@@ -208,6 +208,177 @@ class CrdtSyncEngineTest < ActiveSupport::TestCase
     assert payload[:collaborators].any?
     assert payload[:chat_messages].any?
     assert payload[:tracks].first[:state_jsonb].is_a?(Hash)
+    assert payload[:tracks].first[:input_routing_jsonb].is_a?(Hash)
     assert payload[:tracks].first[:clips].first[:state_jsonb].is_a?(Hash)
+  end
+
+  test "merges nested JSONB keys independently via per-leaf HLC watermarks without clobbering siblings" do
+    # Peer A updates timeline loop_enabled at t=5000
+    res_a = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_timeline_loop",
+        origin_node_id: "node_a",
+        actor: "aria",
+        entity_type: "Project",
+        entity_uuid: @project.uuid,
+        action: "update",
+        changes: {
+          "settings_jsonb" => {
+            "timeline" => { "loop_enabled" => false, "snap_enabled" => false }
+          }
+        },
+        hlc: "1762809150000-000a-node_a"
+      }
+    )
+    assert res_a[:applied]
+
+    # Peer B updates sibling studio_note and timeline.metronome_enabled with an OLDER HLC (out-of-order)
+    res_b = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_note_and_metro",
+        origin_node_id: "node_b",
+        actor: "devon",
+        entity_type: "Project",
+        entity_uuid: @project.uuid,
+        action: "update",
+        changes: {
+          "settings_jsonb" => {
+            "timeline" => { "metronome_enabled" => true, "loop_enabled" => true },
+            "studio_note" => { "content" => "Lock 808 sub phase", "tuning_hz" => "432 Hz" }
+          }
+        },
+        hlc: "1762809149000-0009-node_b"
+      }
+    )
+    assert res_b[:applied]
+    assert_includes res_b[:rejected_fields], "settings_jsonb.timeline.loop_enabled"
+
+    @project.reload
+    # Peer A's newer loop_enabled=false wins over Peer B's stale loop_enabled=true
+    assert_equal false, @project.settings_jsonb.dig("timeline", "loop_enabled")
+    assert_equal false, @project.settings_jsonb.dig("timeline", "snap_enabled")
+    # Peer B's sibling keys merged cleanly despite older HLC
+    assert_equal true, @project.settings_jsonb.dig("timeline", "metronome_enabled")
+    assert_equal "Lock 808 sub phase", @project.settings_jsonb.dig("studio_note", "content")
+    assert_equal "432 Hz", @project.settings_jsonb.dig("studio_note", "tuning_hz")
+
+    # Concurrent edits to Track input_routing_jsonb: Peer A toggles NR while Peer B edits clips
+    tr_a = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_track_nr",
+        origin_node_id: "node_a",
+        actor: "aria",
+        entity_type: "Track",
+        entity_uuid: @track.uuid,
+        action: "update",
+        changes: { "input_routing_jsonb" => { "nr" => false } },
+        hlc: "1762809160000-000a-node_a"
+      }
+    )
+    assert tr_a[:applied]
+
+    tr_b = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_track_clips",
+        origin_node_id: "node_b",
+        actor: "devon",
+        entity_type: "Track",
+        entity_uuid: @track.uuid,
+        action: "update",
+        changes: {
+          "input_routing_jsonb" => {
+            "clips" => [
+              {
+                "id" => "clip_crdt_1",
+                "title" => "Sub Stem",
+                "kind" => "audio",
+                "start_bar" => 2.5,
+                "length_bars" => 2.0,
+                "url" => "https://evil.example.com/bad.wav"
+              }
+            ]
+          }
+        },
+        hlc: "1762809155000-0001-node_b"
+      }
+    )
+    assert tr_b[:applied]
+
+    @track.reload
+    assert_equal false, @track.input_routing_jsonb["nr"]
+    assert_equal 1, @track.input_routing_jsonb["clips"].size
+    assert_equal "clip_crdt_1", @track.input_routing_jsonb["clips"].first["id"]
+    assert_nil @track.input_routing_jsonb["clips"].first["url"], "Non-ActiveStorage URLs must be stripped in CRDT deltas"
+  end
+
+  test "idempotently handles duplicate create and delete deltas with same HLC" do
+    track_uuid = SecureRandom.uuid
+    hlc = "1762809170000-0001-node_a"
+
+    first = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_create_1",
+        origin_node_id: "node_a",
+        actor: "aria",
+        entity_type: "Track",
+        entity_uuid: track_uuid,
+        action: "create",
+        changes: { "name" => "CRDT Lead", "track_type" => "midi" },
+        hlc: hlc
+      }
+    )
+    assert first[:applied]
+
+    second = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_create_1",
+        origin_node_id: "node_a",
+        actor: "aria",
+        entity_type: "Track",
+        entity_uuid: track_uuid,
+        action: "create",
+        changes: { "name" => "CRDT Lead", "track_type" => "midi" },
+        hlc: hlc
+      }
+    )
+    assert second[:ok]
+    assert_not second[:applied]
+    assert_equal first[:entity_id], second[:entity_id]
+
+    del_hlc = "1762809180000-0001-node_a"
+    del1 = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_del_1",
+        origin_node_id: "node_a",
+        actor: "aria",
+        entity_type: "Track",
+        entity_uuid: track_uuid,
+        action: "delete",
+        hlc: del_hlc
+      }
+    )
+    assert del1[:applied]
+
+    del2 = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_del_1",
+        origin_node_id: "node_a",
+        actor: "aria",
+        entity_type: "Track",
+        entity_uuid: track_uuid,
+        action: "delete",
+        hlc: del_hlc
+      }
+    )
+    assert del2[:ok]
+    assert_not del2[:applied]
   end
 end

@@ -1183,7 +1183,9 @@ export default class extends Controller {
     async ensureAudioEngine() {
         if (!this.audioCtx) {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext
-            this.audioCtx = new AudioContextClass({ latencyHint: "interactive", sampleRate: 48000 })
+            this.audioCtx = window.JykiMasterBus
+                ? window.JykiMasterBus.ensureContext()
+                : new AudioContextClass({ latencyHint: "interactive", sampleRate: 48000 })
 
             const blob = new Blob([SAANSKARA_WORKLET_SOURCE], { type: "application/javascript" })
             const workletUrl = URL.createObjectURL(blob)
@@ -1195,7 +1197,11 @@ export default class extends Controller {
                     numberOfOutputs: 1,
                     outputChannelCount: [2]
                 })
-                this.workletNode.connect(this.audioCtx.destination)
+                if (window.JykiMasterBus) {
+                    window.JykiMasterBus.connectNode(this.workletNode)
+                } else {
+                    this.workletNode.connect(this.audioCtx.destination)
+                }
                 this.workletNode.port.onmessage = (e) => {
                     if (e.data?.type === "wav_chunk" && this.isRecordingWav) {
                         this.wavChunks.push(e.data.samples)

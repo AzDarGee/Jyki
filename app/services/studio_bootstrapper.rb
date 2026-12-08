@@ -245,6 +245,7 @@ class StudioBootstrapper
         soloed: track.soloed,
         armed: track.armed,
         fx_chain: track.fx_chain_jsonb || [],
+        input_routing_jsonb: track.input_routing_jsonb || {},
         state_jsonb: track.state_jsonb || {},
         detected_bpm: detected_bpm.round(2),
         detected_key: detected_key,

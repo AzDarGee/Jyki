@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 class RightSidebarController < ApplicationController
-  # POST /studio_chat_messages — Append new project room or DM message via Turbo Stream + Solid Cable
+  # POST /studio_chat_messages — Append new project room or DM message via Turbo Stream + Solid Cable + StudioSyncChannel
   def create_message
     msg_params = params.expect(chat_message: [ :body, :room_type, :recipient_handle, :sender_name ])
     sender_display = if current_user.present?
@@ -19,9 +19,19 @@ class RightSidebarController < ApplicationController
       sent_at_label: Time.current.utc.strftime("%H:%M")
     )
 
+    saved = @message.save
+    if saved
+      project = resolve_active_project
+      StudioSyncChannel.broadcast_chat_message(
+        project,
+        @message,
+        origin_node_id: extract_client_node_id
+      ) if project
+    end
+
     respond_to do |format|
       format.turbo_stream do
-        if @message.save
+        if saved
           render turbo_stream: turbo_stream.append(
             "jyki_chat_messages",
             partial: "workstation/sidebar/chat_message",
@@ -35,7 +45,7 @@ class RightSidebarController < ApplicationController
     end
   end
 
-  # POST /right_sidebar/branches — Commit new Yjs CRDT branch snapshot via Turbo Stream
+  # POST /right_sidebar/branches — Commit new CRDT branch snapshot via Turbo Stream + StudioSyncChannel
   def commit_branch
     branch_params = params.expect(crdt_branch: [ :name ])
     clean_name = branch_params[:name].to_s.strip
@@ -48,9 +58,24 @@ class RightSidebarController < ApplicationController
       committed_at_label: "#{Time.current.utc.strftime('%H:%M')} UTC"
     )
 
+    saved = @branch.save
+    if saved
+      project = resolve_active_project
+      if project
+        project.update_column(:crdt_branch_id, @branch.id)
+        StudioSyncChannel.broadcast_branch_switched(
+          project,
+          @branch,
+          origin_node_id: extract_client_node_id,
+          actor: current_user&.username.presence || "producer",
+          hlc: extract_incoming_hlc
+        )
+      end
+    end
+
     respond_to do |format|
       format.turbo_stream do
-        if @branch.save
+        if saved
           render turbo_stream: [
             turbo_stream.prepend(
               "crdt_branches_list",
@@ -70,10 +95,24 @@ class RightSidebarController < ApplicationController
     end
   end
 
-  # POST /right_sidebar/branches/:id/checkout — Checkout / Merge Yjs delta vector onto DAW timeline
+  # POST /right_sidebar/branches/:id/checkout — Checkout / Merge CRDT delta vector onto DAW timeline
   def checkout_branch
     @branch = CrdtBranch.find_by(id: params[:id])
     branch_label = @branch ? @branch.name : "main (master-bus-locked)"
+
+    if @branch
+      project = resolve_active_project
+      if project
+        project.update_column(:crdt_branch_id, @branch.id)
+        StudioSyncChannel.broadcast_branch_switched(
+          project,
+          @branch,
+          origin_node_id: extract_client_node_id,
+          actor: current_user&.username.presence || "producer",
+          hlc: extract_incoming_hlc
+        )
+      end
+    end
 
     respond_to do |format|
       format.turbo_stream do
@@ -109,20 +148,72 @@ class RightSidebarController < ApplicationController
     end
   end
 
-  # POST /right_sidebar/save_note — Save Studio Scratchpad & Patch Notes via Turbo Stream
+  # POST /right_sidebar/save_note — Persist Studio Scratchpad & Patch Notes via CRDT + Broadcast
   def save_note
     note_params = params.expect(studio_note: [ :content, :tuning_hz ])
+    tuning_hz = note_params[:tuning_hz].presence || "440 Hz"
+    content = note_params[:content].to_s
     saved_time = Time.current.utc.strftime("%H:%M:%S UTC")
+
+    project = resolve_active_project
+    if project
+      origin_node = extract_client_node_id
+      result = CrdtSyncEngine.apply_delta!(
+        project,
+        {
+          op_id: params[:op_id],
+          origin_node_id: origin_node,
+          actor: current_user&.username.presence || "producer",
+          entity_type: "Project",
+          entity_uuid: project.uuid,
+          action: "update",
+          changes: {
+            "settings_jsonb" => {
+              "studio_note" => {
+                "content" => content,
+                "tuning_hz" => tuning_hz,
+                "saved_at_label" => saved_time
+              }
+            }
+          },
+          hlc: extract_incoming_hlc(origin_node)
+        }
+      )
+      StudioSyncChannel.broadcast_delta_ack(project, result) if result[:applied]
+    end
 
     respond_to do |format|
       format.turbo_stream do
         render turbo_stream: turbo_stream.update(
           "studio_note_save_status",
-          "✔ Saved (#{note_params[:tuning_hz].presence || '440 Hz'}) · #{saved_time}"
+          "✔ Saved (#{tuning_hz}) · #{saved_time}"
         )
       end
+      format.json { render json: { ok: true, tuning_hz: tuning_hz, saved_at: saved_time } }
       format.html { redirect_to root_path }
     end
   end
-end
 
+  private
+
+    def resolve_active_project
+      if params[:project_uuid].present?
+        found = Project.find_by(uuid: params[:project_uuid])
+        return found if found
+      end
+      if params[:project_id].present?
+        found = Project.find_by(id: params[:project_id])
+        return found if found
+      end
+
+      Project.find_by(name: WorkstationController::WORKSTATION_PROJECT_NAME) || Project.order(:id).first
+    end
+
+    def extract_client_node_id
+      params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
+    end
+
+    def extract_incoming_hlc(origin_node = extract_client_node_id)
+      params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)
+    end
+end

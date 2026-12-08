@@ -1,4 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
+import { HybridLogicalClock } from "lib/crdt_clock"
+import { getJykiMasterBus } from "lib/master_audio_bus"
 
 // Manages the Jaku SPA shell: Create/DJ modes, Ideas/Song submodes,
 // Transport clock, Master Meter oscilloscope, Sound Browser filtering,
@@ -29,11 +31,13 @@ export default class extends Controller {
     "aiLabPanel", "aiRailButton", "aiModeButton", "aiPromptInput", "aiRunButton", "aiRunLabel", "aiResponseBox",
     "micStatusLabel", "micTranscribeButton", "micButtonLabel",
     "mixerDrawer",
-    "masterMeterCanvas", "meterBarL", "meterBarR", "lufsReadout"
+    "masterMeterCanvas", "meterModeButton","meterBarL", "meterBarR", "lufsReadout"
   ]
 
   static values = {
     theme: { type: String, default: "midnight" },
+    projectUuid: { type: String, default: "" },
+    projectId: { type: Number, default: 0 },
     mode: { type: String, default: "create" },
     submode: { type: String, default: "song" },
     libraryTab: { type: String, default: "library" },
@@ -78,29 +82,93 @@ export default class extends Controller {
     this.micRecording = false
     this.activeDragPayload = null
     this.activeTimelineTool = "select"
+    this.clientNodeId = this.element.dataset.crdtNodeId || null
+    this.crdtProjectState = { state_jsonb: { hlc: {} }, settings_jsonb: {} }
 
+    this.boundCrdtReady = (e) => {
+      if (e.detail?.nodeId) this.clientNodeId = e.detail.nodeId
+    }
+    this.boundCrdtPinged = (e) => this.onCrdtPinged(e.detail)
+    this.boundRemoteCrdtDelta = (e) => this.onRemoteCrdtDelta(e.detail)
+    this.boundRemoteCrdtTelemetry = (e) => this.onRemoteCrdtTelemetry(e.detail)
+    this.boundTimelineRemoteConfig = (e) => this.onTimelineRemoteConfig(e.detail)
     this.boundTimelineTick = this.onTimelineTick.bind(this)
     this.boundRendererStatus = this.onRendererStatus.bind(this)
     this.boundTimelineScrolled = this.onTimelineScrolled.bind(this)
     this.boundTimelineZoomChanged = this.onTimelineZoomChanged.bind(this)
     this.boundTimelineHistoryChanged = this.onTimelineHistoryChanged.bind(this)
+    this.element.addEventListener("crdt:ready", this.boundCrdtReady)
+    this.element.addEventListener("crdt:pinged", this.boundCrdtPinged)
+    this.element.addEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
+    this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
+    this.element.addEventListener("daw-timeline:remote-config-updated", this.boundTimelineRemoteConfig)
     this.element.addEventListener("daw-timeline:tick", this.boundTimelineTick)
     this.element.addEventListener("daw-timeline:renderer-changed", this.boundRendererStatus)
     this.element.addEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.addEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
     this.element.addEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
 
-    this.applyTheme(this.themes[this.themeIndex].id, { persist: false })
+    this.applyTheme(this.themes[this.themeIndex].id, { persist: false, broadcast: false })
+
+    this.masterBus = getJykiMasterBus()
+    this.meterWasm = null
+    this.masterMeterMode = "wave"
+    this.fftPeakHold = new Float32Array(48)
+    this.lastMeterTickMs = performance.now()
+    this.initMasterMeterWasm()
     this.startMasterMeterLoop()
   }
 
   disconnect() {
+    this.element.removeEventListener("crdt:ready", this.boundCrdtReady)
+    this.element.removeEventListener("crdt:pinged", this.boundCrdtPinged)
+    this.element.removeEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
+    this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
+    this.element.removeEventListener("daw-timeline:remote-config-updated", this.boundTimelineRemoteConfig)
     this.element.removeEventListener("daw-timeline:tick", this.boundTimelineTick)
     this.element.removeEventListener("daw-timeline:renderer-changed", this.boundRendererStatus)
     this.element.removeEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.removeEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
     this.element.removeEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
     if (this.meterRafId) cancelAnimationFrame(this.meterRafId)
+  }
+
+  emitCrdtChange(entityType, entityMeta, action, changes, { sendViaCable = true } = {}) {
+    let assignedHlc = null
+    let assignedNodeId = null
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:local-change", {
+        detail: {
+          entity_type: entityType,
+          entity_uuid: entityMeta?.uuid || (entityType === "Project" ? this.projectUuidValue : undefined),
+          entity_id: entityMeta?.id || (entityType === "Project" ? this.projectIdValue : undefined),
+          action,
+          changes,
+          sendViaCable,
+          onHlcAssigned: (hlc, nodeId) => {
+            assignedHlc = hlc
+            assignedNodeId = nodeId
+          }
+        }
+      })
+    )
+    if (assignedNodeId) this.clientNodeId = assignedNodeId
+    if (assignedHlc && entityType === "Project" && action === "update") {
+      Object.entries(changes || {}).forEach(([ field, value ]) => {
+        if (field === "settings_jsonb" && HybridLogicalClock.isPlainObject(value)) {
+          HybridLogicalClock.recordJsonbWatermarks(this.crdtProjectState, "settings_jsonb", value, assignedHlc, this.clientNodeId || "local")
+        } else {
+          HybridLogicalClock.recordFieldWatermark(this.crdtProjectState, field, assignedHlc, this.clientNodeId || "local")
+        }
+      })
+    }
+    return { hlc: assignedHlc, nodeId: assignedNodeId || this.clientNodeId || this.element.dataset.crdtNodeId }
+  }
+
+  emitCrdtTelemetry(payload) {
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:local-telemetry", { detail: payload })
+    )
   }
 
   // Global DAW keyboard shortcuts
@@ -217,12 +285,14 @@ export default class extends Controller {
   toggleTheme() {
     this.themeIndex = (this.themeIndex + 1) % this.themes.length
     const nextTheme = this.themes[this.themeIndex]
-    this.applyTheme(nextTheme.id, { persist: true })
+    this.applyTheme(nextTheme.id, { persist: true, broadcast: true })
     this.ensureRootUrlLocked()
   }
 
-  applyTheme(themeId, { persist = true } = {}) {
-    const theme = this.themes.find((t) => t.id === themeId) || this.themes[0]
+  applyTheme(themeId, { persist = true, broadcast = false } = {}) {
+    const idx = this.themes.findIndex((t) => t.id === themeId)
+    this.themeIndex = idx >= 0 ? idx : 0
+    const theme = this.themes[this.themeIndex]
     this.themeValue = theme.id
 
     const root = document.documentElement
@@ -249,14 +319,18 @@ export default class extends Controller {
       }
     }
 
+    if (broadcast) {
+      this.emitCrdtChange("Project", null, "update", { theme_name: theme.id })
+    }
+
     const detail = { theme: theme.id, label: theme.label }
     this.element.dispatchEvent(new CustomEvent("workstation:theme-changed", { bubbles: true, detail }))
     window.dispatchEvent(new CustomEvent("workstation:theme-changed", { detail }))
   }
 
   // ZONE A: Top-Level Mode Switcher (Create <-> DJ) without URL mutation
-  switchMode(event) {
-    const selectedMode = event.currentTarget.dataset.mode
+  switchMode(event, { remote = false } = {}) {
+    const selectedMode = typeof event === "string" ? event : event?.currentTarget?.dataset?.mode
     if (!selectedMode) return
     this.modeValue = selectedMode
 
@@ -292,6 +366,11 @@ export default class extends Controller {
         }
         requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))
       }
+    }
+
+    if (!remote) {
+      const workspaceMode = selectedMode === "dj" ? "dj_6deck" : "daw"
+      this.emitCrdtChange("Project", null, "update", { workspace_mode: workspaceMode })
     }
     this.ensureRootUrlLocked()
   }
@@ -329,7 +408,7 @@ export default class extends Controller {
   }
 
   // ZONE C: Transport Play / Stop / Record
-  togglePlay() {
+  togglePlay(_event, { remote = false } = {}) {
     this.playingValue = !this.playingValue
     this.syncTransportUi()
     if (this.hasTimelineCanvasTarget) {
@@ -338,9 +417,15 @@ export default class extends Controller {
     if (this.hasDjWorkspaceTarget) {
       this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = String(this.playingValue)
     }
+    if (!remote) {
+      this.emitCrdtTelemetry({
+        immediate: true,
+        transport: { playing: this.playingValue, recording: this.recordingValue }
+      })
+    }
   }
 
-  stopTransport() {
+  stopTransport(_event, { remote = false } = {}) {
     this.playingValue = false
     this.recordingValue = false
     this.syncTransportUi()
@@ -353,9 +438,15 @@ export default class extends Controller {
     if (this.hasDjWorkspaceTarget) {
       this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = "false"
     }
+    if (!remote) {
+      this.emitCrdtTelemetry({
+        immediate: true,
+        transport: { playing: false, recording: false, playhead_bar: 1.0 }
+      })
+    }
   }
 
-  toggleRecord() {
+  toggleRecord(_event, { remote = false } = {}) {
     this.recordingValue = !this.recordingValue
     if (this.recordingValue && !this.playingValue) {
       this.playingValue = true
@@ -363,6 +454,12 @@ export default class extends Controller {
     this.syncTransportUi()
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = String(this.playingValue)
+    }
+    if (!remote) {
+      this.emitCrdtTelemetry({
+        immediate: true,
+        transport: { playing: this.playingValue, recording: this.recordingValue }
+      })
     }
   }
 
@@ -395,11 +492,15 @@ export default class extends Controller {
     this.setBpmValue(Math.max(40, Math.min(240, this.bpmValue + delta)))
   }
 
-  setBpmValue(nextBpm) {
+  setBpmValue(nextBpm, { remote = false } = {}) {
     this.bpmValue = nextBpm
     if (this.hasBpmDisplayTarget) this.bpmDisplayTarget.textContent = String(this.bpmValue)
     if (this.hasTimelineCanvasTarget) {
+      if (remote) this.timelineCanvasTarget.dataset.dawTimelineRemoteBpm = "true"
       this.timelineCanvasTarget.dataset.dawTimelineBpmValue = String(this.bpmValue)
+    }
+    if (!remote) {
+      this.emitCrdtChange("Project", null, "update", { bpm: this.bpmValue })
     }
   }
 
@@ -415,30 +516,46 @@ export default class extends Controller {
   cycleSampleRate() {
     if (!this.hasSampleRateLabelTarget) return
     const idx = this.sampleRates.indexOf(this.sampleRateLabelTarget.textContent.trim())
-    this.sampleRateLabelTarget.textContent = this.sampleRates[(idx + 1) % this.sampleRates.length]
+    const nextLabel = this.sampleRates[(idx + 1) % this.sampleRates.length]
+    this.sampleRateLabelTarget.textContent = nextLabel
+    const hz = Math.round(parseFloat(nextLabel) * 1000) || 48000
+    this.emitCrdtChange("Project", null, "update", { sample_rate: hz })
   }
 
   cycleBitDepth() {
     if (!this.hasBitDepthLabelTarget) return
     const idx = this.bitDepths.indexOf(this.bitDepthLabelTarget.textContent.trim())
-    this.bitDepthLabelTarget.textContent = this.bitDepths[(idx + 1) % this.bitDepths.length]
+    const nextDepth = this.bitDepths[(idx + 1) % this.bitDepths.length]
+    this.bitDepthLabelTarget.textContent = nextDepth
+    this.emitCrdtChange("Project", null, "update", { settings_jsonb: { audio: { bit_depth: nextDepth } } })
   }
 
-  toggleLowLatency() {
+  toggleLowLatency(_event, { remote = false, forceValue = null } = {}) {
     if (!this.hasLowLatencyButtonTarget || !this.hasLowLatencyLabelTarget) return
-    const enabled = this.lowLatencyButtonTarget.getAttribute("aria-pressed") !== "true"
+    const enabled = forceValue !== null
+      ? Boolean(forceValue)
+      : this.lowLatencyButtonTarget.getAttribute("aria-pressed") !== "true"
     this.lowLatencyButtonTarget.setAttribute("aria-pressed", enabled ? "true" : "false")
     this.lowLatencyLabelTarget.textContent = enabled ? "Low-Lat ON" : "Low-Lat OFF"
     this.lowLatencyButtonTarget.className = enabled
       ? "h-7 px-2.5 rounded bg-[#1c150e] border border-[#5c3d1e] text-[#f59e0b] text-[11px] font-mono flex items-center gap-1.5 hover:border-[#d97706] cursor-pointer transition-colors"
       : "h-7 px-2.5 rounded bg-[#141312] border border-[#262320] text-[#8e8a83] text-[11px] font-mono flex items-center gap-1.5 cursor-pointer transition-colors"
+    if (!remote) {
+      this.emitCrdtChange("Project", null, "update", { settings_jsonb: { audio: { low_latency: enabled } } })
+    }
   }
 
   pingCrdtSync() {
+    this.element.dispatchEvent(new CustomEvent("crdt:ping-request"))
+  }
+
+  onCrdtPinged(detail) {
     if (!this.hasCrdtLabelTarget) return
-    this.crdtLabelTarget.textContent = "CRDT Synced 0.4ms"
+    const { online, peerCount } = detail || {}
+    const prev = online ? `CRDT Live · ${peerCount || 1}` : "CRDT Offline"
+    this.crdtLabelTarget.textContent = online ? `CRDT Synced · ${peerCount || 1}p` : "CRDT Queued (Offline)"
     setTimeout(() => {
-      if (this.hasCrdtLabelTarget) this.crdtLabelTarget.textContent = "CRDT Ready"
+      if (this.hasCrdtLabelTarget) this.crdtLabelTarget.textContent = prev
     }, 1400)
   }
 
@@ -777,8 +894,8 @@ export default class extends Controller {
   }
 
   // Workspace Sub-Bar Controls
-  toggleAutoLanes() {
-    this.autoLanesValue = !this.autoLanesValue
+  toggleAutoLanes(_event, { remote = false, forceValue = null } = {}) {
+    this.autoLanesValue = forceValue !== null ? Boolean(forceValue) : !this.autoLanesValue
     if (this.hasAutoLanesButtonTarget && this.hasAutoLanesLabelTarget) {
       this.autoLanesButtonTarget.setAttribute("aria-pressed", String(this.autoLanesValue))
       this.autoLanesLabelTarget.textContent = this.autoLanesValue ? "Auto ON" : "Auto OFF"
@@ -788,6 +905,9 @@ export default class extends Controller {
     }
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelineAutoLanesValue = String(this.autoLanesValue)
+    }
+    if (!remote) {
+      this.emitCrdtChange("Project", null, "update", { settings_jsonb: { timeline: { auto_lanes: this.autoLanesValue } } })
     }
   }
 
@@ -984,7 +1104,7 @@ export default class extends Controller {
     }
   }
 
-  // Append Empty Track (Audio / MIDI / Bus) via Turbo Stream + Timeline Sync
+  // Append Empty Track (Audio / MIDI / Bus) via Turbo Stream + CRDT + Timeline Sync
   async addEmptyTrack(event) {
     const kind = event.currentTarget.dataset.trackKind || "audio"
     const domCount = this.hasTrackHeadersListTarget
@@ -992,6 +1112,15 @@ export default class extends Controller {
       : 0
     this.pendingTrackAdditions = (this.pendingTrackAdditions || 0) + 1
     const currentCount = domCount + this.pendingTrackAdditions
+
+    const clientUuid = HybridLogicalClock.randomUuid()
+    const { hlc, nodeId } = this.emitCrdtChange(
+      "Track",
+      { uuid: clientUuid },
+      "create",
+      { track_type: kind },
+      { sendViaCable: false }
+    )
 
     let createdTrackId = null
     let createdTrackName = null
@@ -1002,9 +1131,14 @@ export default class extends Controller {
         headers: {
           "Content-Type": "application/json",
           "Accept": "text/vnd.turbo-stream.html",
-          "X-CSRF-Token": csrfToken || ""
+          "X-CSRF-Token": csrfToken || "",
+          ...(nodeId ? { "X-Saanskara-Node-Id": nodeId } : {}),
+          ...(hlc ? { "X-Saanskara-Hlc": hlc } : {})
         },
         body: JSON.stringify({
+          uuid: clientUuid,
+          hlc,
+          client_node_id: nodeId,
           current_count: currentCount,
           collapsed: !this.trackHeadersOpenValue,
           track: { kind, name: "" }
@@ -1061,23 +1195,32 @@ export default class extends Controller {
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dispatchEvent(
         new CustomEvent("daw-timeline:add-track", {
-          detail: { id: createdTrackId, name: createdTrackName, kind, index: currentCount }
+          detail: { id: createdTrackId, uuid: clientUuid, name: createdTrackName, kind, index: currentCount }
         })
       )
     }
     this.ensureRootUrlLocked()
   }
 
-  // Delete Track via Turbo Stream + Timeline & Mixer Sync
+  // Delete Track via Turbo Stream + CRDT + Timeline & Mixer Sync
   async deleteTrack(event) {
     event.stopPropagation()
     const trackId = Number(event.currentTarget.dataset.trackId)
     if (!trackId) return
 
     const rowEl = document.getElementById(`track_header_row_${trackId}`)
+    const trackUuid = rowEl?.dataset?.trackUuid || null
     const rowIndex = (rowEl && this.hasTrackHeadersListTarget)
       ? Array.from(this.trackHeadersListTarget.children).indexOf(rowEl)
       : -1
+
+    const { hlc, nodeId } = this.emitCrdtChange(
+      "Track",
+      { id: trackId, uuid: trackUuid },
+      "delete",
+      {},
+      { sendViaCable: false }
+    )
 
     const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
     try {
@@ -1085,7 +1228,9 @@ export default class extends Controller {
         method: "DELETE",
         headers: {
           "Accept": "text/vnd.turbo-stream.html",
-          "X-CSRF-Token": csrfToken || ""
+          "X-CSRF-Token": csrfToken || "",
+          ...(nodeId ? { "X-Saanskara-Node-Id": nodeId } : {}),
+          ...(hlc ? { "X-Saanskara-Hlc": hlc } : {})
         }
       })
 
@@ -1097,6 +1242,11 @@ export default class extends Controller {
       // Fallback if offline
     }
 
+    this.removeTrackFromDomAndTimeline(trackId, rowIndex)
+    this.ensureRootUrlLocked()
+  }
+
+  removeTrackFromDomAndTimeline(trackId, rowIndex = -1) {
     document.getElementById(`track_header_row_${trackId}`)?.remove()
     document.getElementById(`mixer_channel_card_${trackId}`)?.remove()
     document.getElementById(`ideas_track_column_${trackId}`)?.remove()
@@ -1122,7 +1272,233 @@ export default class extends Controller {
     this.element.dispatchEvent(
       new CustomEvent("mixer:track-removed", { detail: { trackId } })
     )
-    this.ensureRootUrlLocked()
+  }
+
+  // --- REAL-TIME CRDT INBOUND SYNCHRONIZATION ---
+
+  onRemoteCrdtTelemetry(data) {
+    if (!data || !data.transport) return
+    const { playing, recording } = data.transport
+    let changed = false
+    if (typeof playing === "boolean" && playing !== this.playingValue) {
+      this.playingValue = playing
+      changed = true
+    }
+    if (typeof recording === "boolean" && recording !== this.recordingValue) {
+      this.recordingValue = recording
+      changed = true
+    }
+    if (changed) {
+      this.syncTransportUi()
+      if (this.hasTimelineCanvasTarget) {
+        this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = String(this.playingValue)
+      }
+      if (this.hasDjWorkspaceTarget) {
+        this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = String(this.playingValue)
+      }
+    }
+  }
+
+  onTimelineRemoteConfig(cfg) {
+    if (!cfg) return
+    if (typeof cfg.snap_enabled === "boolean" && this.hasSnapToggleButtonTarget) {
+      const next = cfg.snap_enabled
+      this.snapToggleButtonTarget.setAttribute("aria-pressed", String(next))
+      if (this.hasSnapToggleLabelTarget) this.snapToggleLabelTarget.textContent = next ? "Snap" : "Free"
+      this.snapToggleButtonTarget.className = next
+        ? "h-6 px-1.5 rounded font-mono text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors bg-[#0f2422] border border-[#1f4d47] text-[#2dd4bf]"
+        : "h-6 px-1.5 rounded font-mono text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    }
+    if (cfg.grid_step_bars && this.hasGridSelectTarget) {
+      this.gridSelectTarget.value = String(cfg.grid_step_bars)
+    }
+    if (typeof cfg.loop_enabled === "boolean" && this.hasLoopToggleButtonTarget) {
+      const next = cfg.loop_enabled
+      this.loopToggleButtonTarget.setAttribute("aria-pressed", String(next))
+      this.loopToggleButtonTarget.className = next
+        ? "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#231911] border border-[#5c3d1e] text-[#f5a623]"
+        : "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    }
+    if (typeof cfg.metronome_enabled === "boolean" && this.hasMetronomeButtonTarget) {
+      const next = cfg.metronome_enabled
+      this.metronomeButtonTarget.setAttribute("aria-pressed", String(next))
+      this.metronomeButtonTarget.className = next
+        ? "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#0f2422] border border-[#1f4d47] text-[#2dd4bf]"
+        : "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    }
+    if (typeof cfg.follow_playhead === "boolean" && this.hasFollowToggleButtonTarget) {
+      const next = cfg.follow_playhead
+      this.followToggleButtonTarget.setAttribute("aria-pressed", String(next))
+      this.followToggleButtonTarget.className = next
+        ? "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#231911] border border-[#5c3d1e] text-[#f5a623]"
+        : "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    }
+    if (cfg.time_signature_numerator && cfg.time_signature_denominator && this.hasTimeSignatureButtonTarget) {
+      this.timeSignatureButtonTarget.textContent = `${cfg.time_signature_numerator}/${cfg.time_signature_denominator}`
+    }
+  }
+
+  onRemoteCrdtDelta(data) {
+    if (!data || !data.applied) return
+    const { entity_type: entityType, entity_id: entityId, action, applied_changes: changes, hlc, actor, serialized_entity: serialized } = data
+
+    if (entityType === "Project" && action === "update") {
+      Object.entries(changes || {}).forEach(([ field, value ]) => {
+        if (field === "settings_jsonb" && HybridLogicalClock.isPlainObject(value)) {
+          const accepted = HybridLogicalClock.mergeJsonbField(this.crdtProjectState, "settings_jsonb", value, hlc, actor)
+          if (accepted.audio) {
+            if (accepted.audio.bit_depth && this.hasBitDepthLabelTarget) {
+              this.bitDepthLabelTarget.textContent = String(accepted.audio.bit_depth)
+            }
+            if (typeof accepted.audio.low_latency === "boolean") {
+              this.toggleLowLatency(null, { remote: true, forceValue: accepted.audio.low_latency })
+            }
+          }
+          if (accepted.timeline && typeof accepted.timeline.auto_lanes === "boolean") {
+            this.toggleAutoLanes(null, { remote: true, forceValue: accepted.timeline.auto_lanes })
+          }
+          return
+        }
+
+        if (!HybridLogicalClock.shouldApplyField(this.crdtProjectState.state_jsonb, field, hlc)) return
+        HybridLogicalClock.recordFieldWatermark(this.crdtProjectState, field, hlc, actor)
+
+        if (field === "theme_name" && value) {
+          this.applyTheme(value, { persist: true, broadcast: false })
+        } else if (field === "bpm" && value) {
+          this.setBpmValue(Math.round(Number(value)), { remote: true })
+        } else if (field === "workspace_mode" && value) {
+          this.switchMode(value === "dj_6deck" ? "dj" : "create", { remote: true })
+        } else if (field === "sample_rate" && value && this.hasSampleRateLabelTarget) {
+          this.sampleRateLabelTarget.textContent = `${(Number(value) / 1000).toFixed(1)} kHz`
+        } else if ((field === "time_signature_numerator" || field === "time_signature_denominator") && this.hasTimeSignatureButtonTarget) {
+          const parts = this.timeSignatureButtonTarget.textContent.trim().split("/")
+          const num = field === "time_signature_numerator" ? Number(value) : Number(parts[0] || 4)
+          const den = field === "time_signature_denominator" ? Number(value) : Number(parts[1] || 4)
+          this.timeSignatureButtonTarget.textContent = `${num}/${den}`
+        }
+      })
+    } else if (entityType === "Track") {
+      if (action === "create" && serialized && serialized.id) {
+        this.appendRemoteTrack(serialized)
+      } else if (action === "delete" && entityId) {
+        const rowEl = document.getElementById(`track_header_row_${entityId}`)
+        const rowIndex = (rowEl && this.hasTrackHeadersListTarget)
+          ? Array.from(this.trackHeadersListTarget.children).indexOf(rowEl)
+          : -1
+        this.removeTrackFromDomAndTimeline(Number(entityId), rowIndex)
+      }
+    }
+  }
+
+  appendRemoteTrack(serialized) {
+    const trackId = Number(serialized.id)
+    if (!trackId || document.getElementById(`track_header_row_${trackId}`)) return
+
+    const routing = serialized.input_routing_jsonb || {}
+    const kind = serialized.track_type || "audio"
+    const badgeMap = { audio: "AUDIO", midi: "MIDI", bus: "BUS" }
+    const domCount = this.hasTrackHeadersListTarget ? this.trackHeadersListTarget.children.length : 0
+    const num = routing.number || String(domCount + 1).padStart(2, "0")
+    const name = serialized.name || `${num}. ${kind.toUpperCase()} Track`
+    const shortName = routing.short_name || name
+    const mixerName = routing.mixer_name || name
+    const gainDb = Number(serialized.volume_db || 0)
+    const panInt = Math.round(Number(serialized.pan || 0) * 50)
+    const nr = routing.nr !== undefined ? Boolean(routing.nr) : kind === "audio"
+    const isCollapsed = !this.trackHeadersOpenValue
+    const gainFormatted = Math.abs(gainDb) < 0.05 ? "0.0 dB" : `${gainDb > 0 ? "+" : ""}${gainDb.toFixed(1)} dB`
+
+    if (this.hasTrackHeadersListTarget) {
+      const row = document.createElement("div")
+      row.id = `track_header_row_${trackId}`
+      row.className = "h-[68px] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden bg-[#121110] hover:bg-[#161513]"
+      row.setAttribute("data-mixer-target", "trackHeaderRow")
+      row.dataset.trackId = String(trackId)
+      row.dataset.trackUuid = serialized.uuid || ""
+      row.dataset.trackName = name
+      row.dataset.soloed = serialized.soloed ? "true" : "false"
+      row.setAttribute("data-action", "click->mixer#handleTrackRowClick dragover->workstation#allowTrackHeaderDrop drop->workstation#dropLibraryItemOnTrackHeader")
+      row.innerHTML = `
+        <div data-workstation-target="expandedTrackContent" class="${isCollapsed ? "hidden" : "flex"} flex-col justify-between h-full w-full transition-all duration-200">
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-[11px] font-semibold text-[#f4f4f0] truncate max-w-[96px]" title="${this.escapeHtml(name)}">${this.escapeHtml(shortName)}</span>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" data-track-id="${trackId}" data-flag="muted" data-action="click->mixer#toggleTrackFlag:stop" aria-pressed="${Boolean(serialized.muted)}" class="w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]">M</button>
+              <button type="button" data-track-id="${trackId}" data-flag="soloed" data-mixer-target="soloButton" data-action="click->mixer#toggleTrackFlag:stop" aria-pressed="${Boolean(serialized.soloed)}" class="w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]">S</button>
+              <button type="button" data-track-id="${trackId}" data-flag="armed" data-action="click->mixer#toggleTrackFlag:stop" aria-pressed="${Boolean(serialized.armed)}" class="w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]">R</button>
+              <button type="button" data-track-id="${trackId}" data-flag="nr" data-action="click->mixer#toggleTrackFlag:stop" aria-pressed="${nr}" class="px-1 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors ${nr ? "bg-[#14b8a6] text-[#042f2e] border-[#2dd4bf]" : "bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"}">NR</button>
+              <button type="button" data-track-id="${trackId}" data-action="click->workstation#deleteTrack:stop" title="Delete Track" aria-label="Delete ${this.escapeHtml(name)}" class="w-4 h-4 rounded-xs font-mono text-[10px] font-bold flex items-center justify-center border bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:bg-[#2a1212] hover:text-[#ef4444] hover:border-[#ef4444]/60 cursor-pointer transition-colors">×</button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <input type="range" min="-24" max="6" step="0.1" value="${gainDb}" aria-label="${this.escapeHtml(name)} Track Gain" data-track-id="${trackId}" data-default-value="0.0" data-mixer-target="headerGainSlider" data-action="input->mixer#updateTrackGain dblclick->mixer#resetFader:stop" class="jaku-fader flex-1" />
+            <span data-mixer-target="headerGainReadout" data-track-id="${trackId}" class="font-mono text-[10px] text-[#8e8a83] min-w-[42px] text-right">${gainFormatted}</span>
+          </div>
+        </div>
+        <div data-workstation-target="collapsedTrackContent" data-mixer-target="collapsedTrackPill" data-track-id="${trackId}" class="${isCollapsed ? "flex" : "hidden"} flex-col items-center justify-center gap-1 h-full w-full select-none">
+          <span class="font-mono text-[11px] font-bold text-[#f4f4f0] leading-none">${this.escapeHtml(num)}</span>
+          <span data-mixer-target="collapsedSoloBadge" data-track-id="${trackId}" class="px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold border transition-colors bg-[#1a1918] text-[#8e8a83] border-[#2b2825]">S</span>
+        </div>
+      `
+      this.trackHeadersListTarget.appendChild(row)
+    }
+
+    const mixerList = document.getElementById("mixer_channels_list")
+    if (mixerList && !document.getElementById(`mixer_channel_card_${trackId}`)) {
+      const card = document.createElement("div")
+      card.id = `mixer_channel_card_${trackId}`
+      card.className = "flex-1 min-w-[180px] max-w-[240px] bg-[#111315] border border-[#22252a] rounded p-3 flex flex-col justify-between transition-colors cursor-pointer"
+      card.setAttribute("data-mixer-target", "channelStripCard")
+      card.dataset.trackId = String(trackId)
+      card.dataset.trackUuid = serialized.uuid || ""
+      card.dataset.trackName = name
+      card.setAttribute("data-action", "click->mixer#selectTrack")
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold text-[#f4f4f0] truncate" title="${this.escapeHtml(name)}">${this.escapeHtml(mixerName)}</span>
+          <div class="flex items-center gap-1 shrink-0">
+            <span class="px-1.5 py-0.5 rounded bg-[#231911] border border-[#5c3d1e] font-mono text-[9px] font-semibold text-[#f59e0b] uppercase">${badgeMap[kind] || "AUDIO"}</span>
+            <button type="button" data-track-id="${trackId}" data-action="click->workstation#deleteTrack:stop" title="Delete Track" class="w-4 h-4 rounded-xs font-mono text-[10px] font-bold flex items-center justify-center text-[#8e8a83] hover:text-[#ef4444] hover:bg-[#2a1212] cursor-pointer transition-colors">×</button>
+          </div>
+        </div>
+        <div class="my-2">
+          <div class="flex items-center justify-between font-mono text-[9px] text-[#8e8a83] mb-1">
+            <span>GAIN</span>
+            <span data-mixer-target="stripPanLabel" data-track-id="${trackId}">PAN (${panInt})</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5 items-center">
+            <div class="flex items-center"><input type="range" min="-24" max="6" step="0.1" value="${gainDb}" data-track-id="${trackId}" data-default-value="0.0" data-mixer-target="stripGainSlider" data-action="input->mixer#updateTrackGain dblclick->mixer#resetFader:stop" class="jaku-fader w-full" /></div>
+            <div class="flex items-center"><input type="range" min="-50" max="50" step="1" value="${panInt}" data-track-id="${trackId}" data-default-value="0" data-mixer-target="stripPanSlider" data-action="input->mixer#updateTrackPan dblclick->mixer#resetPan:stop" class="jaku-fader w-full" /></div>
+          </div>
+        </div>
+        <div class="flex items-center justify-between pt-1.5 border-t border-[#1c1f24] font-mono text-[9px]">
+          <span class="text-[#8e8a83]">FX 1/4</span>
+          <span data-mixer-target="stripModeBadge" data-track-id="${trackId}" class="text-[#2dd4bf] font-semibold flex items-center gap-1"><span>⚡</span><span>${nr ? "NR ON" : "DIRECT"}</span></span>
+        </div>
+      `
+      mixerList.appendChild(card)
+    }
+
+    if (this.hasTrackCountTarget && this.hasTrackHeadersListTarget) {
+      this.trackCountTarget.textContent = String(this.trackHeadersListTarget.children.length)
+    }
+
+    if (this.hasTimelineCanvasTarget) {
+      this.timelineCanvasTarget.dispatchEvent(
+        new CustomEvent("daw-timeline:add-track", {
+          detail: { id: trackId, uuid: serialized.uuid, name, kind, index: domCount + 1 }
+        })
+      )
+    }
+  }
+
+  escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
   }
 
   // Right AI Lab & Utility Rail
@@ -1226,8 +1602,77 @@ export default class extends Controller {
   }
 
   // ZONE B: Live Master Oscilloscope & Stereo Peak Meter
+  async initMasterMeterWasm() {
+    try {
+      const resp = await fetch("/wasm/jyki_master_meter.wasm")
+      if (!resp.ok) return
+      const bytes = await resp.arrayBuffer()
+      const { instance } = await WebAssembly.instantiate(bytes, {})
+      this.meterWasm = instance.exports
+      this.meterWasm.meter_reset?.()
+      if (this.hasHudWasmStatusTarget) {
+        this.hudWasmStatusTarget.textContent = "RUST+C · LIVE"
+      }
+    } catch (_e) {
+      // Graceful fallback if WASM fails to load
+    }
+  }
+
+  toggleMasterMeterMode() {
+    this.masterMeterMode = this.masterMeterMode === "wave" ? "fft" : "wave"
+    const isFft = this.masterMeterMode === "fft"
+    this.meterWasm?.meter_set_mode?.(isFft ? 1 : 0)
+
+    // Updates BOTH the _top_bar.html.erb pill and _master_meter.html.erb button!
+    if (this.hasMeterModeButtonTarget) {
+      this.meterModeButtonTargets.forEach((btn) => {
+        const hasIcon = btn.querySelector("span") !== null
+        if (hasIcon) {
+          const spans = btn.querySelectorAll("span")
+          if (spans[1]) spans[1].textContent = isFft ? "FFT" : "WAVE"
+        } else {
+          btn.textContent = isFft ? "FFT" : "WAVE"
+        }
+        btn.setAttribute("aria-pressed", isFft ? "true" : "false")
+      })
+    }
+  }
+
+  // ZONE B: Real-Time Rust + C99 Master Oscilloscope, L/R Ballistic Bars & K-Weighted LUFS
   startMasterMeterLoop() {
-    const tick = () => {
+    const tick = (nowMs) => {
+      const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - (this.lastMeterTickMs || nowMs)) / 1000.0))
+      this.lastMeterTickMs = nowMs
+
+      const audioData = this.masterBus?.readStereoSamples()
+      let scopeWave = null
+      let scopeLen  = 0
+      let barPctL   = 2
+      let barPctR   = 2
+      let lufsVal   = -70.0
+      let hasSignal = false
+
+      if (audioData && this.meterWasm) {
+        const mem = new Float32Array(this.meterWasm.memory.buffer)
+        const n = Math.min(2048, audioData.left.length)
+        const lOffset = this.meterWasm.meter_left_ptr() >> 2
+        const rOffset = this.meterWasm.meter_right_ptr() >> 2
+
+        // Zero-GC copy of live stereo WebAudio frames into Rust/C WASM linear memory
+        mem.set(audioData.left.subarray(0, n), lOffset)
+        mem.set(audioData.right.subarray(0, n), rOffset)
+
+        // Execute C99 K-Weighted LUFS + Ballistic Peak + Zero-Crossing Trigger via Rust!
+        scopeLen = this.meterWasm.meter_process(n, audioData.sampleRate, dtSec)
+        barPctL  = this.meterWasm.meter_bar_pct_l()
+        barPctR  = this.meterWasm.meter_bar_pct_r()
+        lufsVal  = this.meterWasm.meter_lufs()
+
+        const sOffset = this.meterWasm.meter_scope_ptr() >> 2
+        scopeWave = mem.subarray(sOffset, sOffset + scopeLen)
+        hasSignal = (this.meterWasm.meter_peak_l() > 0.0015 || this.meterWasm.meter_peak_r() > 0.0015)
+      }
+
       if (this.hasMasterMeterCanvasTarget) {
         const canvas = this.masterMeterCanvasTarget
         const dpr = window.devicePixelRatio || 1
@@ -1243,36 +1688,37 @@ export default class extends Controller {
 
           const styles = getComputedStyle(document.documentElement)
           const activeColor = styles.getPropertyValue("--saanskara-accent-cyan").trim() || "#14b8a6"
-          const idleColor = styles.getPropertyValue("--saanskara-border-bronze").trim() || "#5c3d1e"
+          const alertColor  = styles.getPropertyValue("--saanskara-accent-amber").trim() || "#f59e0b"
+          const idleColor   = styles.getPropertyValue("--saanskara-border-bronze").trim() || "#5c3d1e"
           const midY = h / 2
-          ctx.beginPath()
-          ctx.strokeStyle = this.playingValue ? activeColor : idleColor
-          ctx.lineWidth = 1.25 * dpr
 
-          for (let x = 0; x < w; x += 3) {
-            const amp = this.playingValue
-              ? (Math.sin(x * 0.03 + this.masterPhase) * Math.cos(x * 0.011 - this.masterPhase * 0.7)) * (h * 0.36)
-              : Math.sin(x * 0.02 + this.masterPhase * 0.2) * (h * 0.04)
-            const y = midY + amp
-            if (x === 0) ctx.moveTo(x, y)
-            else ctx.lineTo(x, y)
+          ctx.beginPath()
+          ctx.strokeStyle = hasSignal ? (lufsVal > -3.0 ? alertColor : activeColor) : idleColor
+          ctx.lineWidth = (hasSignal ? 1.5 : 1.0) * dpr
+
+          if (scopeWave && scopeLen > 32 && hasSignal) {
+            // Draw REAL phase-locked audio samples computed by C99 + Rust!
+            const windowSamples = Math.min(scopeLen, 512)
+            for (let px = 0; px < w; px += 2) {
+              const idx = Math.floor((px / w) * windowSamples)
+              const sample = Math.max(-1.0, Math.min(1.0, scopeWave[idx]))
+              const y = midY - sample * (h * 0.44)
+              if (px === 0) ctx.moveTo(px, y)
+              else ctx.lineTo(px, y)
+            }
+          } else {
+            // True flatline when audio is silent!
+            ctx.moveTo(0, midY)
+            ctx.lineTo(w, midY)
           }
           ctx.stroke()
         }
       }
 
-      if (this.playingValue) {
-        this.masterPhase += 0.14
-        const levelL = 58 + Math.sin(this.masterPhase * 1.7) * 24
-        const levelR = 55 + Math.cos(this.masterPhase * 1.5) * 24
-        if (this.hasMeterBarLTarget) this.meterBarLTarget.style.height = `${Math.round(levelL)}%`
-        if (this.hasMeterBarRTarget) this.meterBarRTarget.style.height = `${Math.round(levelR)}%`
-        if (this.hasLufsReadoutTarget) {
-          const lufs = (-9.4 + Math.sin(this.masterPhase * 0.3) * 0.6).toFixed(1)
-          this.lufsReadoutTarget.textContent = `${lufs} LUFS`
-        }
-      } else {
-        this.masterPhase += 0.02
+      if (this.hasMeterBarLTarget) this.meterBarLTarget.style.height = `${Math.round(barPctL)}%`
+      if (this.hasMeterBarRTarget) this.meterBarRTarget.style.height = `${Math.round(barPctR)}%`
+      if (this.hasLufsReadoutTarget) {
+        this.lufsReadoutTarget.textContent = lufsVal <= -65.0 ? "-∞ LUFS" : `${lufsVal.toFixed(1)} LUFS`
       }
 
       this.meterRafId = requestAnimationFrame(tick)
