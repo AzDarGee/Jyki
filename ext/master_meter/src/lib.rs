@@ -21,16 +21,16 @@ extern "C" {
 }
 
 #[no_mangle]
-pub extern "C" fn meter_left_ptr() -> *mut f32 { unsafe { LEFT_BUF.as_mut_ptr() } }
+pub extern "C" fn meter_left_ptr() -> *mut f32 { core::ptr::addr_of_mut!(LEFT_BUF).cast::<f32>() }
 
 #[no_mangle]
-pub extern "C" fn meter_right_ptr() -> *mut f32 { unsafe { RIGHT_BUF.as_mut_ptr() } }
+pub extern "C" fn meter_right_ptr() -> *mut f32 { core::ptr::addr_of_mut!(RIGHT_BUF).cast::<f32>() }
 
 #[no_mangle]
-pub extern "C" fn meter_scope_ptr() -> *const f32 { unsafe { MONO_SCOPE_BUF.as_ptr() } }
+pub extern "C" fn meter_scope_ptr() -> *const f32 { core::ptr::addr_of!(MONO_SCOPE_BUF).cast::<f32>() }
 
 #[no_mangle]
-pub extern "C" fn meter_fft_ptr() -> *const f32 { unsafe { FFT_BARS_BUF.as_ptr() } }
+pub extern "C" fn meter_fft_ptr() -> *const f32 { core::ptr::addr_of!(FFT_BARS_BUF).cast::<f32>() }
 
 #[no_mangle]
 pub extern "C" fn meter_fft_bins() -> i32 { FFT_BARS as i32 }
@@ -54,25 +54,29 @@ pub extern "C" fn meter_reset() {
 pub extern "C" fn meter_process(len: i32, sample_rate: f32, dt_sec: f32) -> i32 {
     let n = (len.max(0) as usize).min(MAX_SAMPLES);
     unsafe {
-        c_meter_process_stereo(LEFT_BUF.as_ptr(), RIGHT_BUF.as_ptr(), n as i32, sample_rate, dt_sec);
+        let left_ptr = core::ptr::addr_of!(LEFT_BUF).cast::<f32>();
+        let right_ptr = core::ptr::addr_of!(RIGHT_BUF).cast::<f32>();
+
+        c_meter_process_stereo(left_ptr, right_ptr, n as i32, sample_rate, dt_sec);
 
         if METER_MODE == 1 {
             c_meter_compute_fft(
-                LEFT_BUF.as_ptr(),
-                RIGHT_BUF.as_ptr(),
+                left_ptr,
+                right_ptr,
                 n as i32,
                 sample_rate,
                 dt_sec,
-                FFT_BARS_BUF.as_mut_ptr(),
+                core::ptr::addr_of_mut!(FFT_BARS_BUF).cast::<f32>(),
             );
             return FFT_BARS as i32;
         }
 
         let trig = (c_meter_get_trigger().max(0) as usize).min(n.saturating_sub(1));
         let out_len = n.saturating_sub(trig);
+        let scope_ptr = core::ptr::addr_of_mut!(MONO_SCOPE_BUF).cast::<f32>();
         for i in 0..out_len {
             let src_idx = trig + i;
-            MONO_SCOPE_BUF[i] = 0.5 * (LEFT_BUF[src_idx] + RIGHT_BUF[src_idx]);
+            *scope_ptr.add(i) = 0.5 * (*left_ptr.add(src_idx) + *right_ptr.add(src_idx));
         }
         out_len as i32
     }

@@ -3,168 +3,124 @@
   ui_state = local_assigns[:ui_state] || {}
   headers_open = ui_state.key?("track_headers_open") ? ui_state["track_headers_open"] : true
 %>
-<aside class="<%= headers_open ? 'w-60' : 'w-14' %> border-r border-[#26221e] bg-[#121110] flex flex-col justify-between shrink-0 overflow-hidden transition-all duration-300 ease-in-out"
+<aside class="<%= headers_open ? 'w-60' : 'w-14' %> border-r border-[#26221e] bg-[#121110] flex flex-col shrink-0 relative transition-all duration-300 ease-in-out"
        data-zone="track-headers"
        data-collapsed="<%= headers_open ? 'false' : 'true' %>"
        data-workstation-target="trackHeadersColumn"
        aria-label="Track Headers List">
-  <%# Top Header + Track Rows %>
-  <div class="flex-1 flex flex-col overflow-hidden">
-    <%# Header Bar: TRACKS (4) + Multi-Select Badge + collapse/expand sidebar icon |◁ / ▷| %>
-    <div class="h-7 px-2.5 border-b border-[#221f1d] bg-[#141312] flex items-center justify-between gap-1 shrink-0">
-      <div data-workstation-target="trackHeadersTitleLabel"
-           class="<%= headers_open ? 'flex' : 'hidden' %> items-center gap-1.5 min-w-0 transition-opacity duration-200">
-        <span class="font-mono text-[10px] font-semibold tracking-wider text-[#8e8a83] uppercase truncate">
-          TRACKS (<span id="tracks_count_badge" data-workstation-target="trackCount"><%= tracks.size %></span>)
-        </span>
-        <span data-mixer-target="multiSelectBadge"
-              title="Multiple tracks selected (Shift+Click to select range; faders & flags edit together)"
-              class="hidden px-1 py-0.2 rounded bg-[#2b1911] border border-[#d97706]/70 font-mono text-[8px] font-bold text-[#f5a623] uppercase shrink-0">
-          2 SEL
-        </span>
+  <%# Header Bar (exact 28px height aligned with DAW timeline rulerHeight = 28) %>
+  <div class="h-[28px] px-2 border-b border-[#221f1d] bg-[#141312] flex items-center justify-between gap-1 shrink-0 relative z-30">
+    <div data-workstation-target="trackHeadersTitleLabel"
+         class="<%= headers_open ? 'flex' : 'hidden' %> items-center gap-1.5 min-w-0 transition-opacity duration-200">
+      <span class="font-mono text-[10px] font-semibold tracking-wider text-[#8e8a83] uppercase truncate">
+        TRACKS (<span id="tracks_count_badge" data-workstation-target="trackCount"><%= tracks.size %></span>)
+      </span>
+      <span data-mixer-target="multiSelectBadge"
+            title="Multiple tracks selected (Shift+Click to select range; faders & flags edit together)"
+            class="hidden px-1 py-0.2 rounded bg-[#2b1911] border border-[#d97706]/70 font-mono text-[8px] font-bold text-[#f5a623] uppercase shrink-0">
+        2 SEL
+      </span>
+    </div>
+
+    <%# Right-aligned controls: Add Track (+) to the left of Collapse/Expand Drawer (|◁ / ▷|) %>
+    <div class="flex items-center gap-1 shrink-0 ml-auto">
+      <div class="relative" data-workstation-target="trackCreatorBox">
+        <button type="button"
+                data-workstation-target="trackCreatorToggleBtn"
+                data-action="click->workstation#toggleTrackCreator"
+                aria-expanded="false"
+                aria-haspopup="menu"
+                aria-controls="jaku-add-empty-track-body"
+                title="Add Empty Track (Audio, MIDI, or Bus)"
+                aria-label="Add Empty Track"
+                class="h-5 px-1.5 rounded bg-[#1b1815] border border-[#3a2e21] hover:border-[#d97706] hover:bg-[#241d15] text-[#e5c185] hover:text-[#f5a623] flex items-center justify-center gap-1 cursor-pointer transition-all duration-200 group">
+          <span data-workstation-target="trackCreatorIcon"
+                class="inline-flex items-center justify-center w-3 h-3 font-mono text-[12px] font-bold leading-none transition-transform duration-200 ease-out">+</span>
+          <span data-workstation-target="trackCreatorBtnLabel"
+                class="<%= headers_open ? 'inline' : 'hidden' %> font-mono text-[9px] font-semibold tracking-wider uppercase leading-none">Add</span>
+        </button>
+
+        <%# Animated Floating Track Type Picker (Audio / MIDI / Bus) — Zero layout shift on track rows %>
+        <div id="jaku-add-empty-track-body"
+             data-workstation-target="trackCreatorBody"
+             data-collapsed="true"
+             role="menu"
+             aria-label="Choose Track Type to Add"
+             aria-hidden="true"
+             class="absolute top-[calc(100%+6px)] right-0 w-[212px] p-1.5 rounded-lg bg-[#141311]/95 backdrop-blur-md border border-[#3a2e21] shadow-[0_12px_32px_rgba(0,0,0,0.65)] z-50 origin-top-right opacity-0 scale-95 -translate-y-1.5 pointer-events-none transition-all duration-200 ease-out">
+          <div class="px-2 py-1 mb-1 flex items-center justify-between border-b border-[#24201c]">
+            <span class="font-mono text-[9px] font-semibold tracking-widest text-[#8e8a83] uppercase">New Track</span>
+            <span class="font-mono text-[8px] text-[#6b6761]">AUDIO · MIDI · BUS</span>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <%# Audio Track %>
+            <button type="button"
+                    role="menuitem"
+                    data-track-kind="audio"
+                    data-action="click->workstation#addEmptyTrack"
+                    class="w-full px-2 py-1.5 rounded-md bg-[#181614] hover:bg-[#221c16] border border-transparent hover:border-[#d97706]/60 flex items-center gap-2.5 text-left group cursor-pointer transition-all duration-150">
+              <span class="w-6 h-6 rounded-md bg-[#261c12] border border-[#5c3d1e] group-hover:border-[#f59e0b] flex items-center justify-center text-[11px] text-[#f5a623] shrink-0 transition-transform duration-150 group-hover:scale-105">〰</span>
+              <span class="flex-1 min-w-0">
+                <span class="block text-[11px] font-semibold text-[#f4f4f0] leading-tight">Audio Track</span>
+                <span class="block font-mono text-[9px] text-[#8e8a83] truncate">Waveform &amp; sample clips</span>
+              </span>
+              <span class="font-mono text-[11px] font-bold text-[#8e8a83] group-hover:text-[#f5a623] group-hover:translate-x-0.5 transition-all">+</span>
+            </button>
+
+            <%# MIDI Track %>
+            <button type="button"
+                    role="menuitem"
+                    data-track-kind="midi"
+                    data-action="click->workstation#addEmptyTrack"
+                    class="w-full px-2 py-1.5 rounded-md bg-[#181614] hover:bg-[#132220] border border-transparent hover:border-[#14b8a6]/60 flex items-center gap-2.5 text-left group cursor-pointer transition-all duration-150">
+              <span class="w-6 h-6 rounded-md bg-[#0f2422] border border-[#14b8a6]/40 group-hover:border-[#2dd4bf] flex items-center justify-center text-[11px] text-[#2dd4bf] shrink-0 transition-transform duration-150 group-hover:scale-105">🎹</span>
+              <span class="flex-1 min-w-0">
+                <span class="block text-[11px] font-semibold text-[#f4f4f0] leading-tight">MIDI Track</span>
+                <span class="block font-mono text-[9px] text-[#8e8a83] truncate">Synth &amp; instrument notes</span>
+              </span>
+              <span class="font-mono text-[11px] font-bold text-[#8e8a83] group-hover:text-[#2dd4bf] group-hover:translate-x-0.5 transition-all">+</span>
+            </button>
+
+            <%# Bus Track %>
+            <button type="button"
+                    role="menuitem"
+                    data-track-kind="bus"
+                    data-action="click->workstation#addEmptyTrack"
+                    class="w-full px-2 py-1.5 rounded-md bg-[#181614] hover:bg-[#1e1726] border border-transparent hover:border-[#a855f7]/60 flex items-center gap-2.5 text-left group cursor-pointer transition-all duration-150">
+              <span class="w-6 h-6 rounded-md bg-[#20162b] border border-[#a855f7]/40 group-hover:border-[#c084fc] flex items-center justify-center text-[11px] text-[#c084fc] shrink-0 transition-transform duration-150 group-hover:scale-105">⑃</span>
+              <span class="flex-1 min-w-0">
+                <span class="block text-[11px] font-semibold text-[#f4f4f0] leading-tight">Bus Track</span>
+                <span class="block font-mono text-[9px] text-[#8e8a83] truncate">Submix &amp; FX return</span>
+              </span>
+              <span class="font-mono text-[11px] font-bold text-[#8e8a83] group-hover:text-[#c084fc] group-hover:translate-x-0.5 transition-all">+</span>
+            </button>
+          </div>
+        </div>
       </div>
+
       <button type="button"
               data-action="click->workstation#toggleTrackHeaders"
               data-workstation-target="trackHeadersToggleBtn"
               title="Collapse / Expand Track Headers (Click a collapsed track to Solo)"
               aria-label="Collapse or Expand Track Headers"
               aria-expanded="<%= headers_open ? 'true' : 'false' %>"
-              class="w-6 h-5 rounded flex items-center justify-center text-[10px] font-mono text-[#8e8a83] hover:text-[#f59e0b] hover:bg-[#1f1c19] cursor-pointer transition-colors shrink-0">
+              class="w-5 h-5 rounded flex items-center justify-center text-[10px] font-mono text-[#8e8a83] hover:text-[#f59e0b] hover:bg-[#1f1c19] cursor-pointer transition-colors shrink-0">
         <span data-workstation-target="trackHeadersToggleIcon"><%= headers_open ? "|◁" : "▷|" %></span>
       </button>
     </div>
-
-    <%# Track Header Rows List %>
-    <div id="track_headers_list"
-         data-workstation-target="trackHeadersList"
-         data-action="scroll->workstation#onTrackHeadersScroll"
-         class="flex-1 overflow-y-auto divide-y divide-[#221f1d]">
-      <% tracks.each do |track| %>
-        <%= render "workstation/track_header_row", track: track, collapsed: !headers_open %>
-      <% end %>
-    </div>
   </div>
 
-  <%# Bottom Track Creator Box (Remains accessible at the bottom when panel is expanded or collapsed) %>
-  <div data-workstation-target="trackCreatorBox"
-       class="p-2.5 border-t border-[#26221e] bg-[#0e0d0c] shrink-0 transition-all duration-200">
-    <%# Expanded 3-Column Track Creator (Visible when panel is w-60, collapsible with animation) %>
-    <div data-workstation-target="expandedTrackCreator" class="block">
-      <button type="button"
-              data-workstation-target="trackCreatorToggleBtn"
-              data-action="click->workstation#toggleTrackCreator"
-              aria-expanded="true"
-              aria-controls="jaku-add-empty-track-body"
-              title="Collapse or Expand Add Empty Track"
-              class="w-full flex items-center justify-between py-0.5 rounded hover:text-[#e5e2dc] text-[#8e8a83] cursor-pointer transition-colors group">
-        <span class="font-mono text-[9px] font-semibold tracking-widest uppercase group-hover:text-[#e5e2dc] transition-colors">
-          ADD EMPTY TRACK
-        </span>
-        <span data-workstation-target="trackCreatorChevron"
-              class="inline-block text-[10px] leading-none transition-transform duration-300 ease-in-out">⌄</span>
-      </button>
-
-      <div id="jaku-add-empty-track-body"
-           data-workstation-target="trackCreatorBody"
-           data-collapsed="false"
-           class="grid grid-rows-[1fr] opacity-100 mt-2 transition-[grid-template-rows,opacity,margin] duration-300 ease-in-out">
-        <div class="overflow-hidden">
-          <div class="grid grid-cols-3 gap-1.5">
-            <%# Audio Track Creator %>
-            <button type="button"
-                    data-track-kind="audio"
-                    data-action="click->workstation#addEmptyTrack"
-                    class="h-14 rounded bg-[#151413] border border-[#262320] hover:border-[#5c3d1e] flex flex-col items-center justify-center gap-1 group cursor-pointer transition-all relative">
-              <div class="w-6 h-6 rounded-full bg-[#1d1a17] border border-[#3a2e21] group-hover:border-[#d97706] flex items-center justify-center text-[11px] text-[#e5c185] relative">
-                <span>〰</span>
-                <span class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#d97706] text-[#09090b] font-bold text-[9px] flex items-center justify-center leading-none">+</span>
-              </div>
-              <span class="text-[10px] text-[#e5e2dc] font-medium">Audio</span>
-            </button>
-
-            <%# MIDI Track Creator %>
-            <button type="button"
-                    data-track-kind="midi"
-                    data-action="click->workstation#addEmptyTrack"
-                    class="h-14 rounded bg-[#151413] border border-[#262320] hover:border-[#5c3d1e] flex flex-col items-center justify-center gap-1 group cursor-pointer transition-all relative">
-              <div class="w-6 h-6 rounded-full bg-[#1d1a17] border border-[#3a2e21] group-hover:border-[#d97706] flex items-center justify-center text-[11px] text-[#e5c185] relative">
-                <span>🎹</span>
-                <span class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#d97706] text-[#09090b] font-bold text-[9px] flex items-center justify-center leading-none">+</span>
-              </div>
-              <span class="text-[10px] text-[#e5e2dc] font-medium">MIDI</span>
-            </button>
-
-            <%# Bus Track Creator %>
-            <button type="button"
-                    data-track-kind="bus"
-                    data-action="click->workstation#addEmptyTrack"
-                    class="h-14 rounded bg-[#151413] border border-[#262320] hover:border-[#5c3d1e] flex flex-col items-center justify-center gap-1 group cursor-pointer transition-all relative">
-              <div class="w-6 h-6 rounded-full bg-[#1d1a17] border border-[#3a2e21] group-hover:border-[#d97706] flex items-center justify-center text-[11px] text-[#e5c185] relative">
-                <span>⑃</span>
-                <span class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#d97706] text-[#09090b] font-bold text-[9px] flex items-center justify-center leading-none">+</span>
-              </div>
-              <span class="text-[10px] text-[#e5e2dc] font-medium">Bus</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <%# Collapsed Compact Track Creator & Type Picker (Visible when panel is w-14) %>
-    <div data-workstation-target="collapsedTrackCreator"
-         class="hidden flex-col items-center gap-1.5 w-full">
-      <%# Expandable Track Type Picker Menu (Audio / MIDI / Bus) %>
-      <div data-workstation-target="collapsedTrackMenu"
-           role="menu"
-           aria-label="Choose Track Type to Add"
-           class="hidden flex-col gap-1 w-full pb-1.5 border-b border-[#26221e]">
-        <button type="button"
-                role="menuitem"
-                data-track-kind="audio"
-                data-action="click->workstation#addEmptyTrack"
-                title="Add Audio Track"
-                aria-label="Add Audio Track"
-                class="w-full py-1.5 rounded bg-[#151413] border border-[#262320] hover:border-[#d97706] hover:bg-[#1f1c19] flex flex-col items-center justify-center gap-0.5 group cursor-pointer transition-all">
-          <span class="text-[11px] text-[#e5c185] leading-none">〰</span>
-          <span class="font-mono text-[8px] font-semibold text-[#e5e2dc] uppercase tracking-tight leading-none">Audio</span>
-        </button>
-
-        <button type="button"
-                role="menuitem"
-                data-track-kind="midi"
-                data-action="click->workstation#addEmptyTrack"
-                title="Add MIDI Track"
-                aria-label="Add MIDI Track"
-                class="w-full py-1.5 rounded bg-[#151413] border border-[#262320] hover:border-[#d97706] hover:bg-[#1f1c19] flex flex-col items-center justify-center gap-0.5 group cursor-pointer transition-all">
-          <span class="text-[11px] text-[#e5c185] leading-none">🎹</span>
-          <span class="font-mono text-[8px] font-semibold text-[#e5e2dc] uppercase tracking-tight leading-none">MIDI</span>
-        </button>
-
-        <button type="button"
-                role="menuitem"
-                data-track-kind="bus"
-                data-action="click->workstation#addEmptyTrack"
-                title="Add Bus Track"
-                aria-label="Add Bus Track"
-                class="w-full py-1.5 rounded bg-[#151413] border border-[#262320] hover:border-[#d97706] hover:bg-[#1f1c19] flex flex-col items-center justify-center gap-0.5 group cursor-pointer transition-all">
-          <span class="text-[11px] text-[#e5c185] leading-none">⑃</span>
-          <span class="font-mono text-[8px] font-semibold text-[#e5e2dc] uppercase tracking-tight leading-none">Bus</span>
-        </button>
-      </div>
-
-      <%# Primary "+" Trigger Button at Bottom of Collapsed Tracks Panel %>
-      <button type="button"
-              data-workstation-target="collapsedTrackTrigger"
-              data-action="click->workstation#toggleCollapsedTrackMenu"
-              aria-expanded="false"
-              aria-haspopup="menu"
-              title="Add Track (Choose Audio, MIDI, or Bus)"
-              aria-label="Add Track — Choose Track Type"
-              class="w-full h-9 rounded bg-[#151413] border border-[#3a2e21] hover:border-[#d97706] hover:bg-[#1f1c19] flex flex-col items-center justify-center gap-0.5 group cursor-pointer transition-all">
-        <span data-workstation-target="collapsedTrackTriggerIcon"
-              class="w-4 h-4 rounded-full bg-[#d97706] text-[#09090b] font-bold text-[11px] flex items-center justify-center leading-none shadow-xs">+</span>
-        <span class="font-mono text-[7px] font-semibold tracking-wider text-[#8e8a83] group-hover:text-[#e5e2dc] uppercase leading-none">ADD</span>
-      </button>
-    </div>
+  <%# Track Header Rows List (aligned 1:1 with DAW timeline lanes: 68px per row, synced scrollY) %>
+  <div id="track_headers_list"
+       data-workstation-target="trackHeadersList"
+       data-action="scroll->workstation#onTrackHeadersScroll"
+       class="flex-1 overflow-y-auto overflow-x-hidden">
+    <% tracks.each do |track| %>
+      <%= render "workstation/track_header_row", track: track, collapsed: !headers_open %>
+    <% end %>
   </div>
+
+  <%# Bottom 12px spacer rail matching #jaku-daw-timeline-hscroll so scroll viewports align 1:1 %>
+  <div class="h-3 w-full bg-[#0a0908] border-t border-[#1e1b18] shrink-0" aria-hidden="true"></div>
 </aside>

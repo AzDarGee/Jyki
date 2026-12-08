@@ -444,24 +444,70 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     visit workstation_url
     assert_selector "#jaku-daw-timeline-canvas[data-instance-count]"
 
-    # 1. Collapsible "ADD EMPTY TRACK" container in tracks drawer
+    # 1. Animated header-bar Add Empty Track popover (beside trackHeadersTitleLabel, left of close drawer button)
+    #    and 1:1 vertical alignment between tracklist rows and DAW timeline lanes
     toggle_btn = find("[data-workstation-target='trackCreatorToggleBtn']")
     body = find("#jaku-add-empty-track-body", visible: :all)
-    assert_equal "true", toggle_btn["aria-expanded"]
-    assert_equal "false", body["data-collapsed"]
-    assert_includes body[:class], "grid-rows-[1fr]"
-
-    toggle_btn.click
     assert_equal "false", toggle_btn["aria-expanded"]
     assert_equal "true", body["data-collapsed"]
-    assert_includes body[:class], "grid-rows-[0fr]"
     assert_includes body[:class], "opacity-0"
+    assert_includes body[:class], "scale-95"
+
+    # Verify horizontal placement in header bar: title < add button < collapse drawer button
+    header_layout = page.evaluate_script(<<~JS)
+      (() => {
+        const title = document.querySelector("[data-workstation-target='trackHeadersTitleLabel']").getBoundingClientRect();
+        const addBtn = document.querySelector("[data-workstation-target='trackCreatorToggleBtn']").getBoundingClientRect();
+        const closeBtn = document.querySelector("[data-workstation-target='trackHeadersToggleBtn']").getBoundingClientRect();
+        const canvas = document.getElementById("jaku-daw-timeline-canvas").getBoundingClientRect();
+        const rows = Array.from(document.querySelectorAll("[data-mixer-target='trackHeaderRow']")).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, height: r.height };
+        });
+        return { title, addBtn, closeBtn, canvasTop: canvas.top, rows };
+      })()
+    JS
+    assert_operator header_layout["title"]["right"], :<=, header_layout["addBtn"]["left"] + 1
+    assert_operator header_layout["addBtn"]["right"], :<=, header_layout["closeBtn"]["left"] + 1
+    header_layout["rows"].each_with_index do |row, idx|
+      expected_top = header_layout["canvasTop"] + 28 + (idx * 68)
+      assert_in_delta expected_top, row["top"], 1.5, "Track header row #{idx} top should align with timeline lane #{idx}"
+      assert_in_delta 68.0, row["height"], 1.0, "Track header row #{idx} height should match timeline laneHeight (68px)"
+    end
 
     toggle_btn.click
     assert_equal "true", toggle_btn["aria-expanded"]
     assert_equal "false", body["data-collapsed"]
-    assert_includes body[:class], "grid-rows-[1fr]"
     assert_includes body[:class], "opacity-100"
+    assert_includes body[:class], "scale-100"
+    assert_selector "#jaku-add-empty-track-body button[data-track-kind='audio']"
+    assert_selector "#jaku-add-empty-track-body button[data-track-kind='midi']"
+    assert_selector "#jaku-add-empty-track-body button[data-track-kind='bus']"
+
+    # Add a new MIDI track and verify the track lane immediately renders in the DAW timeline
+    initial_track_count = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.trackCount)")
+    find("#jaku-add-empty-track-body button[data-track-kind='midi']").click
+    assert_equal "false", toggle_btn["aria-expanded"]
+    assert_equal "true", body["data-collapsed"]
+    assert_selector "[data-mixer-target='trackHeaderRow']", count: initial_track_count + 1
+    assert_selector "#jaku-daw-timeline-canvas[data-track-count='#{initial_track_count + 1}']"
+
+    new_row_layout = page.evaluate_script(<<~JS)
+      (() => {
+        const canvas = document.getElementById("jaku-daw-timeline-canvas").getBoundingClientRect();
+        const rows = Array.from(document.querySelectorAll("[data-mixer-target='trackHeaderRow']")).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, height: r.height };
+        });
+        return { canvasTop: canvas.top, rows };
+      })()
+    JS
+    assert_equal initial_track_count + 1, new_row_layout["rows"].size
+    new_row_layout["rows"].each_with_index do |row, idx|
+      expected_top = new_row_layout["canvasTop"] + 28 + (idx * 68)
+      assert_in_delta expected_top, row["top"], 1.5, "Track header row #{idx} top should align with timeline lane #{idx}"
+      assert_in_delta 68.0, row["height"], 1.0, "Track header row #{idx} height should match timeline laneHeight (68px)"
+    end
 
     # 2. Marquee drag starting OUTSIDE Track 2 clip ("ATMOS FOIL STEM", bar 2..5 -> x 68..272)
     # from true empty space x = 20 (bar 1.29, y = 174) into x = 136 (bar 3.0)

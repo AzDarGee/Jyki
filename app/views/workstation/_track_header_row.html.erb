@@ -1,7 +1,7 @@
 <%# Single Track Header Row (height h-[68px] synchronized with timeline lane height) %>
 <% is_collapsed = local_assigns.fetch(:collapsed, false) %>
 <div id="track_header_row_<%= track[:id] %>"
-     class="group h-[68px] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden <%= track[:selected] ? 'bg-[#191613] border-l-2 border-l-[#d97706]' : 'bg-[#121110] hover:bg-[#161513]' %>"
+     class="group h-[68px] shrink-0 box-border border-b border-[#221f1d] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden <%= track[:selected] ? 'bg-[#191613] border-l-2 border-l-[#d97706]' : 'bg-[#121110] hover:bg-[#161513]' %>"
      data-mixer-target="trackHeaderRow"
      data-track-id="<%= track[:id] %>"
      data-track-uuid="<%= track[:uuid] %>"

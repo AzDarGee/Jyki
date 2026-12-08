@@ -119,7 +119,8 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
     # 6. Add Track & Delete Track real-time sync
     Capybara.using_session(:peer_a) do
       @before_tracks = find("[data-workstation-target='trackCount']").text.to_i
-      find("button[data-action='click->workstation#addEmptyTrack'][data-track-kind='midi']").click
+      find("[data-workstation-target='trackCreatorToggleBtn']").click
+      find("#jaku-add-empty-track-body button[data-action='click->workstation#addEmptyTrack'][data-track-kind='midi']").click
       assert_selector "[data-workstation-target='trackCount']", text: (@before_tracks + 1).to_s, wait: 8
       @new_track_id = all("[data-mixer-target='trackHeaderRow']").last["data-track-id"]
     end

@@ -2335,6 +2335,7 @@ export default class extends Controller {
       automation: JSON.stringify(this.serializeTrackAutomation(nextTrack))
     })
     this.selectedTrackId = resolvedId
+    this.selectedTrackIds = new Set([ resolvedId ])
     this.syncScrollerGeometry()
     this.renderFrame()
   }
@@ -3648,6 +3649,7 @@ export default class extends Controller {
     const totalClips = this.tracks.reduce((sum, t) => sum + (t.clips?.length || 0), 0)
     const primaryClip = this.getPrimarySelectedClip()
     const primaryLoop = primaryClip ? computeAbletonLoopLayout(primaryClip) : null
+    this.element.dataset.trackCount = String(this.tracks.length)
     this.element.dataset.clipCount = String(totalClips)
     this.element.dataset.selectedClipCount = String(this.selectedClipIds.size)
     this.element.dataset.clipSelectionId = this.clipSelection?.clipId || ""

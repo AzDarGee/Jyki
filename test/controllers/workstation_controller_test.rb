@@ -59,12 +59,10 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-zone='track-headers'][class*='transition-all']", /01\. Sub Bass 808/
     assert_select "[data-mixer-target='trackHeaderRow'][data-action*='mixer#handleTrackRowClick']", minimum: 4
     assert_select "[data-mixer-target='collapsedTrackPill']", minimum: 4
-    assert_select "[data-zone='track-headers'] [data-workstation-target='trackCreatorBox'] [data-workstation-target='expandedTrackCreator']"
-    assert_select "[data-zone='track-headers'] [data-workstation-target='trackCreatorBox'] [data-workstation-target='collapsedTrackCreator']"
-    assert_select "[data-zone='track-headers'] [data-workstation-target='collapsedTrackCreator'] [data-workstation-target='collapsedTrackTrigger'][data-action*='workstation#toggleCollapsedTrackMenu']"
-    assert_select "[data-zone='track-headers'] [data-workstation-target='collapsedTrackMenu'] button[data-track-kind='audio'][data-action*='workstation#addEmptyTrack']"
-    assert_select "[data-zone='track-headers'] [data-workstation-target='collapsedTrackMenu'] button[data-track-kind='midi'][data-action*='workstation#addEmptyTrack']"
-    assert_select "[data-zone='track-headers'] [data-workstation-target='collapsedTrackMenu'] button[data-track-kind='bus'][data-action*='workstation#addEmptyTrack']"
+    assert_select "[data-zone='track-headers'] [data-workstation-target='trackCreatorBox'] [data-workstation-target='trackCreatorToggleBtn'][data-action*='workstation#toggleTrackCreator']"
+    assert_select "[data-zone='track-headers'] #jaku-add-empty-track-body[data-workstation-target='trackCreatorBody'] button[data-track-kind='audio'][data-action*='workstation#addEmptyTrack']"
+    assert_select "[data-zone='track-headers'] #jaku-add-empty-track-body[data-workstation-target='trackCreatorBody'] button[data-track-kind='midi'][data-action*='workstation#addEmptyTrack']"
+    assert_select "[data-zone='track-headers'] #jaku-add-empty-track-body[data-workstation-target='trackCreatorBody'] button[data-track-kind='bus'][data-action*='workstation#addEmptyTrack']"
     assert_select "[data-zone='timeline'] canvas[data-controller*='daw-timeline'][data-action*='wheel->daw-timeline#onWheel']"
     assert_select "[data-zone='timeline'] #jaku-daw-timeline-vscroll[data-workstation-target='timelineScroller'] #jaku-daw-timeline-vscroll-spacer"
     assert_select "#track_headers_list[data-action*='scroll->workstation#onTrackHeadersScroll']"

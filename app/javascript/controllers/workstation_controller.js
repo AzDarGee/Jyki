@@ -30,9 +30,7 @@ export default class extends Controller {
     "undoButton", "redoButton",
     "zoomSlider", "zoomReadout",
     "trackHeadersColumn", "trackHeadersTitleLabel", "trackHeadersToggleBtn", "trackHeadersToggleIcon",
-    "trackCreatorBox", "expandedTrackCreator", "trackCreatorToggleBtn", "trackCreatorChevron", "trackCreatorBody",
-    "collapsedTrackCreator", "collapsedTrackMenu",
-    "collapsedTrackTrigger", "collapsedTrackTriggerIcon",
+    "trackCreatorBox", "trackCreatorToggleBtn", "trackCreatorIcon", "trackCreatorBtnLabel", "trackCreatorBody",
     "expandedTrackContent", "collapsedTrackContent", "trackHeadersList", "trackCount",
     "timelineCanvas", "timelineScroller", "playheadLine", "hudRendererLabel", "hudWasmStatus",
     "aiLabPanel", "aiRailButton", "aiModeButton", "aiPromptInput", "aiRunButton", "aiRunLabel", "aiResponseBox",
@@ -127,8 +125,12 @@ export default class extends Controller {
     this.element.addEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.addEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
     this.element.addEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
+    this.boundDocumentClick = (e) => this.onDocumentClick(e)
+    this.boundDocumentKeydown = (e) => this.onDocumentKeydown(e)
     this.element.addEventListener("right-sidebar:state-changed", this.boundRightSidebarChanged)
     window.addEventListener("storage", this.boundStorageSync)
+    document.addEventListener("click", this.boundDocumentClick)
+    document.addEventListener("keydown", this.boundDocumentKeydown)
 
     this.applyTheme(this.themes[this.themeIndex].id, { persist: false, broadcast: false })
     if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoomToSliderValue(this.zoomValue))
@@ -159,6 +161,8 @@ export default class extends Controller {
     this.element.removeEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
     this.element.removeEventListener("right-sidebar:state-changed", this.boundRightSidebarChanged)
     window.removeEventListener("storage", this.boundStorageSync)
+    document.removeEventListener("click", this.boundDocumentClick)
+    document.removeEventListener("keydown", this.boundDocumentKeydown)
     if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
     if (this.uiStatePersistTimer) clearTimeout(this.uiStatePersistTimer)
     if (this.meterRafId) cancelAnimationFrame(this.meterRafId)
@@ -1422,19 +1426,15 @@ export default class extends Controller {
       if (this.hasTrackHeadersToggleBtnTarget) {
         this.trackHeadersToggleBtnTarget.setAttribute("aria-expanded", "true")
       }
-      if (this.hasTrackCreatorBoxTarget) {
-        this.trackCreatorBoxTarget.classList.remove("p-1.5")
-        this.trackCreatorBoxTarget.classList.add("p-2.5")
+      if (this.hasTrackCreatorBtnLabelTarget) {
+        this.trackCreatorBtnLabelTarget.classList.remove("hidden")
+        this.trackCreatorBtnLabelTarget.classList.add("inline")
       }
-      if (this.hasExpandedTrackCreatorTarget) {
-        this.expandedTrackCreatorTarget.classList.remove("hidden")
-        this.expandedTrackCreatorTarget.classList.add("block")
+      if (this.hasTrackCreatorBodyTarget) {
+        this.trackCreatorBodyTarget.classList.remove("left-0", "origin-top-left")
+        this.trackCreatorBodyTarget.classList.add("right-0", "origin-top-right")
       }
-      if (this.hasCollapsedTrackCreatorTarget) {
-        this.collapsedTrackCreatorTarget.classList.remove("flex")
-        this.collapsedTrackCreatorTarget.classList.add("hidden")
-      }
-      this.closeCollapsedTrackMenu()
+      this.closeTrackCreator()
     } else {
       this.trackHeadersColumnTarget.classList.remove("w-60")
       this.trackHeadersColumnTarget.classList.add("w-14")
@@ -1448,18 +1448,15 @@ export default class extends Controller {
       if (this.hasTrackHeadersToggleBtnTarget) {
         this.trackHeadersToggleBtnTarget.setAttribute("aria-expanded", "false")
       }
-      if (this.hasTrackCreatorBoxTarget) {
-        this.trackCreatorBoxTarget.classList.remove("p-2.5")
-        this.trackCreatorBoxTarget.classList.add("p-1.5")
+      if (this.hasTrackCreatorBtnLabelTarget) {
+        this.trackCreatorBtnLabelTarget.classList.remove("inline")
+        this.trackCreatorBtnLabelTarget.classList.add("hidden")
       }
-      if (this.hasExpandedTrackCreatorTarget) {
-        this.expandedTrackCreatorTarget.classList.remove("block")
-        this.expandedTrackCreatorTarget.classList.add("hidden")
+      if (this.hasTrackCreatorBodyTarget) {
+        this.trackCreatorBodyTarget.classList.remove("right-0", "origin-top-right")
+        this.trackCreatorBodyTarget.classList.add("left-0", "origin-top-left")
       }
-      if (this.hasCollapsedTrackCreatorTarget) {
-        this.collapsedTrackCreatorTarget.classList.remove("hidden")
-        this.collapsedTrackCreatorTarget.classList.add("flex")
-      }
+      this.closeTrackCreator()
     }
 
     this.syncTrackRowsCollapseState(isOpen)
@@ -1469,54 +1466,46 @@ export default class extends Controller {
     if (event) event.stopPropagation()
     if (!this.hasTrackCreatorBodyTarget) return
     const isCollapsed = this.trackCreatorBodyTarget.dataset.collapsed === "true"
-    const nextCollapsed = !isCollapsed
+    this.setTrackCreatorOpen(isCollapsed)
+    this.ensureRootUrlLocked()
+  }
+
+  setTrackCreatorOpen(isOpen) {
+    if (!this.hasTrackCreatorBodyTarget) return
+    const nextCollapsed = !isOpen
     this.trackCreatorBodyTarget.dataset.collapsed = nextCollapsed ? "true" : "false"
     this.trackCreatorBodyTarget.setAttribute("aria-hidden", nextCollapsed ? "true" : "false")
-    this.trackCreatorBodyTarget.classList.toggle("grid-rows-[0fr]", nextCollapsed)
-    this.trackCreatorBodyTarget.classList.toggle("grid-rows-[1fr]", !nextCollapsed)
     this.trackCreatorBodyTarget.classList.toggle("opacity-0", nextCollapsed)
     this.trackCreatorBodyTarget.classList.toggle("opacity-100", !nextCollapsed)
-    this.trackCreatorBodyTarget.classList.toggle("mt-0", nextCollapsed)
-    this.trackCreatorBodyTarget.classList.toggle("mt-2", !nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("scale-95", nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("scale-100", !nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("-translate-y-1.5", nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("translate-y-0", !nextCollapsed)
     this.trackCreatorBodyTarget.classList.toggle("pointer-events-none", nextCollapsed)
+    this.trackCreatorBodyTarget.classList.toggle("pointer-events-auto", !nextCollapsed)
     if (this.hasTrackCreatorToggleBtnTarget) {
-      this.trackCreatorToggleBtnTarget.setAttribute("aria-expanded", nextCollapsed ? "false" : "true")
+      this.trackCreatorToggleBtnTarget.setAttribute("aria-expanded", isOpen ? "true" : "false")
+      this.trackCreatorToggleBtnTarget.classList.toggle("border-[#d97706]", isOpen)
+      this.trackCreatorToggleBtnTarget.classList.toggle("bg-[#241d15]", isOpen)
     }
-    if (this.hasTrackCreatorChevronTarget) {
-      this.trackCreatorChevronTarget.classList.toggle("-rotate-90", nextCollapsed)
+    if (this.hasTrackCreatorIconTarget) {
+      this.trackCreatorIconTarget.classList.toggle("rotate-45", isOpen)
     }
-    this.ensureRootUrlLocked()
   }
 
-  toggleCollapsedTrackMenu(event) {
-    if (event) event.stopPropagation()
-    if (!this.hasCollapsedTrackMenuTarget) return
-    const isMenuHidden = this.collapsedTrackMenuTarget.classList.contains("hidden")
-    if (isMenuHidden) {
-      this.collapsedTrackMenuTarget.classList.remove("hidden")
-      this.collapsedTrackMenuTarget.classList.add("flex")
-      if (this.hasCollapsedTrackTriggerTarget) {
-        this.collapsedTrackTriggerTarget.setAttribute("aria-expanded", "true")
-      }
-      if (this.hasCollapsedTrackTriggerIconTarget) {
-        this.collapsedTrackTriggerIconTarget.textContent = "×"
-      }
-    } else {
-      this.closeCollapsedTrackMenu()
-    }
-    this.ensureRootUrlLocked()
+  closeTrackCreator() {
+    this.setTrackCreatorOpen(false)
   }
 
-  closeCollapsedTrackMenu() {
-    if (this.hasCollapsedTrackMenuTarget) {
-      this.collapsedTrackMenuTarget.classList.remove("flex")
-      this.collapsedTrackMenuTarget.classList.add("hidden")
-    }
-    if (this.hasCollapsedTrackTriggerTarget) {
-      this.collapsedTrackTriggerTarget.setAttribute("aria-expanded", "false")
-    }
-    if (this.hasCollapsedTrackTriggerIconTarget) {
-      this.collapsedTrackTriggerIconTarget.textContent = "+"
+  onDocumentClick(event) {
+    if (!this.hasTrackCreatorBodyTarget || this.trackCreatorBodyTarget.dataset.collapsed === "true") return
+    if (this.hasTrackCreatorBoxTarget && this.trackCreatorBoxTarget.contains(event.target)) return
+    this.closeTrackCreator()
+  }
+
+  onDocumentKeydown(event) {
+    if (event.key === "Escape" && this.hasTrackCreatorBodyTarget && this.trackCreatorBodyTarget.dataset.collapsed === "false") {
+      this.closeTrackCreator()
     }
   }
 
@@ -1556,6 +1545,7 @@ export default class extends Controller {
   // Append Empty Track (Audio / MIDI / Bus) via Turbo Stream + CRDT + Timeline Sync
   async addEmptyTrack(event) {
     const kind = event.currentTarget.dataset.trackKind || "audio"
+    this.closeTrackCreator()
     const domCount = this.hasTrackHeadersListTarget
       ? this.trackHeadersListTarget.children.length
       : 0
@@ -1623,7 +1613,7 @@ export default class extends Controller {
       }
     })
     this.syncTrackRowsCollapseState(this.trackHeadersOpenValue)
-    this.closeCollapsedTrackMenu()
+    this.closeTrackCreator()
 
     if (!createdTrackId && this.hasTrackHeadersListTarget) {
       const lastChild = this.trackHeadersListTarget.lastElementChild
@@ -1858,7 +1848,7 @@ export default class extends Controller {
     if (this.hasTrackHeadersListTarget) {
       const row = document.createElement("div")
       row.id = `track_header_row_${trackId}`
-      row.className = "h-[68px] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden bg-[#121110] hover:bg-[#161513]"
+      row.className = "group h-[68px] shrink-0 box-border border-b border-[#221f1d] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden bg-[#121110] hover:bg-[#161513]"
       row.setAttribute("data-mixer-target", "trackHeaderRow")
       row.dataset.trackId = String(trackId)
       row.dataset.trackUuid = serialized.uuid || ""
