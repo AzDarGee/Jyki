@@ -113,7 +113,7 @@ export default class extends Controller {
     this.masterBus = getJykiMasterBus()
     this.meterWasm = null
     this.masterMeterMode = "wave"
-    this.fftPeakHold = new Float32Array(48)
+    this.fftPeakHold = new Float32Array(128)
     this.lastMeterTickMs = performance.now()
     this.initMasterMeterWasm()
     this.startMasterMeterLoop()
@@ -130,6 +130,7 @@ export default class extends Controller {
     this.element.removeEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.removeEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
     this.element.removeEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
+    this.stopWorkstationAudioPreview()
     if (this.meterRafId) cancelAnimationFrame(this.meterRafId)
   }
 
@@ -417,6 +418,14 @@ export default class extends Controller {
     if (this.hasDjWorkspaceTarget) {
       this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = String(this.playingValue)
     }
+
+    // Wake Master Audio Bus & start/stop live BPM-synced audio output!
+    if (this.playingValue) {
+      this.startWorkstationAudioPreview()
+    } else {
+      this.stopWorkstationAudioPreview()
+    }
+
     if (!remote) {
       this.emitCrdtTelemetry({
         immediate: true,
@@ -428,6 +437,7 @@ export default class extends Controller {
   stopTransport(_event, { remote = false } = {}) {
     this.playingValue = false
     this.recordingValue = false
+    this.stopWorkstationAudioPreview()
     this.syncTransportUi()
     if (this.hasPositionDisplayTarget) this.positionDisplayTarget.textContent = "1.1"
     if (this.hasPlayheadLineTarget) this.playheadLineTarget.style.left = "0px"
@@ -443,6 +453,62 @@ export default class extends Controller {
         immediate: true,
         transport: { playing: false, recording: false, playhead_bar: 1.0 }
       })
+    }
+  }
+
+  // Lightweight BPM-locked WebAudio Groove so pressing Play immediately drives real stereo sound into the Rust+C Meter!
+  startWorkstationAudioPreview() {
+    const ctx = this.masterBus?.ensureContext()
+    if (!ctx) return
+    this.stopWorkstationAudioPreview()
+
+    let step = 0
+    const playStep = () => {
+      if (!this.playingValue) return
+      const now = ctx.currentTime
+      const beat = step % 4
+
+      // 1. Sub-Kick / Tabla Dayan pulse on every beat (deep punch on Beat 1!)
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = beat === 0 ? "sine" : "triangle"
+      osc.frequency.setValueAtTime(beat === 0 ? 135 : 220, now)
+      osc.frequency.exponentialRampToValueAtTime(beat === 0 ? 42 : 95, now + 0.14)
+      gain.gain.setValueAtTime(beat === 0 ? 0.35 : 0.14, now)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18)
+      osc.connect(gain)
+      this.masterBus.connectNode(gain)
+      osc.start(now)
+      osc.stop(now + 0.19)
+
+      // 2. Warm Stereo Sitar/Pad Pluck on Beat 1 & Beat 3
+      if (beat === 0 || beat === 2) {
+        const padOsc = ctx.createOscillator()
+        const padGain = ctx.createGain()
+        const pan = ctx.createStereoPanner()
+        padOsc.type = "sawtooth"
+        padOsc.frequency.setValueAtTime(beat === 0 ? 261.63 : 392.0, now) // Sa -> Pa
+        pan.pan.setValueAtTime(beat === 0 ? -0.35 : 0.35, now) // Alternates L/R so L/R meter bars dance independently!
+        padGain.gain.setValueAtTime(0.08, now)
+        padGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42)
+        padOsc.connect(padGain).connect(pan)
+        this.masterBus.connectNode(pan)
+        padOsc.start(now)
+        padOsc.stop(now + 0.45)
+      }
+
+      step++
+      const msPerBeat = 60000.0 / Math.max(40, this.bpmValue || 128)
+      this.previewTimerId = setTimeout(playStep, msPerBeat)
+    }
+
+    playStep()
+  }
+
+  stopWorkstationAudioPreview() {
+    if (this.previewTimerId) {
+      clearTimeout(this.previewTimerId)
+      this.previewTimerId = null
     }
   }
 
@@ -1605,16 +1671,18 @@ export default class extends Controller {
   async initMasterMeterWasm() {
     try {
       const resp = await fetch("/wasm/jyki_master_meter.wasm")
-      if (!resp.ok) return
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} loading jyki_master_meter.wasm`)
       const bytes = await resp.arrayBuffer()
       const { instance } = await WebAssembly.instantiate(bytes, {})
       this.meterWasm = instance.exports
       this.meterWasm.meter_reset?.()
+      this.meterWasm.meter_set_mode?.(this.masterMeterMode === "fft" ? 1 : 0)
       if (this.hasHudWasmStatusTarget) {
         this.hudWasmStatusTarget.textContent = "RUST+C · LIVE"
       }
-    } catch (_e) {
-      // Graceful fallback if WASM fails to load
+      console.log("✅ [MasterMeter] Rust+C WASM loaded:", Object.keys(this.meterWasm))
+    } catch (err) {
+      console.error("❌ [MasterMeter] WASM load failed:", err)
     }
   }
 
@@ -1645,33 +1713,70 @@ export default class extends Controller {
       this.lastMeterTickMs = nowMs
 
       const audioData = this.masterBus?.readStereoSamples()
+      const isFftMode = this.masterMeterMode === "fft"
       let scopeWave = null
       let scopeLen  = 0
+      let fftBars   = null
       let barPctL   = 2
       let barPctR   = 2
       let lufsVal   = -70.0
+      let peakLevel = 0.0
       let hasSignal = false
 
       if (audioData && this.meterWasm) {
         const mem = new Float32Array(this.meterWasm.memory.buffer)
-        const n = Math.min(2048, audioData.left.length)
+        const srcLen = audioData.left.length
+        const n = Math.min(2048, srcLen)
+        const startIdx = srcLen - n
         const lOffset = this.meterWasm.meter_left_ptr() >> 2
         const rOffset = this.meterWasm.meter_right_ptr() >> 2
 
-        // Zero-GC copy of live stereo WebAudio frames into Rust/C WASM linear memory
-        mem.set(audioData.left.subarray(0, n), lOffset)
-        mem.set(audioData.right.subarray(0, n), rOffset)
+        // Zero-GC copy of the LATEST live stereo WebAudio frames into Rust/C WASM linear memory
+        mem.set(audioData.left.subarray(startIdx, srcLen), lOffset)
+        mem.set(audioData.right.subarray(startIdx, srcLen), rOffset)
 
-        // Execute C99 K-Weighted LUFS + Ballistic Peak + Zero-Crossing Trigger via Rust!
+        // Execute C99 K-Weighted LUFS + Ballistic Peak + Zero-Crossing Trigger / FFT via Rust!
         scopeLen = this.meterWasm.meter_process(n, audioData.sampleRate, dtSec)
         barPctL  = this.meterWasm.meter_bar_pct_l()
         barPctR  = this.meterWasm.meter_bar_pct_r()
         lufsVal  = this.meterWasm.meter_lufs()
 
-        const sOffset = this.meterWasm.meter_scope_ptr() >> 2
-        scopeWave = mem.subarray(sOffset, sOffset + scopeLen)
-        hasSignal = (this.meterWasm.meter_peak_l() > 0.0015 || this.meterWasm.meter_peak_r() > 0.0015)
+        if (isFftMode && this.meterWasm.meter_fft_ptr) {
+          const fOffset = this.meterWasm.meter_fft_ptr() >> 2
+          fftBars = mem.subarray(fOffset, fOffset + scopeLen)
+        } else {
+          const sOffset = this.meterWasm.meter_scope_ptr() >> 2
+          scopeWave = mem.subarray(sOffset, sOffset + scopeLen)
+        }
+        peakLevel = Math.max(this.meterWasm.meter_peak_l(), this.meterWasm.meter_peak_r())
+        hasSignal = peakLevel > 0.0015
+      } else if (audioData) {
+        // Lightweight JS fallback while WASM initializes
+        const left = audioData.left
+        const right = audioData.right
+        let peakL = 0
+        let peakR = 0
+        for (let i = 0; i < left.length; i++) {
+          const al = Math.abs(left[i])
+          const ar = Math.abs(right[i])
+          if (al > peakL) peakL = al
+          if (ar > peakR) peakR = ar
+        }
+        peakLevel = Math.max(peakL, peakR)
+        hasSignal = peakLevel > 0.0015
+        barPctL = peakL > 1e-4 ? Math.max(2, Math.min(100, ((20 * Math.log10(peakL) + 54) / 54) * 100)) : 2
+        barPctR = peakR > 1e-4 ? Math.max(2, Math.min(100, ((20 * Math.log10(peakR) + 54) / 54) * 100)) : 2
+        scopeWave = left
+        scopeLen = left.length
       }
+
+      // Smooth bounded visual gain for WAVE mode so normal mixing levels (-18..-10 dBFS)
+      // visibly fill the 36px strip while preserving dynamics and soft-limiting hot peaks.
+      const targetScopeGain = peakLevel > 0.002
+        ? Math.max(1.5, Math.min(5.0, 0.72 / Math.max(peakLevel, 0.14)))
+        : 2.5
+      const gainAlpha = 1.0 - Math.exp(-dtSec * 4.0)
+      this.scopeVisualGain = (this.scopeVisualGain ?? 2.5) + (targetScopeGain - (this.scopeVisualGain ?? 2.5)) * gainAlpha
 
       if (this.hasMasterMeterCanvasTarget) {
         const canvas = this.masterMeterCanvasTarget
@@ -1692,33 +1797,132 @@ export default class extends Controller {
           const idleColor   = styles.getPropertyValue("--saanskara-border-bronze").trim() || "#5c3d1e"
           const midY = h / 2
 
-          ctx.beginPath()
-          ctx.strokeStyle = hasSignal ? (lufsVal > -3.0 ? alertColor : activeColor) : idleColor
-          ctx.lineWidth = (hasSignal ? 1.5 : 1.0) * dpr
+          if (isFftMode && fftBars && fftBars.length > 0) {
+            const count = fftBars.length
+            if (!this.fftPeakHold || this.fftPeakHold.length !== count) {
+              this.fftPeakHold = new Float32Array(count)
+            }
 
-          if (scopeWave && scopeLen > 32 && hasSignal) {
-            // Draw REAL phase-locked audio samples computed by C99 + Rust!
-            const windowSamples = Math.min(scopeLen, 512)
-            for (let px = 0; px < w; px += 2) {
-              const idx = Math.floor((px / w) * windowSamples)
-              const sample = Math.max(-1.0, Math.min(1.0, scopeWave[idx]))
-              const y = midY - sample * (h * 0.44)
-              if (px === 0) ctx.moveTo(px, y)
-              else ctx.lineTo(px, y)
+            // Subtle logarithmic frequency scale guides (Lows on left -> Highs on right)
+            const sampleRate = audioData?.sampleRate || 48000
+            const minHz = 20
+            const maxHz = Math.min(20000, sampleRate * 0.45)
+            const logSpan = Math.log(maxHz / minHz)
+            const markers = [
+              { hz: 60, label: "60" },
+              { hz: 250, label: "250" },
+              { hz: 1000, label: "1k" },
+              { hz: 4000, label: "4k" },
+              { hz: 16000, label: "16k" }
+            ]
+            ctx.save()
+            ctx.font = `${Math.max(8, Math.round(7.5 * dpr))}px ui-monospace, SFMono-Regular, Menlo, monospace`
+            ctx.textAlign = "center"
+            ctx.textBaseline = "top"
+            for (const m of markers) {
+              if (m.hz >= maxHz) continue
+              const mx = (Math.log(m.hz / minHz) / logSpan) * w
+              ctx.fillStyle = "rgba(142, 138, 131, 0.14)"
+              ctx.fillRect(Math.round(mx), 0, Math.max(1, Math.floor(dpr * 0.75)), h)
+              ctx.fillStyle = "rgba(142, 138, 131, 0.35)"
+              ctx.fillText(m.label, mx, 1 * dpr)
+            }
+            ctx.restore()
+
+            const gap = count > 80 ? Math.max(1, Math.round(1 * dpr)) : Math.max(1, Math.floor(2 * dpr))
+            const stepW = w / count
+            const barW = Math.max(1, stepW - gap)
+            const usableH = h - 2 * dpr
+
+            // Soft continuous spectral contour glow behind the 128 bars
+            if (hasSignal) {
+              ctx.beginPath()
+              ctx.moveTo(0, h)
+              for (let i = 0; i < count; i++) {
+                const val = Math.max(0, Math.min(1, fftBars[i]))
+                const cx = (i + 0.5) * stepW
+                const cy = h - Math.max(1 * dpr, val * usableH)
+                ctx.lineTo(cx, cy)
+              }
+              ctx.lineTo(w, h)
+              ctx.closePath()
+              ctx.save()
+              ctx.globalAlpha = 0.14
+              ctx.fillStyle = activeColor
+              ctx.fill()
+              ctx.restore()
+            }
+
+            // Crisp 128-band logarithmic bars + smooth peak-hold caps
+            const capH = Math.max(1, Math.round(1.25 * dpr))
+            for (let i = 0; i < count; i++) {
+              const val = Math.max(0, Math.min(1, fftBars[i]))
+              if (val > this.fftPeakHold[i]) {
+                this.fftPeakHold[i] = val
+              } else {
+                this.fftPeakHold[i] = Math.max(0, this.fftPeakHold[i] - dtSec * 0.42)
+              }
+              const x = i * stepW
+              const barH = Math.max(1 * dpr, val * usableH)
+              ctx.fillStyle = val > 0.82 ? alertColor : (hasSignal ? activeColor : idleColor)
+              ctx.fillRect(x, h - barH, barW, barH)
+
+              if (this.fftPeakHold[i] > 0.03) {
+                const capY = Math.max(0, h - this.fftPeakHold[i] * usableH - capH)
+                ctx.fillStyle = alertColor
+                ctx.fillRect(x, capY, barW, capH)
+              }
             }
           } else {
-            // True flatline when audio is silent!
-            ctx.moveTo(0, midY)
-            ctx.lineTo(w, midY)
+            const waveColor = hasSignal ? (lufsVal > -6.0 || peakLevel > 0.96 ? alertColor : activeColor) : idleColor
+            ctx.beginPath()
+            ctx.strokeStyle = waveColor
+            ctx.lineWidth = (hasSignal ? 1.8 : 1.0) * dpr
+            ctx.lineJoin = "round"
+
+            if (scopeWave && scopeLen > 32 && hasSignal) {
+              // Draw REAL phase-locked audio samples computed by C99 + Rust!
+              const windowSamples = Math.min(scopeLen, 1024)
+              const stepPx = w > 1200 ? 2 : 1
+              const ampScale = h * 0.47
+              const visualGain = this.scopeVisualGain
+              let lastPx = 0
+
+              for (let px = 0; px < w; px += stepPx) {
+                const idx = Math.floor((px / w) * windowSamples)
+                const boosted = Math.tanh(scopeWave[idx] * visualGain)
+                const y = midY - boosted * ampScale
+                if (px === 0) ctx.moveTo(px, y)
+                else ctx.lineTo(px, y)
+                lastPx = px
+              }
+              ctx.stroke()
+
+              // Subtle translucent fill between waveform and centerline for higher visual presence
+              ctx.lineTo(lastPx, midY)
+              ctx.lineTo(0, midY)
+              ctx.closePath()
+              ctx.save()
+              ctx.globalAlpha = 0.16
+              ctx.fillStyle = waveColor
+              ctx.fill()
+              ctx.restore()
+            } else {
+              // True flatline when audio is silent!
+              ctx.moveTo(0, midY)
+              ctx.lineTo(w, midY)
+              ctx.stroke()
+            }
           }
-          ctx.stroke()
         }
       }
 
       if (this.hasMeterBarLTarget) this.meterBarLTarget.style.height = `${Math.round(barPctL)}%`
       if (this.hasMeterBarRTarget) this.meterBarRTarget.style.height = `${Math.round(barPctR)}%`
       if (this.hasLufsReadoutTarget) {
-        this.lufsReadoutTarget.textContent = lufsVal <= -65.0 ? "-∞ LUFS" : `${lufsVal.toFixed(1)} LUFS`
+        const isSilent = lufsVal <= -65.0
+        this.lufsReadoutTarget.textContent = isSilent ? "-∞ LUFS" : `${lufsVal.toFixed(1)} LUFS`
+        this.lufsReadoutTarget.style.color = isSilent ? "" : (lufsVal > -6.0 ? "#f59e0b" : "#d4d0c8")
       }
 
       this.meterRafId = requestAnimationFrame(tick)

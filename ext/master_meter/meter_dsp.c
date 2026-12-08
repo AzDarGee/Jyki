@@ -1,6 +1,6 @@
 // ext/master_meter/meter_dsp.c
 // Pure C99 Master Meter DSP: K-Weighted LUFS, Stereo Peak Ballistics,
-// Zero-Crossing Scope Trigger & 512-pt Cooley-Tukey Radix-2 Logarithmic FFT!
+// Zero-Crossing Scope Trigger & 2048-pt Cooley-Tukey Radix-2 128-Band Logarithmic FFT!
 
 #include <stdint.h>
 
@@ -11,8 +11,11 @@
   static inline float log10f(float x) {
       if (x <= 1e-12f) return -12.0f;
       union { float f; uint32_t i; } u = { x };
-      float log2_approx = (float)(((u.i >> 23) & 0xFF) - 127) + (((float)(u.i & 0x7FFFFF)) / 8388608.0f);
-      return log2_approx * 0.3010299957f;
+      int32_t exp_unbiased = (int32_t)((u.i >> 23) & 0xFFu) - 127;
+      float m = (float)(u.i & 0x7FFFFFu) / 8388608.0f;
+      // 3rd-order minimax polynomial for log2(1 + m) on [0, 1] (max error < 0.005)
+      float log2_m = m * (1.4286068f + m * (-0.6184426f + m * 0.1898358f));
+      return ((float)exp_unbiased + log2_m) * 0.3010299957f;
   }
   static inline float expf(float x) {
       if (x < -10.0f) return 0.0f;
@@ -20,17 +23,29 @@
       t *= t; t *= t; t *= t;
       return t < 0.0f ? 0.0f : t;
   }
-  // Fast freestanding Taylor-series sinf/cosf (range-reduced to [-PI, PI]) for WASM FFT
+  // High-precision freestanding Taylor-series sinf/cosf (folded to [-PI/2, PI/2]) for 2048-pt WASM FFT
   static inline float sinf(float x) {
       const float PI = 3.14159265358979f;
+      const float HALF_PI = 1.57079632679490f;
       const float TWO_PI = 6.28318530717958f;
       while (x >  PI) x -= TWO_PI;
       while (x < -PI) x += TWO_PI;
+      if (x >  HALF_PI) x =  PI - x;
+      if (x < -HALF_PI) x = -PI - x;
       float x2 = x * x;
-      return x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f)));
+      return x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f))));
   }
   static inline float cosf(float x) {
-      return sinf(x + 1.57079632679f);
+      const float PI = 3.14159265358979f;
+      const float HALF_PI = 1.57079632679490f;
+      const float TWO_PI = 6.28318530717958f;
+      while (x >  PI) x -= TWO_PI;
+      while (x < -PI) x += TWO_PI;
+      float sign = 1.0f;
+      if (x > HALF_PI) { x = PI - x; sign = -1.0f; }
+      else if (x < -HALF_PI) { x = -PI - x; sign = -1.0f; }
+      float x2 = x * x;
+      return sign * (1.0f - x2 / 2.0f * (1.0f - x2 / 12.0f * (1.0f - x2 / 30.0f * (1.0f - x2 / 56.0f))));
   }
   static inline float powf(float base, float exp_val) {
       // Exact base-2 / natural-log identity for log-frequency bin mapping
@@ -53,8 +68,8 @@
   #include <math.h>
 #endif
 
-#define FFT_SIZE 512
-#define FFT_BARS 48
+#define FFT_SIZE 2048
+#define FFT_BARS 128
 
 typedef struct {
     float peak_l;
@@ -70,6 +85,7 @@ typedef struct {
     float hp_prev_x_r, hp_prev_y_r;
     float fft_re[FFT_SIZE];
     float fft_im[FFT_SIZE];
+    float fft_mag[FFT_SIZE / 2];
     float fft_smooth[FFT_BARS];
 } MasterMeterState;
 
@@ -94,6 +110,10 @@ void c_meter_reset(void) {
     g_meter.mean_sq_smooth = 0.0f;
     g_meter.lufs = -70.0f;
     g_meter.trigger_offset = 0;
+    g_meter.hp_prev_x_l = 0.0f;
+    g_meter.hp_prev_y_l = 0.0f;
+    g_meter.hp_prev_x_r = 0.0f;
+    g_meter.hp_prev_y_r = 0.0f;
     for (int i = 0; i < FFT_BARS; i++) g_meter.fft_smooth[i] = 0.0f;
 }
 
@@ -109,6 +129,10 @@ void c_meter_process_stereo(const float* left, const float* right, int32_t len, 
     double sum_kw   = 0.0;
 
     float hp_coeff = expf(-2.0f * 3.14159265f * 60.0f / sample_rate);
+    float prev_x_l = left[0];
+    float prev_y_l = 0.0f;
+    float prev_x_r = right[0];
+    float prev_y_r = 0.0f;
 
     for (int32_t i = 0; i < len; i++) {
         float l = left[i];
@@ -122,13 +146,16 @@ void c_meter_process_stereo(const float* left, const float* right, int32_t len, 
         sum_sq_l += (double)l * (double)l;
         sum_sq_r += (double)r * (double)r;
 
-        float kw_l = hp_coeff * (g_meter.hp_prev_y_l + l - g_meter.hp_prev_x_l);
-        float kw_r = hp_coeff * (g_meter.hp_prev_y_r + r - g_meter.hp_prev_x_r);
-        g_meter.hp_prev_x_l = l; g_meter.hp_prev_y_l = kw_l;
-        g_meter.hp_prev_x_r = r; g_meter.hp_prev_y_r = kw_r;
+        float kw_l = hp_coeff * (prev_y_l + l - prev_x_l);
+        float kw_r = hp_coeff * (prev_y_r + r - prev_x_r);
+        prev_x_l = l; prev_y_l = kw_l;
+        prev_x_r = r; prev_y_r = kw_r;
 
         sum_kw += (double)kw_l * (double)kw_l + (double)kw_r * (double)kw_r;
     }
+
+    g_meter.hp_prev_x_l = prev_x_l; g_meter.hp_prev_y_l = prev_y_l;
+    g_meter.hp_prev_x_r = prev_x_r; g_meter.hp_prev_y_r = prev_y_r;
 
     g_meter.peak_l = max_l;
     g_meter.peak_r = max_r;
@@ -139,11 +166,12 @@ void c_meter_process_stereo(const float* left, const float* right, int32_t len, 
     g_meter.env_l = (max_l > g_meter.env_l) ? max_l : (g_meter.env_l * decay);
     g_meter.env_r = (max_r > g_meter.env_r) ? max_r : (g_meter.env_r * decay);
 
+    // EBU R128 Momentary LUFS (400 ms integration window)
     float block_mean_sq = (float)(sum_kw / (double)len);
-    float lufs_alpha = 1.0f - expf(-dt_sec / 0.30f);
+    float lufs_alpha = 1.0f - expf(-dt_sec / 0.40f);
     g_meter.mean_sq_smooth += (block_mean_sq - g_meter.mean_sq_smooth) * lufs_alpha;
 
-    if (g_meter.mean_sq_smooth > 1e-9f) {
+    if (g_meter.mean_sq_smooth > 1e-7f) {
         g_meter.lufs = clamp_f(-0.691f + 10.0f * log10f(g_meter.mean_sq_smooth), -70.0f, 3.0f);
     } else {
         g_meter.lufs = -70.0f;
@@ -165,14 +193,15 @@ void c_meter_process_stereo(const float* left, const float* right, int32_t len, 
     g_meter.trigger_offset = trig;
 }
 
-// 512-Point In-Place Cooley-Tukey Radix-2 FFT + Hann Window -> 48 Logarithmic Bars!
+// 2048-Point In-Place Cooley-Tukey Radix-2 FFT + Hann Window -> 128 Logarithmic Bars (20 Hz .. 20 kHz)
 void c_meter_compute_fft(const float* left, const float* right, int32_t len, float sample_rate, float dt_sec, float* out_bars) {
     if (!left || !right || !out_bars || len < FFT_SIZE) return;
     if (sample_rate < 8000.0f) sample_rate = 48000.0f;
+    if (dt_sec <= 0.0f || dt_sec > 0.2f) dt_sec = 0.01667f;
 
     const float TWO_PI = 6.28318530717958f;
 
-    // 1. Load latest 512 mono samples & apply Hann Window (prevents spectral leakage)
+    // 1. Load latest 2048 mono samples & apply Hann Window (prevents spectral leakage)
     int32_t start = len - FFT_SIZE;
     for (int i = 0; i < FFT_SIZE; i++) {
         float w = 0.5f * (1.0f - cosf(TWO_PI * (float)i / (float)(FFT_SIZE - 1)));
@@ -196,19 +225,17 @@ void c_meter_compute_fft(const float* left, const float* right, int32_t len, flo
         j += m;
     }
 
-    // 3. Cooley-Tukey Butterfly stages
+    // 3. Drift-free twiddle-hoisted Cooley-Tukey Butterfly stages
     for (int step = 2; step <= FFT_SIZE; step <<= 1) {
         int half = step >> 1;
         float theta = -TWO_PI / (float)step;
-        float w_step_re = cosf(theta);
-        float w_step_im = sinf(theta);
-
-        for (int k = 0; k < FFT_SIZE; k += step) {
-            float w_re = 1.0f;
-            float w_im = 0.0f;
-            for (int m = 0; m < half; m++) {
-                int idx_even = k + m;
-                int idx_odd  = idx_even + half;
+        for (int m = 0; m < half; m++) {
+            float angle = theta * (float)m;
+            float w_re = cosf(angle);
+            float w_im = sinf(angle);
+            for (int k = m; k < FFT_SIZE; k += step) {
+                int idx_even = k;
+                int idx_odd  = k + half;
 
                 float t_re = w_re * g_meter.fft_re[idx_odd] - w_im * g_meter.fft_im[idx_odd];
                 float t_im = w_re * g_meter.fft_im[idx_odd] + w_im * g_meter.fft_re[idx_odd];
@@ -217,45 +244,79 @@ void c_meter_compute_fft(const float* left, const float* right, int32_t len, flo
                 g_meter.fft_im[idx_odd]  = g_meter.fft_im[idx_even] - t_im;
                 g_meter.fft_re[idx_even] += t_re;
                 g_meter.fft_im[idx_even] += t_im;
-
-                float next_re = w_re * w_step_re - w_im * w_step_im;
-                w_im = w_re * w_step_im + w_im * w_step_re;
-                w_re = next_re;
             }
         }
     }
 
-    // 4. Map 256 linear FFT bins onto 48 logarithmic musical frequency bars (45 Hz .. 16,000 Hz)
+    // 4. Precompute single-sided magnitudes (bins 0 .. FFT_SIZE/2 - 1)
+    int half_fft = FFT_SIZE / 2;
+    g_meter.fft_mag[0] = 0.0f; // Suppress DC offset so sub-bass stays clean
+    for (int bin = 1; bin < half_fft; bin++) {
+        g_meter.fft_mag[bin] = sqrtf(
+            g_meter.fft_re[bin] * g_meter.fft_re[bin] +
+            g_meter.fft_im[bin] * g_meter.fft_im[bin]
+        );
+    }
+
+    // 5. Map 1024 linear FFT bins onto 128 logarithmic musical bars (20 Hz left .. 20 kHz right)
+    //    with sub-bin linear interpolation in the lows and perceptual tilt (+2.5 dB/oct) for highs.
     float bin_hz = sample_rate / (float)FFT_SIZE;
-    float min_hz = 45.0f;
-    float max_hz = fminf(16000.0f, sample_rate * 0.45f);
-    float decay  = expf(-dt_sec * 8.0f);
+    float min_hz = 20.0f;
+    float max_hz = fminf(20000.0f, sample_rate * 0.45f);
+    float freq_ratio = max_hz / min_hz;
+    float attack = 1.0f - expf(-dt_sec * 36.0f);
+    float decay  = expf(-dt_sec * 7.5f);
 
     for (int b = 0; b < FFT_BARS; b++) {
-        float f0 = min_hz * powf(max_hz / min_hz, (float)b / (float)FFT_BARS);
-        float f1 = min_hz * powf(max_hz / min_hz, (float)(b + 1) / (float)FFT_BARS);
+        float f0 = min_hz * powf(freq_ratio, (float)b / (float)FFT_BARS);
+        float f1 = min_hz * powf(freq_ratio, (float)(b + 1) / (float)FFT_BARS);
+        float f_center = sqrtf(f0 * f1);
 
-        int bin0 = (int)(f0 / bin_hz);
-        int bin1 = (int)(f1 / bin_hz);
-        if (bin0 < 1) bin0 = 1;
-        if (bin1 < bin0) bin1 = bin0;
-        if (bin1 >= (FFT_SIZE / 2)) bin1 = (FFT_SIZE / 2) - 1;
+        float pos0 = f0 / bin_hz;
+        float pos1 = f1 / bin_hz;
+        float pos_c = f_center / bin_hz;
 
         float peak_mag = 0.0f;
-        for (int bin = bin0; bin <= bin1; bin++) {
-            float mag = sqrtf(g_meter.fft_re[bin] * g_meter.fft_re[bin] + g_meter.fft_im[bin] * g_meter.fft_im[bin]);
-            if (mag > peak_mag) peak_mag = mag;
+        int bin0 = (int)pos0;
+        int bin1 = (int)pos1;
+
+        if (bin1 <= bin0) {
+            // Sub-bin regime (lows/sub-bass): smoothly interpolate across fractional FFT bin
+            if (pos_c <= 1.0f) {
+                peak_mag = g_meter.fft_mag[1] * clamp_f(pos_c, 0.0f, 1.0f);
+            } else {
+                int lo = (int)pos_c;
+                int hi = lo + 1;
+                if (lo >= half_fft - 1) {
+                    peak_mag = g_meter.fft_mag[half_fft - 1];
+                } else {
+                    float frac = pos_c - (float)lo;
+                    peak_mag = g_meter.fft_mag[lo] * (1.0f - frac) + g_meter.fft_mag[hi] * frac;
+                }
+            }
+        } else {
+            // Multi-bin regime (mids & highs): take peak across all covered bins + edge interpolation
+            int start_bin = bin0 < 1 ? 1 : bin0;
+            int end_bin = bin1 >= half_fft ? (half_fft - 1) : bin1;
+            for (int bin = start_bin; bin <= end_bin; bin++) {
+                float mag = g_meter.fft_mag[bin];
+                if (mag > peak_mag) peak_mag = mag;
+            }
         }
 
-        // Normalize for Hann-windowed 512-pt FFT & map -66 dB .. -3 dB to 0.0 .. 1.0
+        // Normalize for Hann-windowed 2048-pt FFT + gentle perceptual high-frequency tilt
         float norm_amp = (peak_mag * 4.0f) / (float)FFT_SIZE;
-        float db = (norm_amp > 1e-6f) ? (20.0f * log10f(norm_amp)) : -90.0f;
-        float bar_target = clamp_f((db + 64.0f) / 60.0f, 0.0f, 1.0f);
+        float db = (norm_amp > 1e-6f) ? (20.0f * log10f(norm_amp)) : -96.0f;
+        float octaves_from_500 = log10f(f_center / 500.0f) * 3.32192809f;
+        float tilt_db = clamp_f(octaves_from_500 * 2.5f, -2.0f, 10.0f);
+        float bar_target = clamp_f((db + tilt_db + 62.0f) / 62.0f, 0.0f, 1.0f);
 
-        // Smooth bar ballistics (fast rise, crisp smooth decay)
-        g_meter.fft_smooth[b] = (bar_target > g_meter.fft_smooth[b])
-            ? bar_target
-            : (g_meter.fft_smooth[b] * decay);
+        // Smooth bar ballistics (snappy transient attack, musical decay)
+        if (bar_target > g_meter.fft_smooth[b]) {
+            g_meter.fft_smooth[b] += (bar_target - g_meter.fft_smooth[b]) * attack;
+        } else {
+            g_meter.fft_smooth[b] *= decay;
+        }
 
         out_bars[b] = g_meter.fft_smooth[b];
     }

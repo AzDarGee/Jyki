@@ -12,6 +12,7 @@ import {
 export class TimelineAudioEngine {
   constructor() {
     this.audioCtx = null
+    this.ownsAudioCtx = false
     this.masterGain = null
     this.audioAssetCache = new Map() // url -> Promise<{ buffer, peaks, durationSec }>
     this.midiAssetCache = new Map()  // url -> Promise<{ notes, durationBars, minPitch, maxPitch }>
@@ -27,10 +28,21 @@ export class TimelineAudioEngine {
     if (!AudioCtx) return null
     if (!this.audioCtx) {
       try {
-        this.audioCtx = new AudioCtx({ latencyHint: "interactive" })
+        if (typeof window !== "undefined" && window.JykiMasterBus) {
+          this.audioCtx = window.JykiMasterBus.ensureContext()
+          this.ownsAudioCtx = false
+        } else {
+          this.audioCtx = new AudioCtx({ latencyHint: "interactive" })
+          this.ownsAudioCtx = true
+        }
+        if (!this.audioCtx) return null
         this.masterGain = this.audioCtx.createGain()
         this.masterGain.gain.value = 0.85
-        this.masterGain.connect(this.audioCtx.destination)
+        if (typeof window !== "undefined" && window.JykiMasterBus) {
+          window.JykiMasterBus.connectNode(this.masterGain)
+        } else {
+          this.masterGain.connect(this.audioCtx.destination)
+        }
       } catch (_e) {
         return null
       }
@@ -457,12 +469,22 @@ export class TimelineAudioEngine {
   destroy() {
     this.stopAudition()
     this.stopAllPlayback()
-    if (this.audioCtx) {
+    if (this.masterGain) {
+      try {
+        this.masterGain.disconnect()
+      } catch (_e) {
+        // Ignore
+      }
+      this.masterGain = null
+    }
+    if (this.audioCtx && this.ownsAudioCtx) {
       try {
         this.audioCtx.close()
       } catch (_e) {
         // Ignore
       }
     }
+    this.audioCtx = null
+    this.ownsAudioCtx = false
   }
 }

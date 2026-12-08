@@ -197,7 +197,9 @@ export default class extends Controller {
 
     if (!this.audioCtx) {
       try {
-        this.audioCtx = new AudioContextClass({ latencyHint: "interactive", sampleRate: 48000 })
+        this.audioCtx = window.JykiMasterBus
+          ? window.JykiMasterBus.ensureContext()
+          : new AudioContextClass({ latencyHint: "interactive", sampleRate: 48000 })
         this.configureDestinationRouting(this.audioCtx)
         if (this.selectedSinkId && typeof this.audioCtx.setSinkId === "function") {
           this.audioCtx.setSinkId(this.selectedSinkId).catch(() => {})
@@ -232,9 +234,8 @@ export default class extends Controller {
 
         this.trackNodes.set(trackId, { gainNode, panNode, splitter, cueLeftGain, cueRightGain })
       } else {
-
         if (window.JykiMasterBus) {
-          window.JykiMasterBus.connectNode(this.workletNode)
+          window.JykiMasterBus.connectNode(panNode)
         } else {
           panNode.connect(this.audioCtx.destination)
         }

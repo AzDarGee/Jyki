@@ -1,12 +1,12 @@
 // ext/master_meter/src/lib.rs
 const MAX_SAMPLES: usize = 2048;
-const FFT_BARS: usize = 48;
+const FFT_BARS: usize = 128;
 
 static mut LEFT_BUF: [f32; MAX_SAMPLES] = [0.0; MAX_SAMPLES];
 static mut RIGHT_BUF: [f32; MAX_SAMPLES] = [0.0; MAX_SAMPLES];
 static mut MONO_SCOPE_BUF: [f32; MAX_SAMPLES] = [0.0; MAX_SAMPLES];
 static mut FFT_BARS_BUF: [f32; FFT_BARS] = [0.0; FFT_BARS];
-static mut METER_MODE: i32 = 0; // 0 = Time-Domain Waveform, 1 = 48-Band Log FFT Spectrum
+static mut METER_MODE: i32 = 0; // 0 = Time-Domain Waveform, 1 = 128-Band Log FFT Spectrum
 
 extern "C" {
     fn c_meter_reset();
