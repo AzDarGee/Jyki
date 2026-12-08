@@ -43,7 +43,7 @@
       <div class="flex-1 flex flex-col overflow-hidden bg-[#0c0b0a]">
 
         <%# Workspace Control Sub-Bar %>
-        <%= render "workstation/workspace_subbar" %>
+        <%= render "workstation/workspace_subbar", timeline_config: @timeline_config %>
 
         <%# SONG MODE: Track Headers + Multi-Backend Timeline Canvas (Default active) %>
         <div class="flex-1 flex overflow-hidden" data-workstation-target="songView">
@@ -51,7 +51,7 @@
           <%= render "workstation/track_list", tracks: @tracks %>
 
           <%# Sub-Column 2B: Multi-Backend DAW Timeline Canvas %>
-          <%= render "workstation/timeline_canvas", tracks: @tracks %>
+          <%= render "workstation/timeline_canvas", tracks: @tracks, transport: @transport, timeline_config: @timeline_config %>
         </div>
 
         <%# IDEAS MODE: Session / Clip Launcher Matrix (Toggled via Ideas pill in Zone C) %>

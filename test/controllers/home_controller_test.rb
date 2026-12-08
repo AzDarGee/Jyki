@@ -9,7 +9,7 @@ class HomeControllerTest < ActionDispatch::IntegrationTest
     Project.destroy_all
     assert_equal 0, Project.count
 
-    get root_url
+    get studio_url
     assert_response :success
 
     assert_equal 1, Project.count
@@ -35,7 +35,7 @@ class HomeControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "HomeController#index renders mobile-responsive layout classes and scrollable containers" do
-    get root_url
+    get studio_url
     assert_response :success
 
     assert_select "#saanskara-daw.daw-pwa-shell[class*='overflow-y-auto'][class*='overflow-x-hidden']"

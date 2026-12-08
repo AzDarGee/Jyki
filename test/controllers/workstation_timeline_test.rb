@@ -1,0 +1,173 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class WorkstationTimelineTest < ActionDispatch::IntegrationTest
+  include Devise::Test::IntegrationHelpers
+
+  self.fixture_table_names = []
+
+  setup do
+    @user = User.create!(
+      username: "timeline_producer",
+      email: "timeline_producer@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+  end
+
+  test "renders multi-backend WebGPU, WebGL2, and Canvas2D timeline surfaces and DAW toolbar controls" do
+    get workstation_url
+    assert_response :success
+
+    # Dedicated hardware GPU canvases layered beneath interactive timeline canvas
+    assert_select "[data-zone='timeline'] canvas#jaku-daw-timeline-webgpu[data-timeline-backend='webgpu']"
+    assert_select "[data-zone='timeline'] canvas#jaku-daw-timeline-webgl2[data-timeline-backend='webgl2']"
+    assert_select "[data-zone='timeline'] canvas#jaku-daw-timeline-canvas[data-controller*='daw-timeline'][data-daw-timeline-config-value]"
+
+    # Horizontal & vertical scrollbars
+    assert_select "[data-zone='timeline'] #jaku-daw-timeline-vscroll"
+    assert_select "[data-zone='timeline'] #jaku-daw-timeline-hscroll"
+
+    # Pro DAW timeline controls in workspace sub-bar
+    assert_select "[data-zone='workspace-subbar'] button[data-timeline-tool='select']"
+    assert_select "[data-zone='workspace-subbar'] button[data-timeline-tool='razor']"
+    assert_select "[data-zone='workspace-subbar'] button[data-timeline-tool='draw']"
+    assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='snapToggleButton']"
+    assert_select "[data-zone='workspace-subbar'] select[data-workstation-target='gridSelect']"
+    assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='loopToggleButton']"
+    assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='metronomeButton']"
+    assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='addMarkerButton']"
+    assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='undoButton']"
+    assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='redoButton']"
+
+    # Contextual clip inspector bar
+    assert_select "[data-zone='timeline'] #jaku-daw-clip-inspector"
+  end
+
+  test "persists dropped uploaded sample clip at exact cursor position, automation, loop, and markers across reload" do
+    sign_in @user
+
+    sound_item = @user.sound_library_items.new
+    sound_item.file.attach(
+      io: StringIO.new("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00"),
+      filename: "raga_lead_loop.wav",
+      content_type: "audio/wav"
+    )
+    sound_item.save!
+
+    get workstation_url
+    assert_response :success
+    target_track = Track.order(:position, :id).second
+    assert_not_nil target_track
+
+    # Verify sound browser card exposes item id and audition / insert-at-cursor controls
+    assert_select "#sound_library_item_#{sound_item.id}[data-item-id='#{sound_item.id}']"
+    assert_select "#sound_library_item_#{sound_item.id} button[data-action*='workstation#insertLibraryItemAtCursor']"
+    assert_select "#sound_library_item_#{sound_item.id} button[data-action*='workstation#auditionLibraryItem']"
+
+    patch workstation_timeline_url, params: {
+      timeline: {
+        bpm: 134,
+        time_signature_numerator: 3,
+        time_signature_denominator: 4,
+        loop_enabled: true,
+        loop_start_bar: 2.0,
+        loop_end_bar: 6.0,
+        snap_enabled: false,
+        grid_step_bars: 0.25,
+        total_bars: 32,
+        markers: [
+          { id: "m1", bar: 1.0, label: "Intro", color: "#f59e0b" },
+          { id: "m2", bar: 5.0, label: "Drop", color: "#14b8a6" }
+        ],
+        tracks: [
+          {
+            id: target_track.id,
+            clips: [
+              {
+                id: "clip_drop_1",
+                title: "raga_lead_loop.wav",
+                kind: "audio",
+                start_bar: 4.375,
+                length_bars: 2.5,
+                source_offset_bars: 0.25,
+                natural_length_bars: 2.5,
+                fade_in_bars: 0.125,
+                fade_out_bars: 0.25,
+                gain_db: -1.5,
+                muted: false,
+                loop_enabled: true,
+                sound_library_item_id: sound_item.id,
+                url: "https://evil.example.com/should-not-persist.wav"
+              }
+            ],
+            automation: [
+              { bar: 1.0, value: 0.5 },
+              { bar: 4.5, value: 0.85 }
+            ]
+          }
+        ]
+      }
+    }, as: :json
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal "synced", body["status"]
+
+    target_track.reload
+    saved_clips = target_track.input_routing_jsonb["clips"]
+    assert_equal 1, saved_clips.size
+    saved_clip = saved_clips.first
+    assert_in_delta 4.375, saved_clip["start_bar"], 0.001
+    assert_in_delta 2.5, saved_clip["length_bars"], 0.001
+    assert_in_delta 0.25, saved_clip["source_offset_bars"], 0.001
+    assert_in_delta 0.125, saved_clip["fade_in_bars"], 0.001
+    assert_in_delta 0.25, saved_clip["fade_out_bars"], 0.001
+    assert_in_delta(-1.5, saved_clip["gain_db"], 0.01)
+    assert_equal true, saved_clip["loop_enabled"]
+    assert_equal sound_item.id, saved_clip["sound_library_item_id"]
+    assert_nil saved_clip["url"], "External non-ActiveStorage URLs must be sanitized out"
+
+    # Reload workstation and verify persisted clips, active storage blob URL, automation, and config appear
+    get workstation_url
+    assert_response :success
+
+    canvas = css_select("#jaku-daw-timeline-canvas").first
+    tracks_json = JSON.parse(canvas["data-daw-timeline-tracks-value"])
+    config_json = JSON.parse(canvas["data-daw-timeline-config-value"])
+
+    reloaded_track = tracks_json.find { |t| t["id"] == target_track.id }
+    assert_not_nil reloaded_track
+    reloaded_clip = reloaded_track["clips"].first
+    assert_in_delta 4.375, reloaded_clip["start_bar"], 0.001
+    assert_match(%r{\A/rails/active_storage/blobs/}, reloaded_clip["url"])
+    assert_equal 2, reloaded_track["automation"].size
+
+    assert_equal true, config_json["loop_enabled"]
+    assert_in_delta 2.0, config_json["loop_start_bar"], 0.001
+    assert_in_delta 6.0, config_json["loop_end_bar"], 0.001
+    assert_equal 2, config_json["markers"].size
+    assert_equal "Drop", config_json["markers"].second["label"]
+    assert_equal 134, canvas["data-daw-timeline-bpm-value"].to_i
+
+    # Another signed-in user must NOT receive the original owner's private SoundLibraryItem blob URL
+    other_user = User.create!(
+      username: "other_producer",
+      email: "other_producer@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+    sign_out @user
+    sign_in other_user
+
+    get workstation_url
+    assert_response :success
+    other_canvas = css_select("#jaku-daw-timeline-canvas").first
+    other_tracks = JSON.parse(other_canvas["data-daw-timeline-tracks-value"])
+    other_clip = other_tracks.find { |t| t["id"] == target_track.id }["clips"].first
+    assert_nil other_clip["url"]
+  end
+end

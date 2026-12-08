@@ -19,6 +19,7 @@ Rails.application.routes.draw do
     post "tracks", action: :create_track, as: :workstation_tracks
     delete "tracks/:id", action: :destroy_track, as: :workstation_track
     patch "mixer", action: :update_mixer, as: :workstation_mixer
+    patch "timeline", action: :update_timeline, as: :workstation_timeline
     post "ai_analysis", action: :ai_analysis, as: :workstation_ai_analysis
   end
 

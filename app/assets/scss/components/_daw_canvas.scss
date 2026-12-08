@@ -43,6 +43,17 @@
     background-color: theme("accent-amber") !important;
     box-shadow: 0 0 8px theme("fader-glow");
   }
+
+  #jaku-daw-timeline-hscroll {
+    background-color: theme("scrollbar-track");
+    border-top-color: theme("border-subtle");
+  }
+
+  #jaku-daw-clip-inspector {
+    background-color: theme("bg-panel");
+    border-color: theme("border-bronze");
+    color: theme("text-secondary");
+  }
 }
 
 // Zone D Ideas Session / Clip Launcher Matrix

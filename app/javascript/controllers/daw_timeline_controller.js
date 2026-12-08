@@ -1,8 +1,36 @@
 import { Controller } from "@hotwired/stimulus"
+import {
+  pixelsPerBar,
+  barToX,
+  xToBar,
+  snapBar,
+  formatBarBeat,
+  formatDetailedPosition,
+  barToSeconds,
+  formatTimecode,
+  hitTestTimeline
+} from "lib/timeline_geometry"
+import {
+  TimelineScene,
+  resolveThemeTokens,
+  buildTimelineScene
+} from "lib/timeline_scene"
+import {
+  WebGpuTimelineRenderer,
+  WebGl2TimelineRenderer,
+  Canvas2dTimelineRenderer
+} from "lib/timeline_renderers"
+import { TimelineAudioEngine } from "lib/timeline_audio_engine"
 
-// Multi-Backend DAW Timeline Renderer (WebGPU WGSL / WebGL2 GLSL3 / Canvas2D)
-// Renders the ruler bar (1.1 .. 18.1), 4 track lanes, high-density audio waveforms,
-// piano-roll MIDI velocity blocks, and interactive draggable orange automation curves.
+const TRACK_STYLES = {
+  audio: { waveStyle: "sub808", tint: "#14b8a6", bg: "rgba(18, 45, 43, 0.58)", border: "#1f5c54" },
+  midi: { waveStyle: "midiArp", tint: "#f59e0b", bg: "rgba(48, 30, 20, 0.58)", border: "#6b3e23" },
+  bus: { waveStyle: "drumBus", tint: "#ea580c", bg: "rgba(52, 26, 14, 0.60)", border: "#7c3715" }
+}
+
+const MARKER_PALETTE = [ "#f59e0b", "#14b8a6", "#ea580c", "#a855f7", "#38bdf8", "#ec4899" ]
+
+// Full-Featured Multi-Backend DAW Timeline Controller (WebGPU WGSL / WebGL2 GLSL3 / Canvas2D)
 export default class extends Controller {
   static values = {
     renderer: { type: String, default: "webgpu" },
@@ -10,50 +38,81 @@ export default class extends Controller {
     autoLanes: { type: Boolean, default: true },
     playing: { type: Boolean, default: false },
     bpm: { type: Number, default: 128 },
-    tracks: { type: Array, default: [] }
+    tracks: { type: Array, default: [] },
+    config: { type: Object, default: {} }
   }
 
   initialize() {
     this.rulerHeight = 28
     this.laneHeight = 68
+    this.scrollX = 0
     this.scrollY = 0
-    this.playheadBar = 1.0 // Starts at bar 1.1 (0px offset)
-    this.draggingNode = null
-    this.scrubbingRuler = false
-    this.hoveredNode = null
+    this.playheadBar = 1.0
+    this.prevPlayheadBar = 1.0
     this.animPhase = 0
-    this.webgpuReady = false
-    this.webgl2Ready = false
-    this.tracks = this.buildInitialTracks()
+
+    // Timeline DAW state
+    this.activeTool = "select" // select | razor | draw
+    this.snapEnabled = true
+    this.gridStepBars = 0.25
+    this.loopEnabled = true
+    this.loopStartBar = 1.0
+    this.loopEndBar = 9.0
+    this.followPlayhead = true
+    this.metronomeEnabled = false
+    this.beatsPerBar = 4
+    this.beatUnit = 4
+    this.totalBars = 32
+    this.markers = []
+
+    // Selection, hover & interaction state
+    this.selectedTrackId = null
+    this.selectedClipIds = new Set()
+    this.hoveredClipId = null
+    this.hoveredNode = null
+    this.dropPreview = null
+    this.marqueeRect = null
+    this.razorPreview = null
+    this.tooltip = null
+    this.interaction = null
+    this.clipboardClips = []
+
+    // Undo / Redo history stack
+    this.undoStack = []
+    this.redoStack = []
+    this.maxHistory = 50
+    this.persistTimer = null
+
+    // Rendering & Audio subsystems
+    this.scene = new TimelineScene(8192)
+    this.canvas2dRenderer = new Canvas2dTimelineRenderer()
+    this.webgpuRenderer = null
+    this.webgl2Renderer = null
+    this.activeBackend = "canvas2d"
+    this.audioEngine = new TimelineAudioEngine()
+    this.tracks = []
   }
 
   connect() {
     this.isReady = true
+    this.applyConfigValue()
     this.tracks = this.buildInitialTracks()
-    this.initGpuBackends()
-
-    this.boundResize = this.resizeAndRender.bind(this)
-    this.boundThemeChanged = this.renderFrame.bind(this)
-    this.boundResetPlayhead = this.resetPlayhead.bind(this)
-    this.boundAddTrack = this.onAddTrack.bind(this)
-    this.boundRemoveTrack = this.onRemoveTrack.bind(this)
-    this.boundDropClip = this.onDropClip.bind(this)
-    this.boundExternalScroll = this.onExternalScroll.bind(this)
-    this.boundNativeScrollerScroll = this.onNativeScrollerScroll.bind(this)
-
-    window.addEventListener("resize", this.boundResize)
-    window.addEventListener("workstation:theme-changed", this.boundThemeChanged)
-    this.element.addEventListener("daw-timeline:reset-playhead", this.boundResetPlayhead)
-    this.element.addEventListener("daw-timeline:add-track", this.boundAddTrack)
-    this.element.addEventListener("daw-timeline:remove-track", this.boundRemoveTrack)
-    this.element.addEventListener("daw-timeline:drop-clip", this.boundDropClip)
-    this.element.addEventListener("daw-timeline:scroll-y", this.boundExternalScroll)
-
-    this.scrollerEl = document.getElementById("jaku-daw-timeline-vscroll")
-    this.scrollerSpacerEl = document.getElementById("jaku-daw-timeline-vscroll-spacer")
-    if (this.scrollerEl) {
-      this.scrollerEl.addEventListener("scroll", this.boundNativeScrollerScroll, { passive: true })
+    if (this.tracks.length > 0) {
+      this.selectedTrackId = this.tracks[0].id
     }
+
+    this.webgpuCanvas = this.element.parentElement?.querySelector("[data-timeline-backend='webgpu']") || null
+    this.webgl2Canvas = this.element.parentElement?.querySelector("[data-timeline-backend='webgl2']") || null
+    this.vScrollerEl = document.getElementById("jaku-daw-timeline-vscroll")
+    this.vScrollerSpacerEl = document.getElementById("jaku-daw-timeline-vscroll-spacer")
+    this.hScrollerEl = document.getElementById("jaku-daw-timeline-hscroll")
+    this.hScrollerSpacerEl = document.getElementById("jaku-daw-timeline-hscroll-spacer")
+    this.clipInspectorEl = document.getElementById("jaku-daw-clip-inspector")
+
+    this.initBackends()
+    this.bindEvents()
+    this.bindInspectorEvents()
+    this.hydrateRemoteClipAssets()
 
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.resizeAndRender())
@@ -61,43 +120,215 @@ export default class extends Controller {
     }
 
     this.resizeAndRender()
+    this.emitPlayheadPosition()
+    this.emitHistoryState()
+    this.updateClipInspector()
     this.startLoop()
   }
 
   disconnect() {
     this.isReady = false
+    this.unbindEvents()
+    this.unbindInspectorEvents()
+    if (this.resizeObserver) this.resizeObserver.disconnect()
+    if (this.rafId) cancelAnimationFrame(this.rafId)
+    if (this.persistTimer) clearTimeout(this.persistTimer)
+    this.webgpuRenderer?.destroy()
+    this.webgl2Renderer?.destroy()
+    this.audioEngine?.destroy()
+  }
+
+  initBackends() {
+    if (this.webgl2Canvas) {
+      this.webgl2Renderer = new WebGl2TimelineRenderer(this.webgl2Canvas)
+      this.webgl2Renderer.init(() => {
+        this.syncBackendSurfaceVisibility()
+        this.emitRendererStatus()
+        this.renderFrame()
+      })
+    }
+
+    if (this.webgpuCanvas) {
+      this.webgpuRenderer = new WebGpuTimelineRenderer(this.webgpuCanvas)
+      this.webgpuRenderer.init(() => {
+        this.syncBackendSurfaceVisibility()
+        this.emitRendererStatus()
+        this.renderFrame()
+      }).then(() => {
+        if (!this.isReady) return
+        this.resizeSurfaces()
+        this.syncBackendSurfaceVisibility()
+        this.emitRendererStatus()
+        this.renderFrame()
+      })
+    }
+
+    this.syncBackendSurfaceVisibility()
+    this.emitRendererStatus()
+  }
+
+  resolveActiveBackend() {
+    const requested = this.rendererValue || "webgpu"
+    if (requested === "webgpu") {
+      if (this.webgpuRenderer?.ready) return "webgpu"
+      if (this.webgl2Renderer?.ready) return "webgl2"
+      return "canvas2d"
+    }
+    if (requested === "webgl2") {
+      if (this.webgl2Renderer?.ready) return "webgl2"
+      return "canvas2d"
+    }
+    return "canvas2d"
+  }
+
+  syncBackendSurfaceVisibility() {
+    this.activeBackend = this.resolveActiveBackend()
+    this.element.dataset.activeBackend = this.activeBackend
+    this.element.dataset.requestedBackend = this.rendererValue || "webgpu"
+
+    if (this.webgpuCanvas) {
+      this.webgpuCanvas.classList.toggle("hidden", this.activeBackend !== "webgpu")
+    }
+    if (this.webgl2Canvas) {
+      this.webgl2Canvas.classList.toggle("hidden", this.activeBackend !== "webgl2")
+    }
+  }
+
+  emitRendererStatus() {
+    const requested = this.rendererValue || "webgpu"
+    const actual = this.activeBackend
+    let label = "CANVAS2D · CPU"
+
+    if (requested === "webgpu") {
+      if (actual === "webgpu") label = "WEBGPU · WGSL"
+      else if (actual === "webgl2") label = "WEBGPU · GL2 FALLBACK"
+      else label = "WEBGPU · 2D FALLBACK"
+    } else if (requested === "webgl2") {
+      label = actual === "webgl2" ? "WEBGL2 · GLSL3" : "WEBGL2 · 2D FALLBACK"
+    } else {
+      label = "CANVAS2D · CPU"
+    }
+
+    this.element.dispatchEvent(
+      new CustomEvent("daw-timeline:renderer-changed", {
+        bubbles: true,
+        detail: { renderer: requested, activeBackend: actual, label }
+      })
+    )
+  }
+
+  bindEvents() {
+    this.boundResize = this.resizeAndRender.bind(this)
+    this.boundThemeChanged = this.renderFrame.bind(this)
+    this.boundResetPlayhead = this.resetPlayhead.bind(this)
+    this.boundAddTrack = this.onAddTrack.bind(this)
+    this.boundRemoveTrack = this.onRemoveTrack.bind(this)
+    this.boundDropClip = this.onDropClip.bind(this)
+    this.boundDragPreview = this.onDragPreview.bind(this)
+    this.boundDragLeave = this.onDragLeave.bind(this)
+    this.boundExternalScroll = this.onExternalScroll.bind(this)
+    this.boundVScrollerScroll = this.onVScrollerScroll.bind(this)
+    this.boundHScrollerScroll = this.onHScrollerScroll.bind(this)
+    this.boundCommand = this.onTimelineCommand.bind(this)
+    this.boundAuditionSample = this.onAuditionSample.bind(this)
+    this.boundMixerUpdated = this.onMixerTrackUpdated.bind(this)
+    this.boundMixerSelected = this.onMixerTrackSelected.bind(this)
+
+    window.addEventListener("resize", this.boundResize)
+    window.addEventListener("workstation:theme-changed", this.boundThemeChanged)
+    window.addEventListener("mixer:track-updated", this.boundMixerUpdated)
+    window.addEventListener("mixer:track-selected", this.boundMixerSelected)
+
+    this.element.addEventListener("daw-timeline:reset-playhead", this.boundResetPlayhead)
+    this.element.addEventListener("daw-timeline:add-track", this.boundAddTrack)
+    this.element.addEventListener("daw-timeline:remove-track", this.boundRemoveTrack)
+    this.element.addEventListener("daw-timeline:drop-clip", this.boundDropClip)
+    this.element.addEventListener("daw-timeline:drag-preview", this.boundDragPreview)
+    this.element.addEventListener("daw-timeline:drag-leave", this.boundDragLeave)
+    this.element.addEventListener("daw-timeline:scroll-y", this.boundExternalScroll)
+    this.element.addEventListener("daw-timeline:command", this.boundCommand)
+    this.element.addEventListener("daw-timeline:audition-sample", this.boundAuditionSample)
+
+    if (this.vScrollerEl) {
+      this.vScrollerEl.addEventListener("scroll", this.boundVScrollerScroll, { passive: true })
+    }
+    if (this.hScrollerEl) {
+      this.hScrollerEl.addEventListener("scroll", this.boundHScrollerScroll, { passive: true })
+    }
+  }
+
+  unbindEvents() {
     window.removeEventListener("resize", this.boundResize)
     window.removeEventListener("workstation:theme-changed", this.boundThemeChanged)
+    window.removeEventListener("mixer:track-updated", this.boundMixerUpdated)
+    window.removeEventListener("mixer:track-selected", this.boundMixerSelected)
+
     this.element.removeEventListener("daw-timeline:reset-playhead", this.boundResetPlayhead)
     this.element.removeEventListener("daw-timeline:add-track", this.boundAddTrack)
     this.element.removeEventListener("daw-timeline:remove-track", this.boundRemoveTrack)
     this.element.removeEventListener("daw-timeline:drop-clip", this.boundDropClip)
+    this.element.removeEventListener("daw-timeline:drag-preview", this.boundDragPreview)
+    this.element.removeEventListener("daw-timeline:drag-leave", this.boundDragLeave)
     this.element.removeEventListener("daw-timeline:scroll-y", this.boundExternalScroll)
-    if (this.scrollerEl) {
-      this.scrollerEl.removeEventListener("scroll", this.boundNativeScrollerScroll)
+    this.element.removeEventListener("daw-timeline:command", this.boundCommand)
+    this.element.removeEventListener("daw-timeline:audition-sample", this.boundAuditionSample)
+
+    if (this.vScrollerEl) {
+      this.vScrollerEl.removeEventListener("scroll", this.boundVScrollerScroll)
     }
-    if (this.resizeObserver) this.resizeObserver.disconnect()
-    if (this.rafId) cancelAnimationFrame(this.rafId)
+    if (this.hScrollerEl) {
+      this.hScrollerEl.removeEventListener("scroll", this.boundHScrollerScroll)
+    }
   }
 
+  bindInspectorEvents() {
+    if (!this.clipInspectorEl) return
+    this.boundInspectorClick = (event) => {
+      const btn = event.target.closest("[data-clip-inspector]")
+      if (!btn) return
+      const action = btn.dataset.clipInspector
+      if (action === "loop") this.toggleSelectedClipsLoop()
+      else if (action === "mute") this.toggleSelectedClipsMute()
+      else if (action === "split") this.splitSelectedClipsAtPlayhead()
+      else if (action === "duplicate") this.duplicateSelectedClips()
+      else if (action === "delete") this.deleteSelectedClips()
+      else if (action === "close") {
+        this.selectedClipIds.clear()
+        this.updateClipInspector()
+        this.renderFrame()
+      }
+    }
+    this.boundInspectorInput = (event) => {
+      if (event.target.dataset.clipInspector !== "gain") return
+      const db = Number(event.target.value)
+      const clip = this.getPrimarySelectedClip()
+      if (!clip) return
+      clip.gainDb = db
+      this.updateClipInspector()
+      this.renderFrame()
+      this.schedulePersist()
+    }
+    this.clipInspectorEl.addEventListener("click", this.boundInspectorClick)
+    this.clipInspectorEl.addEventListener("input", this.boundInspectorInput)
+  }
+
+  unbindInspectorEvents() {
+    if (!this.clipInspectorEl) return
+    this.clipInspectorEl.removeEventListener("click", this.boundInspectorClick)
+    this.clipInspectorEl.removeEventListener("input", this.boundInspectorInput)
+  }
+
+  // Stimulus Value Observers
   rendererValueChanged() {
     if (!this.isReady) return
-    const labelMap = {
-      webgpu: this.webgpuReady ? "WEBGPU · WGSL" : "WEBGPU · WGSL (SIM)",
-      webgl2: this.webgl2Ready ? "WEBGL2 · GLSL3" : "WEBGL2 · FALLBACK",
-      canvas2d: "CANVAS2D · CPU"
-    }
-    this.element.dispatchEvent(
-      new CustomEvent("daw-timeline:renderer-changed", {
-        bubbles: true,
-        detail: { renderer: this.rendererValue, label: labelMap[this.rendererValue] || "WEBGPU · WGSL" }
-      })
-    )
+    this.syncBackendSurfaceVisibility()
+    this.emitRendererStatus()
     this.renderFrame()
   }
 
   zoomValueChanged() {
     if (!this.isReady) return
+    this.syncScrollerGeometry()
     this.emitPlayheadPosition()
     this.renderFrame()
   }
@@ -109,271 +340,229 @@ export default class extends Controller {
 
   playingValueChanged() {
     this.lastTickTime = performance.now()
+    if (!this.playingValue) {
+      this.audioEngine.stopAllPlayback()
+    } else {
+      this.audioEngine.ensureContext()
+    }
   }
 
-  // Initialize hardware WebGPU (WGSL) and WebGL2 (GLSL 300 es) pipelines on offscreen surfaces
-  // so runtime switching between WebGPU / WebGL2 / Canvas2D never hits HTMLCanvasElement context lock.
-  async initGpuBackends() {
-    this.webgpuReady = false
-    this.webgl2Ready = false
+  bpmValueChanged() {
+    if (!this.isReady) return
+    this.emitPlayheadPosition()
+    this.schedulePersist()
+  }
 
-    // 1. WebGPU Backend Initialization + WGSL Shader Compilation
-    if (typeof navigator !== "undefined" && navigator.gpu) {
-      try {
-        const adapter = await navigator.gpu.requestAdapter()
-        if (adapter) {
-          this.gpuDevice = await adapter.requestDevice()
-          this.wgslModule = this.gpuDevice.createShaderModule({
-            label: "Jaku DAW Timeline WGSL Shader",
-            code: `
-              struct VertexOut {
-                @builtin(position) pos: vec4<f32>,
-                @location(0) color: vec4<f32>,
-              };
-              @vertex
-              fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
-                var out: VertexOut;
-                let x = f32(i32(idx) - 1);
-                let y = f32(i32(idx & 1u) * 2 - 1);
-                out.pos = vec4<f32>(x, y, 0.0, 1.0);
-                out.color = vec4<f32>(0.078, 0.722, 0.651, 0.06);
-                return out;
-              }
-              @fragment
-              fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-                return in.color;
-              }
-            `
-          })
-          this.webgpuReady = true
-        }
-      } catch (_err) {
-        this.webgpuReady = false
-      }
-    }
-
-    // 2. WebGL2 Backend Initialization + GLSL ES 3.00 Instanced Pipeline
-    try {
-      this.webgl2Surface = document.createElement("canvas")
-      const gl = this.webgl2Surface.getContext("webgl2", { antialias: true, premultipliedAlpha: false })
-      if (gl) {
-        const vsSource = `#version 300 es
-          in vec2 a_pos;
-          void main() {
-            gl_Position = vec4(a_pos, 0.0, 1.0);
-          }
-        `
-        const fsSource = `#version 300 es
-          precision highp float;
-          uniform vec4 u_tint;
-          out vec4 outColor;
-          void main() {
-            outColor = u_tint;
-          }
-        `
-        const vs = gl.createShader(gl.VERTEX_SHADER)
-        gl.shaderSource(vs, vsSource)
-        gl.compileShader(vs)
-
-        const fs = gl.createShader(gl.FRAGMENT_SHADER)
-        gl.shaderSource(fs, fsSource)
-        gl.compileShader(fs)
-
-        const prog = gl.createProgram()
-        gl.attachShader(prog, vs)
-        gl.attachShader(prog, fs)
-        gl.linkProgram(prog)
-
-        if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-          this.gl = gl
-          this.glProgram = prog
-          this.webgl2Ready = true
-        }
-      }
-    } catch (_err) {
-      this.webgl2Ready = false
+  applyConfigValue() {
+    const cfg = this.hasConfigValue && this.configValue ? this.configValue : {}
+    if (typeof cfg.loop_enabled === "boolean") this.loopEnabled = cfg.loop_enabled
+    if (Number(cfg.loop_start_bar) >= 1) this.loopStartBar = Number(cfg.loop_start_bar)
+    if (Number(cfg.loop_end_bar) > this.loopStartBar) this.loopEndBar = Number(cfg.loop_end_bar)
+    if (typeof cfg.snap_enabled === "boolean") this.snapEnabled = cfg.snap_enabled
+    if (Number(cfg.grid_step_bars) > 0) this.gridStepBars = Number(cfg.grid_step_bars)
+    if (typeof cfg.follow_playhead === "boolean") this.followPlayhead = cfg.follow_playhead
+    if (typeof cfg.metronome_enabled === "boolean") this.metronomeEnabled = cfg.metronome_enabled
+    if (Number(cfg.total_bars) >= 8) this.totalBars = Number(cfg.total_bars)
+    if (Number(cfg.time_signature_numerator) >= 2) this.beatsPerBar = Number(cfg.time_signature_numerator)
+    if (Number(cfg.time_signature_denominator) >= 2) this.beatUnit = Number(cfg.time_signature_denominator)
+    if (Array.isArray(cfg.markers)) {
+      this.markers = cfg.markers.map((m, idx) => ({
+        id: m.id || `marker_${idx + 1}`,
+        bar: Math.max(1.0, Number(m.bar) || 1.0),
+        label: String(m.label || `M${idx + 1}`),
+        color: m.color || MARKER_PALETTE[idx % MARKER_PALETTE.length]
+      }))
     }
   }
 
   buildInitialTracks() {
-    if (this.hasTracksValue && Array.isArray(this.tracksValue)) {
-      const waveMap = { audio: "sub808", midi: "midiArp", bus: "drumBus" }
-      const tintMap = { audio: "#14b8a6", midi: "#f59e0b", bus: "#ea580c" }
-      const bgMap = {
-        audio: "rgba(18, 45, 43, 0.55)",
-        midi: "rgba(48, 30, 20, 0.58)",
-        bus: "rgba(52, 26, 14, 0.60)"
-      }
-      const borderMap = { audio: "#1f5c54", midi: "#6b3e23", bus: "#7c3715" }
+    if (!this.hasTracksValue || !Array.isArray(this.tracksValue)) return []
 
-      return this.tracksValue.map((t, idx) => {
-        const kind = t.kind || "audio"
-        const num = String(t.number || idx + 1).padStart(2, "0")
-        const rawClips = Array.isArray(t.clips) && t.clips.length > 0
-          ? t.clips.map((c) => {
-              const startBar = Number(c.start_bar || c.startBar || 1.0)
-              const lenBars = Number(c.length_bars || c.lengthBars || 2.0)
-              return {
-                title: c.title || `${kind.toUpperCase()} STEM ${num}`,
-                startBar,
-                endBar: c.endBar ? Number(c.endBar) : startBar + lenBars,
-                tint: tintMap[kind] || "#14b8a6",
-                bg: bgMap[kind] || "rgba(18, 45, 43, 0.55)",
-                border: borderMap[kind] || "#1f5c54"
-              }
-            })
-          : [
-              {
-                title: `${kind.toUpperCase()} STEM ${num}`,
-                startBar: 1.0,
-                endBar: 5.0,
-                tint: tintMap[kind] || "#14b8a6",
-                bg: bgMap[kind] || "rgba(18, 45, 43, 0.55)",
-                border: borderMap[kind] || "#1f5c54"
-              }
-            ]
+    return this.tracksValue.map((t, idx) => {
+      const kind = t.kind || "audio"
+      const style = TRACK_STYLES[kind] || TRACK_STYLES.audio
+      const num = String(t.number || idx + 1).padStart(2, "0")
+      const rawClips = Array.isArray(t.clips)
+        ? t.clips.map((c, cIdx) => {
+            const clipKind = c.kind || kind
+            const clipStyle = TRACK_STYLES[clipKind] || style
+            const startBar = Math.max(1.0, Number(c.start_bar ?? c.startBar ?? 1.0))
+            const lengthBars = Math.max(
+              0.0625,
+              Number(c.length_bars ?? c.lengthBars ?? (c.endBar ? Number(c.endBar) - startBar : 2.0))
+            )
+            return {
+              id: c.id || `track_${t.id || idx + 1}_clip_${cIdx + 1}`,
+              title: c.title || `${clipKind.toUpperCase()} STEM ${num}`,
+              kind: clipKind,
+              startBar,
+              lengthBars,
+              sourceOffsetBars: Math.max(0, Number(c.source_offset_bars ?? c.sourceOffsetBars ?? 0)),
+              naturalLengthBars: c.natural_length_bars ? Number(c.natural_length_bars) : null,
+              fadeInBars: Math.max(0, Number(c.fade_in_bars ?? c.fadeInBars ?? 0)),
+              fadeOutBars: Math.max(0, Number(c.fade_out_bars ?? c.fadeOutBars ?? 0)),
+              gainDb: Number(c.gain_db ?? c.gainDb ?? 0),
+              muted: Boolean(c.muted),
+              loopEnabled: Boolean(c.loop_enabled ?? c.loopEnabled),
+              color: c.color || "cyan",
+              soundLibraryItemId: c.sound_library_item_id || c.soundLibraryItemId || null,
+              url: c.url || null,
+              waveStyle: c.wave_style || t.wave_style || clipStyle.waveStyle,
+              tint: clipStyle.tint,
+              bg: clipStyle.bg,
+              border: clipStyle.border,
+              peaks: null,
+              audioBuffer: null,
+              midiNotes: null
+            }
+          })
+        : []
 
-        return {
-          id: t.id || idx + 1,
-          name: t.name || `${num}. ${kind.toUpperCase()} Track`,
-          kind,
-          waveStyle: t.wave_style || waveMap[kind] || "sub808",
-          clips: rawClips,
-          automation: [
+      const automation = Array.isArray(t.automation) && t.automation.length > 0
+        ? t.automation.map((pt) => ({
+            bar: Math.max(1.0, Number(pt.bar) || 1.0),
+            value: Math.max(0.0, Math.min(1.0, Number(pt.value) ?? 0.5))
+          }))
+        : [
             { bar: 1.25, value: 0.45 },
             { bar: 2.95, value: 0.65 },
             { bar: 4.85, value: 0.50 },
             { bar: 6.75, value: 0.68 }
           ]
+
+      return {
+        id: Number(t.id) || (idx + 1),
+        name: t.name || `${num}. ${kind.toUpperCase()} Track`,
+        kind,
+        gainDb: Number(t.gain_db ?? 0),
+        pan: Number(t.pan ?? 0),
+        muted: Boolean(t.muted),
+        soloed: Boolean(t.soloed),
+        waveStyle: t.wave_style || style.waveStyle,
+        clips: rawClips,
+        automation
+      }
+    })
+  }
+
+  hydrateRemoteClipAssets() {
+    this.tracks.forEach((track) => {
+      track.clips.forEach((clip) => {
+        if (clip.url) {
+          this.loadClipMedia(clip, { resizeToNatural: false })
         }
       })
-    }
+    })
+  }
 
-    return [
-      {
-        id: 1,
-        name: "01. Sub Bass 808",
-        kind: "audio",
-        waveStyle: "sub808",
-        clips: [
-          { title: "808 SUB GLIDE A", startBar: 1.0, endBar: 3.0, tint: "#14b8a6", bg: "rgba(18, 45, 43, 0.55)", border: "#1f5c54" },
-          { title: "808 SUB GLIDE B", startBar: 3.0, endBar: 5.0, tint: "#14b8a6", bg: "rgba(18, 45, 43, 0.55)", border: "#1f5c54" },
-          { title: "808 DROP PEAK", startBar: 5.0, endBar: 8.0, tint: "#2dd4bf", bg: "rgba(18, 45, 43, 0.62)", border: "#267368" }
-        ],
-        automation: [
-          { bar: 1.15, value: 0.45 },
-          { bar: 2.35, value: 0.62 },
-          { bar: 3.65, value: 0.35 },
-          { bar: 4.95, value: 0.72 },
-          { bar: 6.25, value: 0.54 },
-          { bar: 7.55, value: 0.65 }
-        ]
-      },
-      {
-        id: 2,
-        name: "02. Prophet-6 Poly",
-        kind: "midi",
-        waveStyle: "midiArp",
-        clips: [
-          { title: "MIDI ARP PATTERN 01", startBar: 1.0, endBar: 5.0, tint: "#f59e0b", bg: "rgba(48, 30, 20, 0.58)", border: "#6b3e23" },
-          { title: "MIDI COUNTER LEAD", startBar: 5.0, endBar: 8.0, tint: "#fb923c", bg: "rgba(48, 30, 20, 0.58)", border: "#6b3e23" }
-        ],
-        automation: [
-          { bar: 1.25, value: 0.32 },
-          { bar: 2.65, value: 0.76 },
-          { bar: 4.10, value: 0.42 },
-          { bar: 5.55, value: 0.68 },
-          { bar: 6.85, value: 0.50 },
-          { bar: 7.75, value: 0.74 }
-        ]
-      },
-      {
-        id: 3,
-        name: "03. Granular Texture",
-        kind: "audio",
-        waveStyle: "granular",
-        clips: [
-          { title: "ATMOS FOIL STEM", startBar: 2.0, endBar: 5.0, tint: "#2dd4bf", bg: "rgba(16, 48, 46, 0.55)", border: "#1f665e" },
-          { title: "VOCAL RESAMPLE GRAIN", startBar: 5.0, endBar: 8.0, tint: "#14b8a6", bg: "rgba(16, 48, 46, 0.55)", border: "#1f665e" }
-        ],
-        automation: [
-          { bar: 2.15, value: 0.25 },
-          { bar: 3.35, value: 0.58 },
-          { bar: 4.55, value: 0.80 },
-          { bar: 5.85, value: 0.48 },
-          { bar: 7.05, value: 0.76 },
-          { bar: 7.80, value: 0.40 }
-        ]
-      },
-      {
-        id: 4,
-        name: "04. Analog Drum Bus",
-        kind: "bus",
-        waveStyle: "drumBus",
-        clips: [
-          { title: "BREAKBEAT TRANSIENT LOOP", startBar: 1.0, endBar: 8.0, tint: "#ea580c", bg: "rgba(52, 26, 14, 0.60)", border: "#7c3715" }
-        ],
-        automation: [
-          { bar: 1.35, value: 0.56 },
-          { bar: 2.95, value: 0.56 },
-          { bar: 4.45, value: 0.64 },
-          { bar: 5.95, value: 0.55 },
-          { bar: 7.45, value: 0.62 }
-        ]
+  async loadClipMedia(clip, { resizeToNatural = true } = {}) {
+    if (!clip || !clip.url) return
+    if (clip.kind === "midi") {
+      const parsed = await this.audioEngine.loadMidiAsset(clip.url, this.beatsPerBar)
+      if (!parsed || !this.isReady) return
+      clip.midiNotes = parsed.notes
+      clip.midiMinPitch = parsed.minPitch
+      clip.midiMaxPitch = parsed.maxPitch
+      clip.naturalLengthBars = parsed.durationBars
+      if (resizeToNatural && !clip.userResized) {
+        clip.lengthBars = Math.max(0.5, parsed.durationBars)
+        this.ensureTotalBarsForClip(clip)
       }
-    ]
+      this.updateClipInspector()
+      this.renderFrame()
+      this.schedulePersist()
+    } else {
+      const asset = await this.audioEngine.loadAudioAsset(clip.url)
+      if (!asset || !this.isReady) return
+      clip.audioBuffer = asset.buffer
+      clip.peaks = asset.peaks
+      const naturalBars = this.audioEngine.computeNaturalLengthBars(asset.durationSec, this.bpmValue, this.beatsPerBar)
+      clip.naturalLengthBars = naturalBars
+      if (resizeToNatural && !clip.userResized) {
+        clip.lengthBars = Math.max(0.25, naturalBars)
+        this.ensureTotalBarsForClip(clip)
+      }
+      this.updateClipInspector()
+      this.renderFrame()
+      this.schedulePersist()
+    }
   }
 
-  pixelsPerBar() {
-    return 68 * (this.zoomValue / 100)
+  ensureTotalBarsForClip(clip) {
+    const endBar = Math.ceil(clip.startBar + clip.lengthBars) + 4
+    if (endBar > this.totalBars) {
+      this.totalBars = Math.min(256, endBar)
+      this.syncScrollerGeometry()
+    }
   }
 
-  barToX(bar) {
-    return (bar - 1.0) * this.pixelsPerBar()
+  // Geometry & Scrolling
+  viewportSize() {
+    const dpr = window.devicePixelRatio || 1
+    const width = (this.element.width / dpr) || this.element.clientWidth || 1
+    const height = (this.element.height / dpr) || this.element.clientHeight || 1
+    return { width, height, dpr }
   }
 
-  xToBar(x) {
-    return Math.max(1.0, 1.0 + x / this.pixelsPerBar())
+  resizeSurfaces() {
+    const dpr = window.devicePixelRatio || 1
+    const rect = this.element.getBoundingClientRect()
+    const pixelW = Math.max(1, Math.floor(rect.width * dpr))
+    const pixelH = Math.max(1, Math.floor(rect.height * dpr))
+
+    if (this.element.width !== pixelW || this.element.height !== pixelH) {
+      this.element.width = pixelW
+      this.element.height = pixelH
+    }
+    this.webgpuRenderer?.resize(pixelW, pixelH)
+    this.webgl2Renderer?.resize(pixelW, pixelH)
   }
 
   resizeAndRender() {
-    const dpr = window.devicePixelRatio || 1
-    const rect = this.element.getBoundingClientRect()
-    const w = Math.max(1, Math.floor(rect.width * dpr))
-    const h = Math.max(1, Math.floor(rect.height * dpr))
-    if (this.element.width !== w || this.element.height !== h) {
-      this.element.width = w
-      this.element.height = h
-    }
+    this.resizeSurfaces()
     this.syncScrollerGeometry()
+    this.emitPlayheadPosition()
     this.renderFrame()
   }
 
   maxScrollY() {
-    const dpr = window.devicePixelRatio || 1
-    const height = (this.element.height / dpr) || this.element.clientHeight || 0
+    const { height } = this.viewportSize()
     const viewportH = Math.max(0, height - this.rulerHeight)
-    const contentH = (this.tracks ? this.tracks.length : 0) * this.laneHeight
+    const contentH = this.tracks.length * this.laneHeight
     return Math.max(0, contentH - viewportH)
   }
 
+  maxScrollX() {
+    const { width } = this.viewportSize()
+    const contentW = this.totalBars * pixelsPerBar(this.zoomValue)
+    return Math.max(0, contentW - width)
+  }
+
   syncScrollerGeometry() {
-    const contentH = (this.tracks ? this.tracks.length : 0) * this.laneHeight
-    if (!this.scrollerEl) {
-      this.scrollerEl = document.getElementById("jaku-daw-timeline-vscroll")
+    const contentH = this.tracks.length * this.laneHeight
+    const contentW = Math.ceil(this.totalBars * pixelsPerBar(this.zoomValue))
+
+    if (this.vScrollerSpacerEl) {
+      this.vScrollerSpacerEl.style.height = `${contentH}px`
     }
-    if (!this.scrollerSpacerEl) {
-      this.scrollerSpacerEl = document.getElementById("jaku-daw-timeline-vscroll-spacer")
+    if (this.hScrollerSpacerEl) {
+      this.hScrollerSpacerEl.style.width = `${contentW}px`
     }
-    if (this.scrollerSpacerEl) {
-      this.scrollerSpacerEl.style.height = `${contentH}px`
+
+    const clampedY = Math.max(0, Math.min(this.maxScrollY(), this.scrollY || 0))
+    const clampedX = Math.max(0, Math.min(this.maxScrollX(), this.scrollX || 0))
+    this.scrollY = clampedY
+    this.scrollX = clampedX
+
+    if (this.vScrollerEl && Math.abs(this.vScrollerEl.scrollTop - clampedY) > 0.5) {
+      this.syncingVScroller = true
+      this.vScrollerEl.scrollTop = clampedY
+      this.syncingVScroller = false
     }
-    const clamped = Math.max(0, Math.min(this.maxScrollY(), this.scrollY || 0))
-    this.scrollY = clamped
-    if (this.scrollerEl && Math.abs(this.scrollerEl.scrollTop - clamped) > 0.5) {
-      this.syncingNativeScroller = true
-      this.scrollerEl.scrollTop = clamped
-      this.syncingNativeScroller = false
+    if (this.hScrollerEl && Math.abs(this.hScrollerEl.scrollLeft - clampedX) > 0.5) {
+      this.syncingHScroller = true
+      this.hScrollerEl.scrollLeft = clampedX
+      this.syncingHScroller = false
     }
   }
 
@@ -382,23 +571,34 @@ export default class extends Controller {
     const changed = Math.abs(clamped - (this.scrollY || 0)) > 0.25
     this.scrollY = clamped
 
-    if (syncScroller && this.scrollerEl && Math.abs(this.scrollerEl.scrollTop - clamped) > 0.5) {
-      this.syncingNativeScroller = true
-      this.scrollerEl.scrollTop = clamped
-      this.syncingNativeScroller = false
+    if (syncScroller && this.vScrollerEl && Math.abs(this.vScrollerEl.scrollTop - clamped) > 0.5) {
+      this.syncingVScroller = true
+      this.vScrollerEl.scrollTop = clamped
+      this.syncingVScroller = false
+    }
+
+    if (changed) this.renderFrame()
+    if (emit && changed) {
+      this.element.dispatchEvent(
+        new CustomEvent("daw-timeline:scrolled", { bubbles: true, detail: { scrollTop: clamped } })
+      )
+    }
+  }
+
+  setScrollX(nextScrollX, { syncScroller = true } = {}) {
+    const clamped = Math.max(0, Math.min(this.maxScrollX(), nextScrollX || 0))
+    const changed = Math.abs(clamped - (this.scrollX || 0)) > 0.25
+    this.scrollX = clamped
+
+    if (syncScroller && this.hScrollerEl && Math.abs(this.hScrollerEl.scrollLeft - clamped) > 0.5) {
+      this.syncingHScroller = true
+      this.hScrollerEl.scrollLeft = clamped
+      this.syncingHScroller = false
     }
 
     if (changed) {
+      this.emitPlayheadPosition()
       this.renderFrame()
-    }
-
-    if (emit && changed) {
-      this.element.dispatchEvent(
-        new CustomEvent("daw-timeline:scrolled", {
-          bubbles: true,
-          detail: { scrollTop: clamped }
-        })
-      )
     }
   }
 
@@ -407,24 +607,50 @@ export default class extends Controller {
     this.setScrollY(scrollTop, { emit: false, syncScroller: true })
   }
 
-  onNativeScrollerScroll() {
-    if (this.syncingNativeScroller || !this.scrollerEl) return
-    this.setScrollY(this.scrollerEl.scrollTop, { emit: true, syncScroller: false })
+  onVScrollerScroll() {
+    if (this.syncingVScroller || !this.vScrollerEl) return
+    this.setScrollY(this.vScrollerEl.scrollTop, { emit: true, syncScroller: false })
   }
 
+  onHScrollerScroll() {
+    if (this.syncingHScroller || !this.hScrollerEl) return
+    this.setScrollX(this.hScrollerEl.scrollLeft, { syncScroller: false })
+  }
+
+  // Main Playback & Render Loop
   startLoop() {
     this.lastTickTime = performance.now()
     const step = (now) => {
-      const dt = (now - this.lastTickTime) / 1000
+      const dt = Math.min(0.1, Math.max(0, (now - this.lastTickTime) / 1000))
       this.lastTickTime = now
 
       if (this.playingValue) {
-        const barsPerSec = (this.bpmValue / 60) / 4
+        this.prevPlayheadBar = this.playheadBar
+        const barsPerSec = (this.bpmValue / 60.0) / this.beatsPerBar
         this.playheadBar += barsPerSec * dt
-        if (this.playheadBar > 8.0) {
+
+        if (this.loopEnabled && this.loopEndBar > this.loopStartBar && this.playheadBar >= this.loopEndBar) {
+          this.playheadBar = this.loopStartBar + ((this.playheadBar - this.loopEndBar) % (this.loopEndBar - this.loopStartBar))
+        } else if (this.playheadBar > this.totalBars + 1) {
           this.playheadBar = 1.0
         }
+
+        if (this.followPlayhead) {
+          this.ensurePlayheadVisible()
+        }
+
         this.animPhase += dt * 5.0
+        this.audioEngine.syncPlayback({
+          playing: true,
+          playheadBar: this.playheadBar,
+          prevBar: this.prevPlayheadBar,
+          bpm: this.bpmValue,
+          beatsPerBar: this.beatsPerBar,
+          tracks: this.tracks,
+          autoLanes: this.autoLanesValue,
+          metronomeEnabled: this.metronomeEnabled
+        })
+
         this.emitPlayheadPosition()
         this.renderFrame()
       }
@@ -434,170 +660,891 @@ export default class extends Controller {
     this.rafId = requestAnimationFrame(step)
   }
 
+  ensurePlayheadVisible() {
+    const { width } = this.viewportSize()
+    const px = barToX(this.playheadBar, this.zoomValue, this.scrollX)
+    const margin = Math.min(80, width * 0.15)
+    if (px > width - margin) {
+      this.setScrollX(this.scrollX + (px - width * 0.25))
+    } else if (px < 0) {
+      this.setScrollX(Math.max(0, this.scrollX + px - margin))
+    }
+  }
+
   resetPlayhead() {
-    this.playheadBar = 1.0
+    this.setPlayheadBar(1.0)
+    this.setScrollX(0)
+    this.audioEngine.stopAllPlayback()
+  }
+
+  setPlayheadBar(nextBar, { autoScroll = false } = {}) {
+    const clamped = Math.max(1.0, Math.min(this.totalBars + 1, Number(nextBar) || 1.0))
+    this.playheadBar = Number(clamped.toFixed(4))
+    if (autoScroll) this.ensurePlayheadVisible()
     this.emitPlayheadPosition()
     this.renderFrame()
   }
 
   emitPlayheadPosition() {
-    const x = Math.round(this.barToX(this.playheadBar))
-    const barInt = Math.floor(this.playheadBar)
-    const beatInt = Math.min(4, Math.floor((this.playheadBar - barInt) * 4) + 1)
+    const { width } = this.viewportSize()
+    const rawX = barToX(this.playheadBar, this.zoomValue, this.scrollX)
+    const x = Math.round(rawX)
+    const visible = rawX >= -4 && rawX <= width + 4
+    const barBeat = formatBarBeat(this.playheadBar, this.beatsPerBar)
+    const detailedPos = formatDetailedPosition(this.playheadBar, this.beatsPerBar)
+    const timecode = formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))
+
+    this.element.dataset.playheadBar = String(this.playheadBar)
+    this.element.dataset.playheadLabel = barBeat
+
     this.element.dispatchEvent(
       new CustomEvent("daw-timeline:tick", {
         bubbles: true,
-        detail: { x, barBeat: `${barInt}.${beatInt}` }
+        detail: { x, visible, bar: this.playheadBar, barBeat, detailedPos, timecode }
       })
     )
   }
 
-  // Interactive Pointer Scrubbing & Automation Envelope Dragging
-  onPointerDown(event) {
-    const rect = this.element.getBoundingClientRect()
-    const x = event.clientX - rect.left
-    const y = event.clientY - rect.top
+  // Pointer Interactions: Free Cursor Scrubbing, Clips, Trims, Fades, Razor, Draw, Loop, Markers, Automation
+  buildHitState() {
+    return {
+      rulerHeight: this.rulerHeight,
+      laneHeight: this.laneHeight,
+      zoom: this.zoomValue,
+      scrollX: this.scrollX,
+      scrollY: this.scrollY,
+      tracks: this.tracks,
+      autoLanes: this.autoLanesValue,
+      loopStartBar: this.loopStartBar,
+      loopEndBar: this.loopEndBar,
+      markers: this.markers,
+      selectedClipIds: this.selectedClipIds
+    }
+  }
 
-    // 1. Check if clicking in Top Ruler Bar -> Scrub Playhead
-    if (y <= this.rulerHeight) {
-      this.scrubbingRuler = true
-      this.playheadBar = this.xToBar(x)
-      this.emitPlayheadPosition()
+  pointerCoords(event) {
+    const rect = this.element.getBoundingClientRect()
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top
+    }
+  }
+
+  onPointerDown(event) {
+    if (event.button === 1) {
+      // Middle-click drag pans viewport horizontally & vertically
+      event.preventDefault()
+      this.interaction = {
+        type: "pan",
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        origScrollX: this.scrollX,
+        origScrollY: this.scrollY
+      }
+      this.element.style.cursor = "grabbing"
+      return
+    }
+    if (event.button !== 0) return
+
+    const { x, y } = this.pointerCoords(event)
+    const hit = hitTestTimeline(x, y, this.buildHitState())
+    const ppb = pixelsPerBar(this.zoomValue)
+    const rawBar = xToBar(x, this.zoomValue, this.scrollX)
+
+    // 1. Loop Brace Resize / Move in Top Ruler
+    if (hit.kind === "loop-start" || hit.kind === "loop-end" || hit.kind === "loop-body") {
+      this.pushUndoSnapshot()
+      this.interaction = {
+        type: hit.kind,
+        startBar: rawBar,
+        origLoopStart: this.loopStartBar,
+        origLoopEnd: this.loopEndBar
+      }
+      return
+    }
+
+    // 2. Arrangement Marker Flag Click -> Jump Cursor & Allow Dragging Marker
+    if (hit.kind === "marker") {
+      this.setPlayheadBar(hit.marker.bar)
+      this.interaction = {
+        type: "marker-drag",
+        markerIndex: hit.markerIndex,
+        origBar: hit.marker.bar,
+        moved: false
+      }
+      return
+    }
+
+    // 3. Top Ruler -> Free Continuous Cursor Scrubbing
+    if (hit.kind === "ruler") {
+      const targetBar = event.shiftKey
+        ? snapBar(rawBar, { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
+        : Number(rawBar.toFixed(4))
+      this.setPlayheadBar(targetBar)
+      this.interaction = { type: "scrub-cursor" }
+      this.tooltip = {
+        x,
+        y: this.rulerHeight + 18,
+        text: `CURSOR ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+      }
       this.renderFrame()
       return
     }
 
-    // 2. Check if clicking an orange automation node (o---o---o)
-    if (this.autoLanesValue) {
-      const hit = this.findAutomationNodeAt(x, y)
-      if (hit) {
-        this.draggingNode = hit
-        return
-      }
+    // Track lane focus sync
+    if (hit.track) {
+      this.selectedTrackId = hit.track.id
     }
 
-    // 3. Otherwise move playhead to clicked bar position
-    this.playheadBar = this.xToBar(x)
-    this.emitPlayheadPosition()
+    // 4. Automation Node Drag
+    if (hit.kind === "automation-node") {
+      this.pushUndoSnapshot()
+      this.interaction = {
+        type: "automation-node",
+        trackIndex: hit.trackIndex,
+        nodeIndex: hit.nodeIndex
+      }
+      this.element.style.cursor = "grabbing"
+      return
+    }
+
+    // 5. Razor Tool Split on Clip
+    if (this.activeTool === "razor" && (hit.kind === "clip-body" || hit.kind === "clip-trim-left" || hit.kind === "clip-trim-right")) {
+      const cut = snapBar(rawBar, {
+        snapEnabled: this.snapEnabled,
+        gridStepBars: this.gridStepBars,
+        bypassSnap: event.altKey,
+        playheadBar: this.playheadBar,
+        magneticPx: 10,
+        ppb
+      })
+      this.splitClipAtBar(hit.trackIndex, hit.clipIndex, cut.bar)
+      return
+    }
+
+    // 6. Clip Fade-In / Fade-Out Drag
+    if (hit.kind === "clip-fade-in" || hit.kind === "clip-fade-out") {
+      this.selectSingleClip(hit.clip.id)
+      this.pushUndoSnapshot()
+      this.interaction = {
+        type: hit.kind,
+        trackIndex: hit.trackIndex,
+        clip: hit.clip,
+        origFadeIn: hit.clip.fadeInBars || 0,
+        origFadeOut: hit.clip.fadeOutBars || 0
+      }
+      return
+    }
+
+    // 7. Clip Edge Trim Left / Right
+    if (hit.kind === "clip-trim-left" || hit.kind === "clip-trim-right") {
+      this.selectSingleClip(hit.clip.id)
+      this.pushUndoSnapshot()
+      this.interaction = {
+        type: hit.kind,
+        trackIndex: hit.trackIndex,
+        clip: hit.clip,
+        origStartBar: hit.clip.startBar,
+        origLengthBars: hit.clip.lengthBars,
+        origSourceOffset: hit.clip.sourceOffsetBars || 0
+      }
+      return
+    }
+
+    // 8. Clip Body Selection & Move (Horizontal + Cross-Track Dragging!)
+    if (hit.kind === "clip-body") {
+      if (event.shiftKey) {
+        if (this.selectedClipIds.has(hit.clip.id)) {
+          this.selectedClipIds.delete(hit.clip.id)
+        } else {
+          this.selectedClipIds.add(hit.clip.id)
+        }
+      } else if (!this.selectedClipIds.has(hit.clip.id)) {
+        this.selectedClipIds.clear()
+        this.selectedClipIds.add(hit.clip.id)
+      }
+      this.updateClipInspector()
+      this.renderFrame()
+
+      // Capture all selected clips for group movement
+      const movingClips = []
+      this.tracks.forEach((tr, tIdx) => {
+        tr.clips.forEach((c) => {
+          if (this.selectedClipIds.has(c.id)) {
+            movingClips.push({
+              clip: c,
+              origTrackIndex: tIdx,
+              origStartBar: c.startBar
+            })
+          }
+        })
+      })
+
+      this.interaction = {
+        type: "clip-move",
+        anchorClip: hit.clip,
+        anchorTrackIndex: hit.trackIndex,
+        pointerOffsetBar: rawBar - hit.clip.startBar,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        movingClips,
+        snapshotTaken: false
+      }
+      return
+    }
+
+    // 9. Draw Tool on Empty Lane -> Draw New Clip Region
+    if (this.activeTool === "draw" && hit.kind === "lane-empty" && hit.track) {
+      const snappedStart = snapBar(rawBar, {
+        snapEnabled: this.snapEnabled,
+        gridStepBars: this.gridStepBars,
+        bypassSnap: event.altKey,
+        ppb
+      }).bar
+      this.pushUndoSnapshot()
+      const style = TRACK_STYLES[hit.track.kind] || TRACK_STYLES.audio
+      const newClip = {
+        id: this.generateClipId(),
+        title: hit.track.kind === "midi" ? "NEW MIDI CLIP" : "NEW REGION",
+        kind: hit.track.kind,
+        startBar: snappedStart,
+        lengthBars: Math.max(0.25, this.gridStepBars),
+        sourceOffsetBars: 0,
+        naturalLengthBars: null,
+        fadeInBars: 0,
+        fadeOutBars: 0,
+        gainDb: 0,
+        muted: false,
+        loopEnabled: false,
+        color: hit.track.kind === "midi" ? "amber" : "cyan",
+        soundLibraryItemId: null,
+        url: null,
+        waveStyle: hit.track.waveStyle || style.waveStyle,
+        tint: style.tint,
+        bg: style.bg,
+        border: style.border
+      }
+      hit.track.clips.push(newClip)
+      this.selectSingleClip(newClip.id)
+      this.interaction = {
+        type: "draw-clip",
+        trackIndex: hit.trackIndex,
+        clip: newClip,
+        anchorBar: snappedStart
+      }
+      this.renderFrame()
+      return
+    }
+
+    // 10. Shift-Drag on Empty Lane -> Marquee Multi-Selection Box
+    if (event.shiftKey) {
+      this.marqueeRect = { x1: x, y1: y, x2: x, y2: y }
+      this.interaction = { type: "marquee" }
+      this.renderFrame()
+      return
+    }
+
+    // 11. Empty Lane Click/Drag -> Deselect Clips & Freely Move/Scrub Cursor!
+    this.selectedClipIds.clear()
+    this.updateClipInspector()
+    this.setPlayheadBar(Number(rawBar.toFixed(4)))
+    this.interaction = { type: "scrub-cursor" }
+    this.tooltip = {
+      x,
+      y,
+      text: `CURSOR ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+    }
     this.renderFrame()
   }
 
   onPointerMove(event) {
-    const rect = this.element.getBoundingClientRect()
-    const x = event.clientX - rect.left
-    const y = event.clientY - rect.top
+    if (this.interaction) return // handled globally by onWindowPointerMove
+    const { x, y } = this.pointerCoords(event)
+    const hit = hitTestTimeline(x, y, this.buildHitState())
+    let needsRender = false
 
-    if (this.scrubbingRuler) {
-      this.playheadBar = this.xToBar(x)
-      this.emitPlayheadPosition()
+    const nextHoverNode = hit.kind === "automation-node"
+      ? { trackIndex: hit.trackIndex, nodeIndex: hit.nodeIndex }
+      : null
+    if (
+      nextHoverNode?.trackIndex !== this.hoveredNode?.trackIndex ||
+      nextHoverNode?.nodeIndex !== this.hoveredNode?.nodeIndex
+    ) {
+      this.hoveredNode = nextHoverNode
+      needsRender = true
+    }
+
+    const nextHoverClipId = hit.clip ? hit.clip.id : null
+    if (nextHoverClipId !== this.hoveredClipId) {
+      this.hoveredClipId = nextHoverClipId
+      needsRender = true
+    }
+
+    if (this.activeTool === "razor" && hit.clip) {
+      const ppb = pixelsPerBar(this.zoomValue)
+      const cut = snapBar(xToBar(x, this.zoomValue, this.scrollX), {
+        snapEnabled: this.snapEnabled,
+        gridStepBars: this.gridStepBars,
+        bypassSnap: event.altKey,
+        playheadBar: this.playheadBar,
+        magneticPx: 10,
+        ppb
+      })
+      this.razorPreview = { trackIndex: hit.trackIndex, bar: cut.bar }
+      needsRender = true
+    } else if (this.razorPreview) {
+      this.razorPreview = null
+      needsRender = true
+    }
+
+    // Dynamic tactile cursor feedback
+    if (hit.kind === "loop-start" || hit.kind === "loop-end" || hit.kind === "clip-trim-left" || hit.kind === "clip-trim-right" || hit.kind === "clip-fade-in" || hit.kind === "clip-fade-out") {
+      this.element.style.cursor = "ew-resize"
+    } else if (hit.kind === "automation-node" || hit.kind === "loop-body" || hit.kind === "marker") {
+      this.element.style.cursor = "grab"
+    } else if (hit.kind === "clip-body") {
+      this.element.style.cursor = this.activeTool === "razor" ? "col-resize" : "grab"
+    } else if (hit.kind === "ruler") {
+      this.element.style.cursor = "col-resize"
+    } else if (this.activeTool === "draw") {
+      this.element.style.cursor = "cell"
+    } else {
+      this.element.style.cursor = "crosshair"
+    }
+
+    if (needsRender) this.renderFrame()
+  }
+
+  onWindowPointerMove(event) {
+    if (!this.interaction) return
+    const { x, y } = this.pointerCoords(event)
+    const { width } = this.viewportSize()
+    const ppb = pixelsPerBar(this.zoomValue)
+    const rawBar = xToBar(x, this.zoomValue, this.scrollX)
+    const op = this.interaction
+
+    if (op.type === "pan") {
+      const dx = event.clientX - op.startClientX
+      const dy = event.clientY - op.startClientY
+      this.setScrollX(op.origScrollX - dx)
+      this.setScrollY(op.origScrollY - dy, { emit: true, syncScroller: true })
+      return
+    }
+
+    if (op.type === "scrub-cursor") {
+      // Smooth edge auto-scroll when scrubbing past viewport edges
+      if (x > width - 24) {
+        this.setScrollX(this.scrollX + 14)
+      } else if (x < 20 && this.scrollX > 0) {
+        this.setScrollX(this.scrollX - 14)
+      }
+      const nextBar = event.shiftKey
+        ? snapBar(xToBar(x, this.zoomValue, this.scrollX), { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
+        : Number(xToBar(x, this.zoomValue, this.scrollX).toFixed(4))
+      this.setPlayheadBar(nextBar)
+      this.tooltip = {
+        x,
+        y: Math.max(this.rulerHeight + 18, y),
+        text: `CURSOR ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+      }
       this.renderFrame()
       return
     }
 
-    if (this.draggingNode) {
-      const { trackIndex, nodeIndex } = this.draggingNode
-      const track = this.tracks[trackIndex]
-      const node = track.automation[nodeIndex]
-      const laneTop = this.rulerHeight + trackIndex * this.laneHeight - (this.scrollY || 0)
+    if (op.type === "loop-start") {
+      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      this.loopStartBar = Math.max(1.0, Math.min(this.loopEndBar - 0.25, snapped))
+      this.tooltip = { x, y: this.rulerHeight + 18, text: `LOOP ${formatBarBeat(this.loopStartBar, this.beatsPerBar)} → ${formatBarBeat(this.loopEndBar, this.beatsPerBar)}` }
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "loop-end") {
+      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      this.loopEndBar = Math.max(this.loopStartBar + 0.25, Math.min(this.totalBars + 1, snapped))
+      this.tooltip = { x, y: this.rulerHeight + 18, text: `LOOP ${formatBarBeat(this.loopStartBar, this.beatsPerBar)} → ${formatBarBeat(this.loopEndBar, this.beatsPerBar)}` }
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "loop-body") {
+      const span = op.origLoopEnd - op.origLoopStart
+      const delta = rawBar - op.startBar
+      const snappedStart = snapBar(op.origLoopStart + delta, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      this.loopStartBar = Math.max(1.0, Math.min(this.totalBars + 1 - span, snappedStart))
+      this.loopEndBar = Number((this.loopStartBar + span).toFixed(4))
+      this.tooltip = { x, y: this.rulerHeight + 18, text: `LOOP ${formatBarBeat(this.loopStartBar, this.beatsPerBar)} → ${formatBarBeat(this.loopEndBar, this.beatsPerBar)}` }
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "marker-drag") {
+      const m = this.markers[op.markerIndex]
+      if (!m) return
+      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      if (Math.abs(snapped - m.bar) > 0.001) {
+        if (!op.moved) {
+          this.pushUndoSnapshot()
+          op.moved = true
+        }
+        m.bar = snapped
+        this.setPlayheadBar(snapped)
+        this.tooltip = { x, y: this.rulerHeight + 18, text: `MARKER "${m.label}" @ ${formatBarBeat(m.bar, this.beatsPerBar)}` }
+        this.renderFrame()
+      }
+      return
+    }
+
+    if (op.type === "automation-node") {
+      const track = this.tracks[op.trackIndex]
+      if (!track) return
+      const node = track.automation[op.nodeIndex]
+      if (!node) return
+      const laneTop = this.rulerHeight + op.trackIndex * this.laneHeight - this.scrollY
       const padTop = 18
       const usableH = this.laneHeight - padTop - 8
-      const normY = 1.0 - Math.max(0.05, Math.min(0.95, (y - (laneTop + padTop)) / usableH))
+      const normY = 1.0 - Math.max(0.02, Math.min(0.98, (y - (laneTop + padTop)) / usableH))
 
-      const minBar = nodeIndex > 0 ? track.automation[nodeIndex - 1].bar + 0.15 : 1.05
-      const maxBar = nodeIndex < track.automation.length - 1 ? track.automation[nodeIndex + 1].bar - 0.15 : 16.0
-      node.bar = Math.max(minBar, Math.min(maxBar, this.xToBar(x)))
-      node.value = normY
+      const minBar = op.nodeIndex > 0 ? track.automation[op.nodeIndex - 1].bar + 0.08 : 1.0
+      const maxBar = op.nodeIndex < track.automation.length - 1 ? track.automation[op.nodeIndex + 1].bar - 0.08 : this.totalBars
+      const snappedBar = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+
+      node.bar = Math.max(minBar, Math.min(maxBar, snappedBar))
+      node.value = Number(normY.toFixed(4))
+      this.tooltip = { x, y, text: `AUTO ${Math.round(node.value * 100)}% @ ${formatBarBeat(node.bar, this.beatsPerBar)}` }
       this.renderFrame()
       return
     }
 
-    // Hover detection for automation nodes
-    if (this.autoLanesValue && y > this.rulerHeight) {
-      const hit = this.findAutomationNodeAt(x, y)
-      const changed =
-        (hit?.trackIndex !== this.hoveredNode?.trackIndex) ||
-        (hit?.nodeIndex !== this.hoveredNode?.nodeIndex)
-      this.hoveredNode = hit
-      this.element.style.cursor = hit ? "grab" : "crosshair"
-      if (changed) this.renderFrame()
+    if (op.type === "clip-fade-in") {
+      const maxFade = op.clip.lengthBars * 0.5
+      const nextFade = Math.max(0, Math.min(maxFade, rawBar - op.clip.startBar))
+      op.clip.fadeInBars = Number(nextFade.toFixed(4))
+      this.tooltip = { x, y, text: `FADE IN ${op.clip.fadeInBars.toFixed(2)} bars` }
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "clip-fade-out") {
+      const maxFade = op.clip.lengthBars * 0.5
+      const endBar = op.clip.startBar + op.clip.lengthBars
+      const nextFade = Math.max(0, Math.min(maxFade, endBar - rawBar))
+      op.clip.fadeOutBars = Number(nextFade.toFixed(4))
+      this.tooltip = { x, y, text: `FADE OUT ${op.clip.fadeOutBars.toFixed(2)} bars` }
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "clip-trim-left") {
+      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, playheadBar: this.playheadBar, magneticPx: 10, ppb }).bar
+      const origEnd = op.origStartBar + op.origLengthBars
+      const clampedStart = Math.max(1.0, Math.min(origEnd - 0.125, snapped))
+      const delta = clampedStart - op.origStartBar
+      op.clip.startBar = Number(clampedStart.toFixed(4))
+      op.clip.lengthBars = Number((origEnd - clampedStart).toFixed(4))
+      op.clip.sourceOffsetBars = Math.max(0, Number((op.origSourceOffset + delta).toFixed(4)))
+      op.clip.fadeInBars = Math.min(op.clip.fadeInBars || 0, op.clip.lengthBars * 0.5)
+      op.clip.fadeOutBars = Math.min(op.clip.fadeOutBars || 0, op.clip.lengthBars * 0.5)
+      op.clip.userResized = true
+      this.tooltip = { x, y, text: `TRIM START ${formatBarBeat(op.clip.startBar, this.beatsPerBar)} (${op.clip.lengthBars.toFixed(2)} bars)` }
+      this.updateClipInspector()
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "clip-trim-right") {
+      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, playheadBar: this.playheadBar, magneticPx: 10, ppb }).bar
+      const nextLen = Math.max(0.125, snapped - op.origStartBar)
+      op.clip.lengthBars = Number(nextLen.toFixed(4))
+      op.clip.fadeInBars = Math.min(op.clip.fadeInBars || 0, op.clip.lengthBars * 0.5)
+      op.clip.fadeOutBars = Math.min(op.clip.fadeOutBars || 0, op.clip.lengthBars * 0.5)
+      op.clip.userResized = true
+      this.ensureTotalBarsForClip(op.clip)
+      this.tooltip = { x, y, text: `LENGTH ${op.clip.lengthBars.toFixed(2)} bars` }
+      this.updateClipInspector()
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "clip-move") {
+      if (!op.snapshotTaken && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) {
+        return
+      }
+      if (!op.snapshotTaken) {
+        this.pushUndoSnapshot()
+        op.snapshotTaken = true
+        this.element.style.cursor = "grabbing"
+      }
+
+      const desiredAnchorStart = Math.max(1.0, rawBar - op.pointerOffsetBar)
+      const snapped = snapBar(desiredAnchorStart, {
+        snapEnabled: this.snapEnabled,
+        gridStepBars: this.gridStepBars,
+        bypassSnap: event.altKey,
+        playheadBar: this.playheadBar,
+        magneticPx: 12,
+        ppb
+      })
+      const deltaBar = snapped.bar - op.anchorClip.startBar
+
+      // Target track calculation for cross-track vertical dragging
+      const contentY = y - this.rulerHeight + this.scrollY
+      const hoverTrackIdx = Math.max(0, Math.min(this.tracks.length - 1, Math.floor(contentY / this.laneHeight)))
+      const trackShift = hoverTrackIdx - op.anchorTrackIndex
+
+      op.movingClips.forEach((entry) => {
+        const nextStart = Math.max(1.0, Number((entry.clip.startBar + deltaBar).toFixed(4)))
+        entry.clip.startBar = nextStart
+        this.ensureTotalBarsForClip(entry.clip)
+      })
+
+      if (trackShift !== 0 && this.tracks.length > 1) {
+        const canShiftAll = op.movingClips.every((entry) => {
+          const curIdx = this.findClipTrackIndex(entry.clip.id)
+          const dstIdx = curIdx + trackShift
+          return curIdx !== -1 && dstIdx >= 0 && dstIdx < this.tracks.length
+        })
+        if (canShiftAll) {
+          op.movingClips.forEach((entry) => {
+            const curIdx = this.findClipTrackIndex(entry.clip.id)
+            const dstIdx = curIdx + trackShift
+            if (curIdx !== dstIdx) {
+              const srcArr = this.tracks[curIdx].clips
+              const cPos = srcArr.indexOf(entry.clip)
+              if (cPos !== -1) srcArr.splice(cPos, 1)
+              this.tracks[dstIdx].clips.push(entry.clip)
+            }
+          })
+          op.anchorTrackIndex = hoverTrackIdx
+          this.selectedTrackId = this.tracks[hoverTrackIdx]?.id ?? this.selectedTrackId
+        }
+      }
+
+      this.tooltip = {
+        x,
+        y,
+        text: `${snapped.snappedToPlayhead ? "⊙ CURSOR " : ""}${formatBarBeat(op.anchorClip.startBar, this.beatsPerBar)} → ${formatBarBeat(op.anchorClip.startBar + op.anchorClip.lengthBars, this.beatsPerBar)}`
+      }
+      this.updateClipInspector()
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "draw-clip") {
+      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      const start = Math.min(op.anchorBar, snapped)
+      const end = Math.max(op.anchorBar + Math.max(0.25, this.gridStepBars), snapped)
+      op.clip.startBar = Math.max(1.0, Number(start.toFixed(4)))
+      op.clip.lengthBars = Math.max(0.25, Number((end - op.clip.startBar).toFixed(4)))
+      this.ensureTotalBarsForClip(op.clip)
+      this.tooltip = { x, y, text: `DRAW ${formatBarBeat(op.clip.startBar, this.beatsPerBar)} (${op.clip.lengthBars.toFixed(2)} bars)` }
+      this.updateClipInspector()
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "marquee" && this.marqueeRect) {
+      this.marqueeRect.x2 = x
+      this.marqueeRect.y2 = y
+      this.selectClipsInsideMarquee(this.marqueeRect)
+      this.updateClipInspector()
+      this.renderFrame()
     }
   }
 
   onPointerUp() {
-    this.scrubbingRuler = false
-    this.draggingNode = null
+    if (!this.interaction) return
+    const op = this.interaction
+    this.interaction = null
+    this.marqueeRect = null
+    this.tooltip = null
+    this.element.style.cursor = "crosshair"
+
+    const mutatedTypes = [
+      "loop-start", "loop-end", "loop-body",
+      "automation-node", "clip-fade-in", "clip-fade-out",
+      "clip-trim-left", "clip-trim-right", "draw-clip"
+    ]
+    if (
+      mutatedTypes.includes(op.type) ||
+      (op.type === "clip-move" && op.snapshotTaken) ||
+      (op.type === "marker-drag" && op.moved)
+    ) {
+      this.schedulePersist()
+    }
+
+    this.renderFrame()
   }
 
-  onWheel(event) {
-    if (event.ctrlKey || event.metaKey) {
-      event.preventDefault()
-      const delta = event.deltaY < 0 ? 10 : -10
-      this.zoomValue = Math.max(50, Math.min(250, this.zoomValue + delta))
+  onDoubleClick(event) {
+    const { x, y } = this.pointerCoords(event)
+    const hit = hitTestTimeline(x, y, this.buildHitState())
+    const ppb = pixelsPerBar(this.zoomValue)
+    const rawBar = xToBar(x, this.zoomValue, this.scrollX)
+
+    // Double-click marker -> rename marker
+    if (hit.kind === "marker") {
+      const nextLabel = window.prompt("Rename arrangement marker:", hit.marker.label)
+      if (nextLabel && nextLabel.trim()) {
+        this.pushUndoSnapshot()
+        hit.marker.label = nextLabel.trim().slice(0, 32)
+        this.renderFrame()
+        this.schedulePersist()
+      }
       return
     }
 
-    if (event.deltaY !== 0 && this.maxScrollY() > 0) {
-      event.preventDefault()
-      this.setScrollY((this.scrollY || 0) + event.deltaY, { emit: true, syncScroller: true })
+    // Double-click ruler -> add arrangement marker right at that bar
+    if (hit.kind === "ruler") {
+      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      this.addMarkerAtBar(snapped)
+      return
     }
-  }
 
-  findAutomationNodeAt(x, y) {
-    if (y <= this.rulerHeight) return null
-    for (let tIdx = 0; tIdx < this.tracks.length; tIdx++) {
-      const track = this.tracks[tIdx]
-      const laneTop = this.rulerHeight + tIdx * this.laneHeight - (this.scrollY || 0)
+    // Double-click existing automation node -> remove it (if > 2 points remain)
+    if (hit.kind === "automation-node") {
+      const pts = hit.track.automation
+      if (pts && pts.length > 2) {
+        this.pushUndoSnapshot()
+        pts.splice(hit.nodeIndex, 1)
+        this.hoveredNode = null
+        this.renderFrame()
+        this.schedulePersist()
+      }
+      return
+    }
+
+    // Double-click in track lane when Auto Lanes ON -> insert new automation node
+    if (this.autoLanesValue && hit.track && hit.trackIndex >= 0) {
+      const laneTop = this.rulerHeight + hit.trackIndex * this.laneHeight - this.scrollY
       const padTop = 18
       const usableH = this.laneHeight - padTop - 8
-
-      for (let nIdx = 0; nIdx < track.automation.length; nIdx++) {
-        const pt = track.automation[nIdx]
-        const px = this.barToX(pt.bar)
-        const py = laneTop + padTop + (1.0 - pt.value) * usableH
-        const dist = Math.hypot(x - px, y - py)
-        if (dist <= 9) {
-          return { trackIndex: tIdx, nodeIndex: nIdx }
-        }
-      }
+      const normY = 1.0 - Math.max(0.05, Math.min(0.95, (y - (laneTop + padTop)) / usableH))
+      const bar = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      this.pushUndoSnapshot()
+      if (!Array.isArray(hit.track.automation)) hit.track.automation = []
+      hit.track.automation.push({ bar, value: Number(normY.toFixed(4)) })
+      hit.track.automation.sort((a, b) => a.bar - b.bar)
+      this.renderFrame()
+      this.schedulePersist()
     }
-    return null
   }
 
+  onContextMenu(event) {
+    const { x, y } = this.pointerCoords(event)
+    const hit = hitTestTimeline(x, y, this.buildHitState())
+    if (hit.kind === "marker") {
+      event.preventDefault()
+      this.pushUndoSnapshot()
+      this.markers.splice(hit.markerIndex, 1)
+      this.renderFrame()
+      this.schedulePersist()
+    } else if (hit.kind === "clip-body") {
+      event.preventDefault()
+      this.selectSingleClip(hit.clip.id)
+      this.toggleSelectedClipsMute()
+    }
+  }
+
+  onWheel(event) {
+    // 1. Ctrl/Cmd + Wheel -> Cursor-Anchored Timeline Zoom
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault()
+      const { x } = this.pointerCoords(event)
+      const anchorBar = xToBar(x, this.zoomValue, this.scrollX)
+      const step = event.deltaY < 0 ? 15 : -15
+      const nextZoom = Math.max(25, Math.min(400, this.zoomValue + step))
+      if (nextZoom !== this.zoomValue) {
+        this.zoomValue = nextZoom
+        const newScrollX = (anchorBar - 1.0) * pixelsPerBar(nextZoom) - x
+        this.setScrollX(newScrollX)
+        this.element.dispatchEvent(
+          new CustomEvent("daw-timeline:zoom-changed", { bubbles: true, detail: { zoom: nextZoom } })
+        )
+      }
+      return
+    }
+
+    // 2. Shift + Wheel or Trackpad Horizontal Scroll -> Horizontal Timeline Panning
+    if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      const hDelta = Math.abs(event.deltaX) > 0.5 ? event.deltaX : event.deltaY
+      if (hDelta !== 0) {
+        event.preventDefault()
+        this.setScrollX(this.scrollX + hDelta)
+      }
+      return
+    }
+
+    // 3. Vertical Wheel -> Synced Track Scrolling (or horizontal fallback when tracks don't overflow)
+    if (event.deltaY !== 0) {
+      if (this.maxScrollY() > 0) {
+        event.preventDefault()
+        this.setScrollY((this.scrollY || 0) + event.deltaY, { emit: true, syncScroller: true })
+      } else if (this.maxScrollX() > 0) {
+        event.preventDefault()
+        this.setScrollX(this.scrollX + event.deltaY)
+      }
+    }
+  }
+
+  // Drag-and-Drop from Sound Browser & OS Files (places exactly where the cursor left off!)
+  computeDropTarget(detail) {
+    const ppb = pixelsPerBar(this.zoomValue)
+    let trackIndex = 0
+    let startBar = this.playheadBar
+    let snappedToPlayhead = false
+
+    if (detail && typeof detail.trackId === "number") {
+      const foundIdx = this.tracks.findIndex((t) => Number(t.id) === Number(detail.trackId))
+      trackIndex = foundIdx >= 0 ? foundIdx : 0
+    } else if (detail && typeof detail.clientY === "number") {
+      const rect = this.element.getBoundingClientRect()
+      const localY = detail.clientY - rect.top
+      const contentY = localY - this.rulerHeight + this.scrollY
+      trackIndex = Math.max(0, Math.min(this.tracks.length - 1, Math.floor(contentY / this.laneHeight)))
+    } else if (this.selectedTrackId !== null) {
+      const foundIdx = this.tracks.findIndex((t) => Number(t.id) === Number(this.selectedTrackId))
+      trackIndex = foundIdx >= 0 ? foundIdx : 0
+    }
+
+    if (detail && detail.placeAtPlayhead) {
+      startBar = this.playheadBar
+      snappedToPlayhead = true
+    } else if (detail && typeof detail.clientX === "number") {
+      const rect = this.element.getBoundingClientRect()
+      const localX = detail.clientX - rect.left
+      if (detail.shiftKey) {
+        startBar = this.playheadBar
+        snappedToPlayhead = true
+      } else {
+        const rawBar = xToBar(localX, this.zoomValue, this.scrollX)
+        const snapped = snapBar(rawBar, {
+          snapEnabled: this.snapEnabled,
+          gridStepBars: this.gridStepBars,
+          bypassSnap: Boolean(detail.altKey),
+          playheadBar: this.playheadBar,
+          magneticPx: 14,
+          ppb
+        })
+        startBar = snapped.bar
+        snappedToPlayhead = snapped.snappedToPlayhead
+      }
+    }
+
+    return { trackIndex, startBar, snappedToPlayhead }
+  }
+
+  onDragPreview(event) {
+    if (!this.tracks.length) return
+    const detail = event.detail || {}
+    const { trackIndex, startBar, snappedToPlayhead } = this.computeDropTarget(detail)
+    this.dropPreview = {
+      trackIndex,
+      startBar,
+      lengthBars: 2.0,
+      title: detail.title || "SAMPLE",
+      kind: detail.kind || "audio",
+      snappedToPlayhead
+    }
+    this.renderFrame()
+  }
+
+  onDragLeave() {
+    if (this.dropPreview) {
+      this.dropPreview = null
+      this.renderFrame()
+    }
+  }
+
+  onDropClip(event) {
+    const detail = event.detail || {}
+    this.dropPreview = null
+
+    if (!this.tracks.length) return
+
+    const { trackIndex, startBar } = this.computeDropTarget(detail)
+    const targetTrack = this.tracks[trackIndex] || this.tracks[0]
+    if (!targetTrack) return
+
+    const clipKind = detail.kind || targetTrack.kind || "audio"
+    const style = TRACK_STYLES[clipKind] || TRACK_STYLES.audio
+
+    this.pushUndoSnapshot()
+
+    const newClip = {
+      id: this.generateClipId(),
+      title: (detail.title || "DROPPED SAMPLE").slice(0, 60),
+      kind: clipKind,
+      startBar: Number(startBar.toFixed(4)),
+      lengthBars: Number(detail.lengthBars || 2.0),
+      sourceOffsetBars: 0,
+      naturalLengthBars: null,
+      fadeInBars: 0,
+      fadeOutBars: 0,
+      gainDb: 0,
+      muted: false,
+      loopEnabled: false,
+      color: clipKind === "midi" ? "amber" : (clipKind === "bus" ? "terracotta" : "cyan"),
+      soundLibraryItemId: detail.id ? Number(detail.id) : null,
+      url: detail.url || null,
+      waveStyle: style.waveStyle,
+      tint: style.tint,
+      bg: style.bg,
+      border: style.border,
+      peaks: null,
+      audioBuffer: null,
+      midiNotes: null
+    }
+
+    targetTrack.clips.push(newClip)
+    this.selectedTrackId = targetTrack.id
+    this.selectSingleClip(newClip.id)
+    this.ensureTotalBarsForClip(newClip)
+    this.setPlayheadBar(newClip.startBar)
+    this.updateClipInspector()
+    this.renderFrame()
+    this.schedulePersist()
+
+    if (newClip.url) {
+      this.loadClipMedia(newClip, { resizeToNatural: true })
+    }
+  }
+
+  async onAuditionSample(event) {
+    const { url, kind, button } = event.detail || {}
+    if (!url) return
+    const result = await this.audioEngine.auditionSample(url, kind || "audio", this.bpmValue, this.beatsPerBar)
+    if (button) {
+      button.textContent = result.playing ? "■" : "▶"
+    }
+  }
+
+  // Track & Mixer Synchronization
   onAddTrack(event) {
     const { id, name, kind, index } = event.detail || {}
+    const resolvedKind = kind || "audio"
+    const style = TRACK_STYLES[resolvedKind] || TRACK_STYLES.audio
     const num = String(index || this.tracks.length + 1).padStart(2, "0")
-    const waveMap = { audio: "sub808", midi: "midiArp", bus: "drumBus" }
-    const tintMap = { audio: "#14b8a6", midi: "#f59e0b", bus: "#ea580c" }
-    const bgMap = {
-      audio: "rgba(18, 45, 43, 0.55)",
-      midi: "rgba(48, 30, 20, 0.58)",
-      bus: "rgba(52, 26, 14, 0.60)"
-    }
-    const borderMap = { audio: "#1f5c54", midi: "#6b3e23", bus: "#7c3715" }
     const maxExistingId = this.tracks.reduce((max, t) => Math.max(max, Number(t.id) || 0), 0)
     const resolvedId = Number(id) || (maxExistingId + 1)
 
     this.tracks.push({
       id: resolvedId,
-      name: name || `${num}. New ${(kind || "audio").toUpperCase()} Track`,
-      kind: kind || "audio",
-      waveStyle: waveMap[kind] || "sub808",
-      clips: [
-        {
-          title: `${(kind || "audio").toUpperCase()} STEM ${num}`,
-          startBar: 1.0,
-          endBar: 5.0,
-          tint: tintMap[kind] || "#14b8a6",
-          bg: bgMap[kind] || "rgba(18, 45, 43, 0.55)",
-          border: borderMap[kind] || "#1f5c54"
-        }
-      ],
+      name: name || `${num}. New ${resolvedKind.toUpperCase()} Track`,
+      kind: resolvedKind,
+      gainDb: 0,
+      pan: 0,
+      muted: false,
+      soloed: false,
+      waveStyle: style.waveStyle,
+      clips: [],
       automation: [
         { bar: 1.2, value: 0.5 },
         { bar: 3.0, value: 0.7 },
         { bar: 4.8, value: 0.55 }
       ]
     })
+    this.selectedTrackId = resolvedId
     this.syncScrollerGeometry()
     this.renderFrame()
   }
@@ -609,9 +1556,7 @@ export default class extends Controller {
     if (trackId !== undefined && trackId !== null) {
       const targetId = Number(trackId)
       const matchIdx = this.tracks.findIndex((t) => Number(t.id) === targetId)
-      if (matchIdx !== -1) {
-        this.tracks.splice(matchIdx, 1)
-      }
+      if (matchIdx !== -1) this.tracks.splice(matchIdx, 1)
     }
 
     if (this.tracks.length === beforeLen && typeof index === "number" && index >= 0 && index < this.tracks.length) {
@@ -630,361 +1575,602 @@ export default class extends Controller {
       }
     }
 
-    this.draggingNode = null
     this.hoveredNode = null
+    this.selectedClipIds.clear()
+    this.updateClipInspector()
     this.syncScrollerGeometry()
     this.renderFrame()
   }
 
-  onDropClip(event) {
-    const { title } = event.detail || {}
-    if (!this.tracks.length) return
-    const targetTrack = this.tracks[0]
-    targetTrack.clips.push({
-      title: (title || "DROPPED SAMPLE").toUpperCase().slice(0, 22),
-      startBar: 8.0,
-      endBar: 11.0,
-      tint: "#2dd4bf",
-      bg: "rgba(18, 45, 43, 0.62)",
-      border: "#267368"
-    })
+  onMixerTrackUpdated(event) {
+    const { trackId, gainDb, pan, muted, soloed } = event.detail || {}
+    const track = this.tracks.find((t) => Number(t.id) === Number(trackId))
+    if (!track) return
+    if (typeof gainDb === "number") track.gainDb = gainDb
+    if (typeof pan === "number") track.pan = pan
+    if (typeof muted === "boolean") track.muted = muted
+    if (typeof soloed === "boolean") track.soloed = soloed
     this.renderFrame()
   }
 
-  // Main Render Pipeline (executes active WebGPU / WebGL2 / Canvas2D pass)
-  renderFrame() {
-    if (!this.tracks) this.tracks = this.buildInitialTracks()
-    const ctx = this.element.getContext("2d")
-    if (!ctx) return
-
-    const dpr = window.devicePixelRatio || 1
-    const width = this.element.width / dpr
-    const height = this.element.height / dpr
-
-    ctx.save()
-    ctx.scale(dpr, dpr)
-
-    const rootStyles = getComputedStyle(document.documentElement)
-    const token = (name, fallback) => {
-      const val = rootStyles.getPropertyValue(name).trim()
-      return val || fallback
-    }
-    const isLightTheme = document.documentElement.getAttribute("data-theme") === "frost"
-
-    // Base Theme-Driven Timeline Background
-    ctx.fillStyle = token("--saanskara-bg-stage", token("--saanskara-bg-canvas", "#0c0b0a"))
-    ctx.fillRect(0, 0, width, height)
-
-    // Backend-specific shader tint/pass indicator
-    if (this.rendererValue === "webgl2" && this.webgl2Ready) {
-      ctx.fillStyle = "rgba(20, 184, 166, 0.015)"
-      ctx.fillRect(0, this.rulerHeight, width, height - this.rulerHeight)
-    } else if (this.rendererValue === "webgpu") {
-      ctx.fillStyle = "rgba(217, 119, 6, 0.012)"
-      ctx.fillRect(0, this.rulerHeight, width, height - this.rulerHeight)
-    }
-
-    // 1. Vertical Bar & Beat Grid Lines across entire height
-    this.drawBeatGrid(ctx, width, height, token)
-
-    // 2. Track Lanes, Clips, Waveforms / MIDI Notes, and Orange Automation Envelopes
-    // Clip to the viewport below the top ruler so scrolled lanes never bleed into the ruler
-    const scrollOffset = this.scrollY || 0
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(0, this.rulerHeight, width, Math.max(0, height - this.rulerHeight))
-    ctx.clip()
-
-    this.tracks.forEach((track, idx) => {
-      const laneTop = this.rulerHeight + idx * this.laneHeight - scrollOffset
-      if (laneTop + this.laneHeight < this.rulerHeight || laneTop > height) return
-      this.drawTrackLane(ctx, track, laneTop, width, token, isLightTheme)
-    })
-
-    // Horizontal dividers for remaining empty space below tracks
-    const bottomTracksY = this.rulerHeight + this.tracks.length * this.laneHeight - scrollOffset
-    if (bottomTracksY >= this.rulerHeight && bottomTracksY <= height) {
-      ctx.strokeStyle = token("--saanskara-lane-border", "#181614")
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(0, bottomTracksY + 0.5)
-      ctx.lineTo(width, bottomTracksY + 0.5)
-      ctx.stroke()
-    }
-    ctx.restore()
-
-    // 3. Top Ruler Bar (1.1, 2.1, 3.1 ... 18.1)
-    this.drawRuler(ctx, width, token)
-
-    ctx.restore()
+  onMixerTrackSelected(event) {
+    const { trackId } = event.detail || {}
+    if (!trackId) return
+    this.selectedTrackId = Number(trackId)
+    this.renderFrame()
   }
 
-  drawBeatGrid(ctx, width, height, token) {
-    const ppb = this.pixelsPerBar()
-    const totalBars = Math.ceil(width / ppb) + 2
-    const barLineColor = token ? token("--saanskara-grid-bar", "#1e1b18") : "#1e1b18"
-    const beatLineColor = token ? token("--saanskara-grid-beat", "#141210") : "#141210"
+  // External Toolbar & Keyboard Commands
+  onTimelineCommand(event) {
+    const { action, value } = event.detail || {}
+    switch (action) {
+      case "set-tool":
+        this.activeTool = value || "select"
+        this.razorPreview = null
+        this.renderFrame()
+        break
+      case "toggle-snap":
+        this.snapEnabled = typeof value === "boolean" ? value : !this.snapEnabled
+        this.schedulePersist()
+        break
+      case "set-grid":
+        this.gridStepBars = Math.max(0.0625, Number(value) || 0.25)
+        this.schedulePersist()
+        break
+      case "toggle-loop":
+        this.loopEnabled = typeof value === "boolean" ? value : !this.loopEnabled
+        this.renderFrame()
+        this.schedulePersist()
+        break
+      case "toggle-metronome":
+        this.metronomeEnabled = typeof value === "boolean" ? value : !this.metronomeEnabled
+        this.schedulePersist()
+        break
+      case "toggle-follow":
+        this.followPlayhead = typeof value === "boolean" ? value : !this.followPlayhead
+        this.schedulePersist()
+        break
+      case "set-time-signature":
+        if (value?.numerator) this.beatsPerBar = Number(value.numerator)
+        if (value?.denominator) this.beatUnit = Number(value.denominator)
+        this.emitPlayheadPosition()
+        this.renderFrame()
+        this.schedulePersist()
+        break
+      case "add-marker":
+        this.addMarkerAtBar(this.playheadBar)
+        break
+      case "nudge-cursor":
+        this.setPlayheadBar(this.playheadBar + (Number(value) || 0.25), { autoScroll: true })
+        break
+      case "select-track-delta":
+        this.shiftSelectedTrack(Number(value) || 0)
+        break
+      case "split-at-cursor":
+        this.splitSelectedClipsAtPlayhead()
+        break
+      case "duplicate":
+        this.duplicateSelectedClips()
+        break
+      case "copy":
+        this.copySelectedClips()
+        break
+      case "paste":
+        this.pasteClipsAtPlayhead()
+        break
+      case "delete":
+        this.deleteSelectedClips()
+        break
+      case "toggle-mute-clip":
+        this.toggleSelectedClipsMute()
+        break
+      case "undo":
+        this.undo()
+        break
+      case "redo":
+        this.redo()
+        break
+      case "zoom-fit":
+        this.zoomToFitArrangement()
+        break
+      default:
+        break
+    }
+  }
 
-    for (let bar = 1; bar <= totalBars; bar++) {
-      const barX = Math.floor(this.barToX(bar)) + 0.5
+  // Pro DAW Clip & Arrangement Operations
+  selectSingleClip(clipId) {
+    this.selectedClipIds.clear()
+    if (clipId) this.selectedClipIds.add(clipId)
+    this.updateClipInspector()
+  }
 
-      // Major bar line
-      ctx.strokeStyle = barLineColor
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(barX, this.rulerHeight)
-      ctx.lineTo(barX, height)
-      ctx.stroke()
+  getPrimarySelectedClip() {
+    if (this.selectedClipIds.size === 0) return null
+    const firstId = this.selectedClipIds.values().next().value
+    for (let t = 0; t < this.tracks.length; t++) {
+      const found = this.tracks[t].clips.find((c) => c.id === firstId)
+      if (found) return found
+    }
+    return null
+  }
 
-      // 4 Beat subdivisions per bar
-      const beatStep = ppb / 4
-      if (beatStep >= 12) {
-        ctx.strokeStyle = beatLineColor
-        for (let b = 1; b < 4; b++) {
-          const bx = Math.floor(barX + b * beatStep) + 0.5
-          ctx.beginPath()
-          ctx.moveTo(bx, this.rulerHeight)
-          ctx.lineTo(bx, height)
-          ctx.stroke()
+  findClipTrackIndex(clipId) {
+    for (let i = 0; i < this.tracks.length; i++) {
+      if (this.tracks[i].clips.some((c) => c.id === clipId)) return i
+    }
+    return -1
+  }
+
+  selectClipsInsideMarquee(rect) {
+    const x1 = Math.min(rect.x1, rect.x2)
+    const x2 = Math.max(rect.x1, rect.x2)
+    const y1 = Math.min(rect.y1, rect.y2)
+    const y2 = Math.max(rect.y1, rect.y2)
+    this.selectedClipIds.clear()
+
+    this.tracks.forEach((track, tIdx) => {
+      const laneTop = this.rulerHeight + tIdx * this.laneHeight - this.scrollY
+      const laneBot = laneTop + this.laneHeight
+      if (laneBot < y1 || laneTop > y2) return
+      track.clips.forEach((clip) => {
+        const cx1 = barToX(clip.startBar, this.zoomValue, this.scrollX)
+        const cx2 = barToX(clip.startBar + clip.lengthBars, this.zoomValue, this.scrollX)
+        if (cx2 >= x1 && cx1 <= x2) {
+          this.selectedClipIds.add(clip.id)
         }
-      }
-    }
+      })
+    })
   }
 
-  drawRuler(ctx, width, token) {
-    ctx.fillStyle = token ? token("--saanskara-ruler-bg", "#11100f") : "#11100f"
-    ctx.fillRect(0, 0, width, this.rulerHeight)
+  splitClipAtBar(trackIndex, clipIndex, cutBar) {
+    const track = this.tracks[trackIndex]
+    if (!track) return false
+    const clip = track.clips[clipIndex]
+    if (!clip) return false
+    const endBar = clip.startBar + clip.lengthBars
+    if (cutBar <= clip.startBar + 0.0625 || cutBar >= endBar - 0.0625) return false
 
-    ctx.strokeStyle = token ? token("--saanskara-border-card", "#26221e") : "#26221e"
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(0, this.rulerHeight - 0.5)
-    ctx.lineTo(width, this.rulerHeight - 0.5)
-    ctx.stroke()
+    this.pushUndoSnapshot()
+    const leftLen = Number((cutBar - clip.startBar).toFixed(4))
+    const rightLen = Number((endBar - cutBar).toFixed(4))
 
-    const ppb = this.pixelsPerBar()
-    const totalBars = Math.ceil(width / ppb) + 2
-
-    ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-    ctx.fillStyle = token ? token("--saanskara-text-muted", "#8e8a83") : "#8e8a83"
-    ctx.textBaseline = "middle"
-
-    const majorTickColor = token ? token("--saanskara-border-elevated", "#3a3530") : "#3a3530"
-    const minorTickColor = token ? token("--saanskara-border-subtle", "#24201d") : "#24201d"
-
-    for (let bar = 1; bar <= totalBars; bar++) {
-      const x = Math.floor(this.barToX(bar))
-      ctx.fillText(`${bar}.1`, x + 4, 11)
-
-      // Major tick mark
-      ctx.strokeStyle = majorTickColor
-      ctx.beginPath()
-      ctx.moveTo(x + 0.5, this.rulerHeight - 8)
-      ctx.lineTo(x + 0.5, this.rulerHeight)
-      ctx.stroke()
-
-      // Minor beat ticks
-      const beatStep = ppb / 4
-      ctx.strokeStyle = minorTickColor
-      for (let b = 1; b < 4; b++) {
-        const bx = Math.floor(x + b * beatStep) + 0.5
-        ctx.beginPath()
-        ctx.moveTo(bx, this.rulerHeight - 4)
-        ctx.lineTo(bx, this.rulerHeight)
-        ctx.stroke()
-      }
+    const rightClip = {
+      ...clip,
+      id: this.generateClipId(),
+      startBar: Number(cutBar.toFixed(4)),
+      lengthBars: rightLen,
+      sourceOffsetBars: Number(((clip.sourceOffsetBars || 0) + leftLen).toFixed(4)),
+      fadeInBars: 0,
+      fadeOutBars: Math.min(clip.fadeOutBars || 0, rightLen * 0.5)
     }
+
+    clip.lengthBars = leftLen
+    clip.fadeOutBars = 0
+    clip.fadeInBars = Math.min(clip.fadeInBars || 0, leftLen * 0.5)
+
+    track.clips.splice(clipIndex + 1, 0, rightClip)
+    this.selectSingleClip(rightClip.id)
+    this.renderFrame()
+    this.schedulePersist()
+    return true
   }
 
-  drawTrackLane(ctx, track, laneTop, width, token, isLightTheme) {
-    const h = this.laneHeight
-
-    // Subtle alternating lane tint
-    ctx.fillStyle = token ? token("--saanskara-lane-tint", "rgba(18, 17, 16, 0.35)") : "rgba(18, 17, 16, 0.35)"
-    ctx.fillRect(0, laneTop, width, h)
-
-    // Bottom lane border
-    ctx.strokeStyle = token ? token("--saanskara-lane-border", "#1c1917") : "#1c1917"
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(0, laneTop + h - 0.5)
-    ctx.lineTo(width, laneTop + h - 0.5)
-    ctx.stroke()
-
-    // Draw each clip in the track
-    track.clips.forEach((clip) => {
-      this.drawClipBox(ctx, track, clip, laneTop, token, isLightTheme)
+  splitSelectedClipsAtPlayhead() {
+    let didSplit = false
+    const targets = []
+    this.tracks.forEach((track, tIdx) => {
+      track.clips.forEach((clip, cIdx) => {
+        if (this.selectedClipIds.has(clip.id)) {
+          targets.push({ tIdx, cIdx, clip })
+        }
+      })
     })
 
-    // Draw Automation Envelope Curve & Draggable Control Points
-    if (this.autoLanesValue && track.automation && track.automation.length > 0) {
-      this.drawAutomationCurve(ctx, track, laneTop, token)
-    }
-  }
-
-  drawClipBox(ctx, track, clip, laneTop, token, isLightTheme) {
-    const x = this.barToX(clip.startBar)
-    const w = Math.max(8, this.barToX(clip.endBar) - x - 1)
-    const y = laneTop + 3
-    const h = this.laneHeight - 6
-    const headerH = 15
-
-    // Clip body fill
-    ctx.fillStyle = isLightTheme ? "rgba(255, 255, 255, 0.86)" : clip.bg
-    ctx.fillRect(x, y, w, h)
-
-    // Clip top header strip
-    ctx.fillStyle = isLightTheme ? "rgba(226, 232, 240, 0.92)" : "rgba(0, 0, 0, 0.38)"
-    ctx.fillRect(x, y, w, headerH)
-
-    // Clip 1px border
-    ctx.strokeStyle = isLightTheme ? (token ? token("--saanskara-border-card", "#94a3b8") : "#94a3b8") : clip.border
-    ctx.lineWidth = 1
-    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
-
-    // Clip Title in Monospace Uppercase
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(x + 2, y, w - 4, headerH)
-    ctx.clip()
-    ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-    ctx.fillStyle = isLightTheme ? "#0f172a" : (token ? token("--saanskara-text-secondary", "#e5e2dc") : "#e5e2dc")
-    ctx.textBaseline = "middle"
-    ctx.fillText(clip.title, x + 5, y + headerH / 2 + 0.5)
-    ctx.restore()
-
-    // Clip Content: Audio Waveform or MIDI Piano-Roll Velocity Blocks
-    const contentTop = y + headerH + 2
-    const contentH = h - headerH - 4
-    const midY = contentTop + contentH / 2
-
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(x + 1, contentTop, w - 2, contentH)
-    ctx.clip()
-
-    if (track.kind === "midi") {
-      this.drawMidiNotes(ctx, x + 4, contentTop, w - 8, contentH, clip.tint)
-    } else {
-      this.drawAudioWaveform(ctx, x + 2, midY, w - 4, contentH, track.waveStyle, clip.tint, isLightTheme)
-    }
-
-    ctx.restore()
-  }
-
-  drawAudioWaveform(ctx, startX, midY, width, height, style, color, isLightTheme) {
-    // Center zero-crossing reference line
-    ctx.strokeStyle = isLightTheme ? "rgba(15, 23, 42, 0.12)" : "rgba(255, 255, 255, 0.08)"
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(startX, midY)
-    ctx.lineTo(startX + width, midY)
-    ctx.stroke()
-
-    // High-density vertical transient stems matching the reference screenshot
-    ctx.strokeStyle = color
-    ctx.lineWidth = 1.35
-    ctx.beginPath()
-
-    const step = 2.5
-    for (let dx = 0; dx < width; dx += step) {
-      const px = startX + dx
-      let amp = 0.25
-
-      if (style === "sub808") {
-        // Dense rhythmic 808 sub bass packets
-        const beatEnv = Math.abs(Math.sin(dx * 0.095))
-        const carrier = Math.abs(Math.cos(dx * 0.42 + this.animPhase * 0.2))
-        amp = (0.18 + 0.76 * beatEnv * carrier) * (height * 0.45)
-      } else if (style === "granular") {
-        // Shimmering granular pad clouds
-        const cloud = 0.5 + 0.5 * Math.sin(dx * 0.055 + 1.2)
-        const grain = Math.abs(Math.sin(dx * 0.55) * Math.cos(dx * 0.23))
-        amp = (0.12 + 0.78 * cloud * grain) * (height * 0.44)
-      } else {
-        // Analog Drum Bus punchy transient spikes
-        const transient = Math.pow(Math.abs(Math.sin(dx * 0.14)), 3.2)
-        const body = 0.22 * Math.abs(Math.cos(dx * 0.37))
-        amp = Math.min(height * 0.46, (0.12 + transient * 0.85 + body) * (height * 0.46))
+    // Split from right to left so indices stay valid
+    for (let i = targets.length - 1; i >= 0; i--) {
+      const { tIdx, clip } = targets[i]
+      const cIdx = this.tracks[tIdx].clips.indexOf(clip)
+      if (cIdx !== -1 && this.splitClipAtBar(tIdx, cIdx, this.playheadBar)) {
+        didSplit = true
       }
-
-      ctx.moveTo(px, midY - amp)
-      ctx.lineTo(px, midY + amp)
     }
-    ctx.stroke()
+    return didSplit
   }
 
-  drawMidiNotes(ctx, startX, topY, width, height, _tint) {
-    // Stepped arpeggio piano-roll blocks matching Track 2 in the screenshot
-    const noteWidth = 9
-    const gap = 4
-    const stepX = noteWidth + gap
-    const patternOffsets = [ 0.72, 0.54, 0.34, 0.18, 0.38, 0.58, 0.74, 0.46, 0.26, 0.48, 0.68, 0.32 ]
+  duplicateSelectedClips() {
+    if (this.selectedClipIds.size === 0) return
+    this.pushUndoSnapshot()
+    const nextSelection = new Set()
 
-    let idx = 0
-    for (let dx = 0; dx < width - noteWidth; dx += stepX) {
-      const normY = patternOffsets[idx % patternOffsets.length]
-      const ny = topY + normY * (height - 7)
-      const nx = startX + dx
+    this.tracks.forEach((track) => {
+      const toDup = track.clips.filter((c) => this.selectedClipIds.has(c.id))
+      toDup.forEach((clip) => {
+        const clone = {
+          ...clip,
+          id: this.generateClipId(),
+          startBar: Number((clip.startBar + clip.lengthBars).toFixed(4))
+        }
+        track.clips.push(clone)
+        this.ensureTotalBarsForClip(clone)
+        nextSelection.add(clone.id)
+      })
+    })
 
-      ctx.fillStyle = idx % 3 === 0 ? "#fb923c" : "#f5a623"
-      ctx.fillRect(nx, ny, noteWidth, 4.5)
-
-      ctx.fillStyle = "#fde68a"
-      ctx.fillRect(nx, ny, 2, 4.5)
-      idx++
-    }
+    this.selectedClipIds = nextSelection
+    this.updateClipInspector()
+    this.renderFrame()
+    this.schedulePersist()
   }
 
-  drawAutomationCurve(ctx, track, laneTop, token) {
-    const pts = track.automation
-    const padTop = 18
-    const usableH = this.laneHeight - padTop - 8
-    const accentColor = token ? token("--saanskara-accent-amber", "#f97316") : "#f97316"
-    const hoverColor = token ? token("--saanskara-accent-warm", "#fde047") : "#fde047"
-    const strokeBorder = token ? token("--saanskara-bg-obsidian", "#18120b") : "#18120b"
-
-    const screenPts = pts.map((pt) => ({
-      x: this.barToX(pt.bar),
-      y: laneTop + padTop + (1.0 - pt.value) * usableH
+  copySelectedClips() {
+    const copied = []
+    let minBar = Infinity
+    this.tracks.forEach((track, tIdx) => {
+      track.clips.forEach((clip) => {
+        if (this.selectedClipIds.has(clip.id)) {
+          minBar = Math.min(minBar, clip.startBar)
+          copied.push({ trackIndex: tIdx, clip: { ...clip } })
+        }
+      })
+    })
+    if (copied.length === 0) return
+    this.clipboardClips = copied.map((item) => ({
+      trackIndex: item.trackIndex,
+      offsetBar: item.clip.startBar - minBar,
+      clip: item.clip
     }))
+  }
 
-    // Soft accent fill under the automation envelope
-    ctx.save()
-    ctx.beginPath()
-    ctx.moveTo(screenPts[0].x, laneTop + this.laneHeight - 3)
-    screenPts.forEach((p) => ctx.lineTo(p.x, p.y))
-    ctx.lineTo(screenPts[screenPts.length - 1].x, laneTop + this.laneHeight - 3)
-    ctx.closePath()
-    ctx.fillStyle = "rgba(234, 88, 12, 0.08)"
-    ctx.fill()
+  pasteClipsAtPlayhead() {
+    if (!this.clipboardClips.length || !this.tracks.length) return
+    this.pushUndoSnapshot()
+    const nextSelection = new Set()
 
-    // Glowing automation line
-    ctx.beginPath()
-    screenPts.forEach((p, i) => {
-      if (i === 0) ctx.moveTo(p.x, p.y)
-      else ctx.lineTo(p.x, p.y)
+    this.clipboardClips.forEach((entry) => {
+      const tIdx = Math.min(this.tracks.length - 1, Math.max(0, entry.trackIndex))
+      const pasted = {
+        ...entry.clip,
+        id: this.generateClipId(),
+        startBar: Number((this.playheadBar + entry.offsetBar).toFixed(4))
+      }
+      this.tracks[tIdx].clips.push(pasted)
+      this.ensureTotalBarsForClip(pasted)
+      nextSelection.add(pasted.id)
     })
-    ctx.strokeStyle = accentColor
-    ctx.lineWidth = 1.6
-    ctx.stroke()
 
-    // Control point nodes (o---o---o)
-    screenPts.forEach((p, nIdx) => {
-      const isHovered =
-        this.hoveredNode &&
-        this.tracks[this.hoveredNode.trackIndex]?.id === track.id &&
-        this.hoveredNode.nodeIndex === nIdx
+    this.selectedClipIds = nextSelection
+    this.updateClipInspector()
+    this.renderFrame()
+    this.schedulePersist()
+  }
 
-      ctx.beginPath()
-      ctx.arc(p.x, p.y, isHovered ? 4.5 : 3.0, 0, Math.PI * 2)
-      ctx.fillStyle = isHovered ? hoverColor : accentColor
-      ctx.fill()
-      ctx.lineWidth = 1.2
-      ctx.strokeStyle = strokeBorder
-      ctx.stroke()
+  deleteSelectedClips() {
+    if (this.selectedClipIds.size === 0) return
+    this.pushUndoSnapshot()
+    this.tracks.forEach((track) => {
+      track.clips = track.clips.filter((c) => !this.selectedClipIds.has(c.id))
     })
-    ctx.restore()
+    this.selectedClipIds.clear()
+    this.updateClipInspector()
+    this.renderFrame()
+    this.schedulePersist()
+  }
+
+  toggleSelectedClipsMute() {
+    if (this.selectedClipIds.size === 0) return
+    this.pushUndoSnapshot()
+    const primary = this.getPrimarySelectedClip()
+    const nextMuted = primary ? !primary.muted : true
+    this.tracks.forEach((track) => {
+      track.clips.forEach((clip) => {
+        if (this.selectedClipIds.has(clip.id)) clip.muted = nextMuted
+      })
+    })
+    this.updateClipInspector()
+    this.renderFrame()
+    this.schedulePersist()
+  }
+
+  toggleSelectedClipsLoop() {
+    if (this.selectedClipIds.size === 0) return
+    this.pushUndoSnapshot()
+    const primary = this.getPrimarySelectedClip()
+    const nextLoop = primary ? !primary.loopEnabled : true
+    this.tracks.forEach((track) => {
+      track.clips.forEach((clip) => {
+        if (this.selectedClipIds.has(clip.id)) clip.loopEnabled = nextLoop
+      })
+    })
+    this.updateClipInspector()
+    this.renderFrame()
+    this.schedulePersist()
+  }
+
+  addMarkerAtBar(bar) {
+    this.pushUndoSnapshot()
+    const idx = this.markers.length
+    const defaultLabels = [ "Intro", "Verse", "Build", "Drop", "Bridge", "Breakdown", "Outro" ]
+    const label = defaultLabels[idx % defaultLabels.length]
+    this.markers.push({
+      id: `marker_${Date.now()}_${idx}`,
+      bar: Math.max(1.0, Number(bar.toFixed(4))),
+      label,
+      color: MARKER_PALETTE[idx % MARKER_PALETTE.length]
+    })
+    this.markers.sort((a, b) => a.bar - b.bar)
+    this.renderFrame()
+    this.schedulePersist()
+  }
+
+  shiftSelectedTrack(delta) {
+    if (!this.tracks.length) return
+    const curIdx = this.tracks.findIndex((t) => Number(t.id) === Number(this.selectedTrackId))
+    const nextIdx = Math.max(0, Math.min(this.tracks.length - 1, (curIdx >= 0 ? curIdx : 0) + delta))
+    this.selectedTrackId = this.tracks[nextIdx].id
+    this.renderFrame()
+  }
+
+  zoomToFitArrangement() {
+    let maxBar = 9.0
+    this.tracks.forEach((t) => {
+      t.clips.forEach((c) => {
+        maxBar = Math.max(maxBar, c.startBar + c.lengthBars + 1)
+      })
+    })
+    const { width } = this.viewportSize()
+    const targetPpb = Math.max(17, Math.min(272, (width - 24) / Math.max(4, maxBar - 1)))
+    const nextZoom = Math.max(25, Math.min(400, Math.round((targetPpb / 68) * 100 / 5) * 5))
+    this.zoomValue = nextZoom
+    this.setScrollX(0)
+    this.element.dispatchEvent(
+      new CustomEvent("daw-timeline:zoom-changed", { bubbles: true, detail: { zoom: nextZoom } })
+    )
+  }
+
+  // Contextual Clip Inspector UI Sync
+  updateClipInspector() {
+    if (!this.clipInspectorEl) return
+    const clip = this.getPrimarySelectedClip()
+    if (!clip) {
+      this.clipInspectorEl.classList.add("hidden")
+      return
+    }
+    this.clipInspectorEl.classList.remove("hidden")
+
+    const q = (key) => this.clipInspectorEl.querySelector(`[data-clip-inspector='${key}']`)
+    const kindEl = q("kind")
+    const titleEl = q("title")
+    const rangeEl = q("range")
+    const gainEl = q("gain")
+    const gainReadoutEl = q("gainReadout")
+    const loopBtn = q("loop")
+    const muteBtn = q("mute")
+
+    if (kindEl) kindEl.textContent = (clip.kind || "audio").toUpperCase()
+    if (titleEl) {
+      const multi = this.selectedClipIds.size > 1 ? ` (+${this.selectedClipIds.size - 1})` : ""
+      titleEl.textContent = `${clip.title}${multi}`
+    }
+    if (rangeEl) {
+      const endBar = clip.startBar + clip.lengthBars
+      rangeEl.textContent = `${formatBarBeat(clip.startBar, this.beatsPerBar)} → ${formatBarBeat(endBar, this.beatsPerBar)} (${clip.lengthBars.toFixed(2)} bars)`
+    }
+    if (gainEl) gainEl.value = String(clip.gainDb || 0)
+    if (gainReadoutEl) {
+      const db = Number(clip.gainDb || 0)
+      gainReadoutEl.textContent = `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`
+    }
+    if (loopBtn) {
+      loopBtn.className = clip.loopEnabled
+        ? "h-5 px-1.5 rounded bg-[#0f2422] border border-[#1f4d47] text-[#2dd4bf] cursor-pointer transition-colors"
+        : "h-5 px-1.5 rounded bg-[#1a1918] border border-[#2b2825] text-[#8e8a83] hover:text-[#f4f4f0] cursor-pointer transition-colors"
+    }
+    if (muteBtn) {
+      muteBtn.className = clip.muted
+        ? "h-5 px-1.5 rounded bg-[#231911] border border-[#d97706] text-[#f59e0b] cursor-pointer transition-colors"
+        : "h-5 px-1.5 rounded bg-[#1a1918] border border-[#2b2825] text-[#8e8a83] hover:text-[#f4f4f0] cursor-pointer transition-colors"
+    }
+  }
+
+  // Undo / Redo Snapshot Stack (preserves decoded AudioBuffer/peaks references!)
+  captureSnapshot() {
+    return {
+      loopEnabled: this.loopEnabled,
+      loopStartBar: this.loopStartBar,
+      loopEndBar: this.loopEndBar,
+      markers: this.markers.map((m) => ({ ...m })),
+      tracks: this.tracks.map((t) => ({
+        id: t.id,
+        clips: t.clips.map((c) => ({ ...c })),
+        automation: (t.automation || []).map((p) => ({ ...p }))
+      }))
+    }
+  }
+
+  restoreSnapshot(snap) {
+    if (!snap) return
+    this.loopEnabled = snap.loopEnabled
+    this.loopStartBar = snap.loopStartBar
+    this.loopEndBar = snap.loopEndBar
+    this.markers = snap.markers.map((m) => ({ ...m }))
+
+    const snapById = new Map(snap.tracks.map((st) => [ st.id, st ]))
+    this.tracks.forEach((t) => {
+      const st = snapById.get(t.id)
+      if (st) {
+        t.clips = st.clips.map((c) => ({ ...c }))
+        t.automation = st.automation.map((p) => ({ ...p }))
+      }
+    })
+
+    this.selectedClipIds.clear()
+    this.updateClipInspector()
+    this.renderFrame()
+    this.emitHistoryState()
+    this.schedulePersist()
+  }
+
+  pushUndoSnapshot() {
+    this.undoStack.push(this.captureSnapshot())
+    if (this.undoStack.length > this.maxHistory) this.undoStack.shift()
+    this.redoStack.length = 0
+    this.emitHistoryState()
+  }
+
+  undo() {
+    if (this.undoStack.length === 0) return
+    this.redoStack.push(this.captureSnapshot())
+    this.restoreSnapshot(this.undoStack.pop())
+  }
+
+  redo() {
+    if (this.redoStack.length === 0) return
+    this.undoStack.push(this.captureSnapshot())
+    this.restoreSnapshot(this.redoStack.pop())
+  }
+
+  emitHistoryState() {
+    this.element.dispatchEvent(
+      new CustomEvent("daw-timeline:history-changed", {
+        bubbles: true,
+        detail: { canUndo: this.undoStack.length > 0, canRedo: this.redoStack.length > 0 }
+      })
+    )
+  }
+
+  // Debounced Persistence to PATCH /workstation/timeline
+  schedulePersist(delayMs = 280) {
+    if (this.persistTimer) clearTimeout(this.persistTimer)
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null
+      this.persistTimelineState()
+    }, delayMs)
+  }
+
+  async persistTimelineState() {
+    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
+    const payload = {
+      timeline: {
+        bpm: this.bpmValue,
+        time_signature_numerator: this.beatsPerBar,
+        time_signature_denominator: this.beatUnit,
+        loop_enabled: this.loopEnabled,
+        loop_start_bar: this.loopStartBar,
+        loop_end_bar: this.loopEndBar,
+        snap_enabled: this.snapEnabled,
+        grid_step_bars: this.gridStepBars,
+        follow_playhead: this.followPlayhead,
+        metronome_enabled: this.metronomeEnabled,
+        total_bars: this.totalBars,
+        markers: this.markers,
+        tracks: this.tracks.map((t) => ({
+          id: t.id,
+          clips: t.clips.map((c) => ({
+            id: c.id,
+            title: c.title,
+            kind: c.kind,
+            start_bar: c.startBar,
+            length_bars: c.lengthBars,
+            source_offset_bars: c.sourceOffsetBars || 0,
+            natural_length_bars: c.naturalLengthBars || null,
+            fade_in_bars: c.fadeInBars || 0,
+            fade_out_bars: c.fadeOutBars || 0,
+            gain_db: c.gainDb || 0,
+            muted: Boolean(c.muted),
+            loop_enabled: Boolean(c.loopEnabled),
+            color: c.color || "cyan",
+            sound_library_item_id: c.soundLibraryItemId || null,
+            url: c.soundLibraryItemId ? null : (c.url && c.url.startsWith("/rails/active_storage/blobs/") ? c.url : null)
+          })),
+          automation: (t.automation || []).map((pt) => ({ bar: pt.bar, value: pt.value }))
+        }))
+      }
+    }
+
+    try {
+      await fetch("/workstation/timeline", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-CSRF-Token": csrfToken || ""
+        },
+        body: JSON.stringify(payload)
+      })
+    } catch (_e) {
+      // Offline resilient: keep in-memory state intact
+    }
+  }
+
+  generateClipId() {
+    return `clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  }
+
+  // Main Multi-Backend Render Execution (WebGPU WGSL | WebGL2 GLSL3 | Canvas2D)
+  renderFrame() {
+    if (!this.isReady) return
+    const { width, height, dpr } = this.viewportSize()
+    if (width < 1 || height < 1) return
+
+    const theme = resolveThemeTokens(document)
+    buildTimelineScene(
+      this.scene,
+      {
+        width,
+        height,
+        rulerHeight: this.rulerHeight,
+        laneHeight: this.laneHeight,
+        zoom: this.zoomValue,
+        scrollX: this.scrollX,
+        scrollY: this.scrollY,
+        beatsPerBar: this.beatsPerBar,
+        totalBars: this.totalBars,
+        tracks: this.tracks,
+        selectedTrackId: this.selectedTrackId,
+        selectedClipIds: this.selectedClipIds,
+        hoveredClipId: this.hoveredClipId,
+        autoLanes: this.autoLanesValue,
+        hoveredNode: this.hoveredNode,
+        loopEnabled: this.loopEnabled,
+        loopStartBar: this.loopStartBar,
+        loopEndBar: this.loopEndBar,
+        markers: this.markers,
+        dropPreview: this.dropPreview,
+        marqueeRect: this.marqueeRect,
+        razorPreview: this.razorPreview,
+        animPhase: this.animPhase,
+        tooltip: this.tooltip,
+        activeTool: this.activeTool
+      },
+      theme
+    )
+
+    const ctx2d = this.element.getContext("2d")
+    const backend = this.resolveActiveBackend()
+    if (backend !== this.activeBackend) {
+      this.syncBackendSurfaceVisibility()
+      this.emitRendererStatus()
+    }
+
+    let renderedOnGpu = false
+    if (backend === "webgpu" && this.webgpuRenderer?.ready) {
+      renderedOnGpu = this.webgpuRenderer.render(this.scene)
+    } else if (backend === "webgl2" && this.webgl2Renderer?.ready) {
+      renderedOnGpu = this.webgl2Renderer.render(this.scene)
+    }
+
+    if (renderedOnGpu) {
+      this.canvas2dRenderer.renderTextOverlay(ctx2d, dpr, this.scene)
+    } else {
+      // Seamless fallback to Canvas2D full render
+      if (this.webgpuCanvas) this.webgpuCanvas.classList.add("hidden")
+      if (this.webgl2Canvas) this.webgl2Canvas.classList.add("hidden")
+      this.canvas2dRenderer.renderFull(ctx2d, dpr, this.scene)
+    }
+
+    const totalClips = this.tracks.reduce((sum, t) => sum + (t.clips?.length || 0), 0)
+    this.element.dataset.clipCount = String(totalClips)
+    this.element.dataset.instanceCount = String(this.scene.instanceCount)
   }
 }
-

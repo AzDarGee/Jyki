@@ -68,19 +68,26 @@
       </button>
     </div>
 
-    <%# Monospace Status Pill: BPM 128 | POS 1.1 | 48.0 kHz ⌄ / 24-bit ⌄ %>
+    <%# Monospace Status Pill: BPM 128 | 4/4 | POS 1.1 · 00:00.00 | 48.0 kHz ⌄ / 24-bit ⌄ %>
     <div class="h-7 px-3 rounded bg-[#0c0b0a] border border-[#262320] flex items-center gap-2.5 font-mono text-[11px]">
       <div class="flex items-center gap-1.5">
         <span class="text-[#8e8a83]">BPM</span>
         <span data-workstation-target="bpmDisplay"
-              data-action="click->workstation#nudgeBpm"
-              title="Click to cycle tempo preset"
+              data-action="click->workstation#nudgeBpm wheel->workstation#adjustBpmWheel"
+              title="Click to cycle tempo preset or scroll wheel for ±1 BPM"
               class="text-[#f4f4f0] font-semibold cursor-pointer hover:text-[#f59e0b]"><%= transport[:bpm] %></span>
       </div>
+      <span class="text-[#262320]">|</span>
+      <button type="button"
+              data-workstation-target="timeSignatureButton"
+              data-action="click->workstation#cycleTimeSignature"
+              title="Click to cycle time signature (4/4, 3/4, 6/8, 5/4, 7/8)"
+              class="text-[#e5e2dc] hover:text-[#f59e0b] font-semibold cursor-pointer"><%= transport[:time_signature] || "4/4" %></button>
       <span class="text-[#262320]">|</span>
       <div class="flex items-center gap-1.5">
         <span class="text-[#8e8a83]">POS</span>
         <span data-workstation-target="positionDisplay" class="text-[#f4f4f0] font-semibold min-w-[28px]"><%= transport[:position] %></span>
+        <span data-workstation-target="timecodeDisplay" class="text-[#8e8a83] text-[10px] min-w-[52px]">00:00.00</span>
       </div>
       <span class="text-[#262320]">|</span>
       <button type="button"

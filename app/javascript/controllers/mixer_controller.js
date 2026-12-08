@@ -271,6 +271,8 @@ export default class extends Controller {
     if (trackName && this.hasInsertsTrackTitleTarget) {
       this.insertsTrackTitleTarget.textContent = trackName
     }
+
+    window.dispatchEvent(new CustomEvent("mixer:track-selected", { detail: { trackId } }))
   }
 
   // Bidirectional Gain Fader Update + GainNode.setTargetAtTime smoothing
@@ -310,6 +312,7 @@ export default class extends Controller {
     })
 
     this.persistMixerState(trackId, { gain_db: dbValue }, 150)
+    window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, gainDb: dbValue } }))
   }
 
   // Pan Slider Update + StereoPannerNode.pan.setTargetAtTime smoothing
@@ -340,6 +343,7 @@ export default class extends Controller {
     })
 
     this.persistMixerState(trackId, { pan: panVal }, 150)
+    window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, pan: panVal } }))
   }
 
   // Double-Click Fader Reset to 0.0 dB
@@ -393,6 +397,9 @@ export default class extends Controller {
 
     if (flag && flag !== "soloed") {
       this.persistMixerState(trackId, { [flag]: active }, 0)
+      if (flag === "muted") {
+        window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, muted: active } }))
+      }
     }
   }
 
@@ -440,6 +447,7 @@ export default class extends Controller {
     }
 
     this.persistMixerState(trackId, { soloed: active }, 0)
+    window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, soloed: active } }))
   }
 
   // Inserts Rack Actions

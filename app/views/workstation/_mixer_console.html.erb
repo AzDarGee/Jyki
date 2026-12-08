@@ -16,7 +16,14 @@
 
   <%# Horizontal Cards Grid %>
   <div class="flex gap-3 flex-1 overflow-x-auto pb-1">
-    <%# 1. Left Card — INSERTS Rack %>
+    <%# 1. 4 Channel Strip Cards %>
+    <div id="mixer_channels_list" class="flex gap-3 flex-1">
+      <% tracks.each do |track| %>
+        <%= render "workstation/mixer_channel_card", track: track %>
+      <% end %>
+    </div>
+
+    <%# 2. Left Card — INSERTS Rack %>
     <div class="w-80 bg-[#121316] border border-[#23262d] rounded p-2.5 flex flex-col justify-between shrink-0">
       <%# Header: INSERTS 01. Sub Bass 808 | 4/8 · 5.9% %>
       <div class="flex items-center justify-between pb-1.5 border-b border-[#1f2229] font-mono text-[10px]">
@@ -73,13 +80,6 @@
         <span>+ Add plugin...</span>
         <span>⌄</span>
       </button>
-    </div>
-
-    <%# 2. 4 Channel Strip Cards %>
-    <div id="mixer_channels_list" class="flex gap-3 flex-1">
-      <% tracks.each do |track| %>
-        <%= render "workstation/mixer_channel_card", track: track %>
-      <% end %>
     </div>
   </div>
 </footer>

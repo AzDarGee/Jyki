@@ -1,44 +1,132 @@
-<%# Sub-Column 2B: The Multi-Backend DAW Timeline Canvas %>
+<%# Sub-Column 2B: The Multi-Backend DAW Timeline Canvas (WebGPU WGSL / WebGL2 GLSL3 / Canvas2D) %>
+<% timeline_cfg = local_assigns[:timeline_config] || {} %>
+<% transport_cfg = local_assigns[:transport] || { bpm: 128 } %>
 <div class="flex-1 relative bg-[#0c0b0a] overflow-hidden flex flex-col"
      data-zone="timeline"
-     data-action="dragover->workstation#allowTimelineDrop drop->workstation#dropLibraryItemOnTimeline">
+     data-action="dragover->workstation#allowTimelineDrop dragleave->workstation#leaveTimelineDrop drop->workstation#dropLibraryItemOnTimeline">
 
   <%# Top-Right HUD Telemetry Pill (Overlay) %>
-  <div class="absolute top-1 right-2.5 z-20 pointer-events-none flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#09090b]/90 border border-[#262320] font-mono text-[10px] shadow-md">
+  <div class="absolute top-1 right-3.5 z-20 pointer-events-none flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#09090b]/90 border border-[#262320] font-mono text-[10px] shadow-md">
     <span data-workstation-target="hudRendererLabel" class="text-[#a1a1aa] font-semibold">WEBGPU · WGSL</span>
     <span class="text-[#3f3f46]">[</span>
     <span data-workstation-target="hudWasmStatus" class="text-[#14b8a6] font-semibold">WASM · IDLE</span>
     <span class="text-[#3f3f46]">]</span>
   </div>
 
-  <%# Full-Height Vertical Golden Playhead Line (synchronized with canvas & ruler) %>
+  <%# Full-Height Vertical Golden Playhead Line (synchronized with canvas, ruler & scrollX) %>
   <div data-workstation-target="playheadLine"
-       class="absolute top-0 bottom-0 w-[1.5px] bg-[#f59e0b] shadow-[0_0_8px_rgba(245,158,11,0.85)] z-10 pointer-events-none"
+       class="absolute top-0 bottom-[12px] w-[1.5px] bg-[#f59e0b] shadow-[0_0_8px_rgba(245,158,11,0.85)] z-10 pointer-events-none"
        style="left: 0px;">
     <div class="w-2.5 h-2.5 -ml-[4px] bg-[#f59e0b] rotate-45 rounded-[1px]"></div>
   </div>
 
-  <%# Interactive Multi-Backend Canvas (WebGPU / WebGL2 / Canvas2D) %>
-  <canvas id="jaku-daw-timeline-canvas"
-          data-controller="daw-timeline"
-          data-workstation-target="timelineCanvas"
-          data-daw-timeline-renderer-value="webgpu"
-          data-daw-timeline-zoom-value="100"
-          data-daw-timeline-auto-lanes-value="true"
-          data-daw-timeline-playing-value="false"
-          data-daw-timeline-bpm-value="128"
-          data-daw-timeline-tracks-value="<%= tracks.to_json %>"
-          data-action="mousedown->daw-timeline#onPointerDown mousemove->daw-timeline#onPointerMove mouseup@window->daw-timeline#onPointerUp wheel->daw-timeline#onWheel"
-          class="w-full h-full block cursor-crosshair"></canvas>
+  <%# Multi-Surface Viewport Stage (Hardware WebGPU + Hardware WebGL2 + Interactive Canvas2D/Text Overlay) %>
+  <div class="relative flex-1 w-full overflow-hidden">
+    <canvas id="jaku-daw-timeline-webgpu"
+            data-timeline-backend="webgpu"
+            aria-hidden="true"
+            class="absolute inset-0 w-full h-full block pointer-events-none"></canvas>
 
-  <%# Vertical Scrollbar Overlay for Track Overflow (below 28px ruler) %>
+    <canvas id="jaku-daw-timeline-webgl2"
+            data-timeline-backend="webgl2"
+            aria-hidden="true"
+            class="absolute inset-0 w-full h-full block pointer-events-none hidden"></canvas>
+
+    <canvas id="jaku-daw-timeline-canvas"
+            data-controller="daw-timeline"
+            data-workstation-target="timelineCanvas"
+            data-daw-timeline-renderer-value="webgpu"
+            data-daw-timeline-zoom-value="100"
+            data-daw-timeline-auto-lanes-value="true"
+            data-daw-timeline-playing-value="false"
+            data-daw-timeline-bpm-value="<%= transport_cfg[:bpm] || 128 %>"
+            data-daw-timeline-tracks-value="<%= tracks.to_json %>"
+            data-daw-timeline-config-value="<%= timeline_cfg.to_json %>"
+            data-action="mousedown->daw-timeline#onPointerDown mousemove->daw-timeline#onPointerMove dblclick->daw-timeline#onDoubleClick contextmenu->daw-timeline#onContextMenu mouseup@window->daw-timeline#onPointerUp mousemove@window->daw-timeline#onWindowPointerMove wheel->daw-timeline#onWheel"
+            class="relative z-[2] w-full h-full block cursor-crosshair"></canvas>
+  </div>
+
+  <%# Contextual Selected Clip Inspector Strip (appears unobtrusively when a clip is selected) %>
+  <div id="jaku-daw-clip-inspector"
+       class="hidden absolute bottom-[18px] left-2.5 z-30 max-w-[calc(100%-28px)] px-2.5 py-1.5 rounded bg-[#11100f]/95 border border-[#5c3d1e] shadow-xl backdrop-blur-xs flex items-center flex-wrap gap-2 font-mono text-[10px] text-[#e5e2dc]"
+       role="region"
+       aria-label="Selected Clip Inspector">
+    <span class="px-1.5 py-0.5 rounded bg-[#231911] border border-[#5c3d1e] text-[#f5a623] font-semibold uppercase tracking-wider"
+          data-clip-inspector="kind">AUDIO</span>
+    <span class="font-semibold text-[#f4f4f0] truncate max-w-[160px]"
+          data-clip-inspector="title">Clip</span>
+    <span class="text-[#3f3f46]">|</span>
+    <span class="text-[#8e8a83]" data-clip-inspector="range">1.1 → 3.1 (2.0 bars)</span>
+    <span class="text-[#3f3f46]">|</span>
+    <label class="flex items-center gap-1 text-[#8e8a83]">
+      <span>GAIN</span>
+      <input type="range"
+             min="-24"
+             max="12"
+             step="0.5"
+             value="0"
+             aria-label="Selected Clip Gain"
+             data-clip-inspector="gain"
+             class="jaku-fader w-16" />
+      <span class="text-[#f4f4f0] min-w-[38px]" data-clip-inspector="gainReadout">0.0 dB</span>
+    </label>
+    <span class="text-[#3f3f46]">|</span>
+    <button type="button"
+            data-clip-inspector="loop"
+            title="Toggle Clip Looping"
+            class="h-5 px-1.5 rounded bg-[#1a1918] border border-[#2b2825] text-[#8e8a83] hover:text-[#f4f4f0] cursor-pointer transition-colors">
+      Loop
+    </button>
+    <button type="button"
+            data-clip-inspector="mute"
+            title="Mute / Unmute Clip (Shift+M)"
+            class="h-5 px-1.5 rounded bg-[#1a1918] border border-[#2b2825] text-[#8e8a83] hover:text-[#f4f4f0] cursor-pointer transition-colors">
+      Mute
+    </button>
+    <button type="button"
+            data-clip-inspector="split"
+            title="Split Clip at Playhead Cursor (E)"
+            class="h-5 px-1.5 rounded bg-[#1a1918] border border-[#2b2825] text-[#e5e2dc] hover:border-[#d97706] hover:text-[#f5a623] cursor-pointer transition-colors">
+      ✂ Split
+    </button>
+    <button type="button"
+            data-clip-inspector="duplicate"
+            title="Duplicate Clip (Cmd/Ctrl+D)"
+            class="h-5 px-1.5 rounded bg-[#1a1918] border border-[#2b2825] text-[#e5e2dc] hover:border-[#d97706] hover:text-[#f5a623] cursor-pointer transition-colors">
+      ⧉ Dup
+    </button>
+    <button type="button"
+            data-clip-inspector="delete"
+            title="Delete Selected Clip (Backspace)"
+            class="h-5 px-1.5 rounded bg-[#1f1212] border border-[#5c2323] text-[#f87171] hover:bg-[#2f1616] cursor-pointer transition-colors">
+      Delete
+    </button>
+    <button type="button"
+            data-clip-inspector="close"
+            title="Close Inspector (Esc)"
+            aria-label="Close Clip Inspector"
+            class="h-5 w-5 rounded text-[#8e8a83] hover:text-[#f4f4f0] flex items-center justify-center cursor-pointer">
+      ×
+    </button>
+  </div>
+
+  <%# Vertical Scrollbar Overlay for Track Overflow (below 28px ruler, above 12px h-scroll) %>
   <div id="jaku-daw-timeline-vscroll"
        data-workstation-target="timelineScroller"
-       class="absolute top-[28px] right-0 bottom-0 w-3 overflow-y-auto overflow-x-hidden z-20"
+       class="absolute top-[28px] right-0 bottom-[12px] w-3 overflow-y-auto overflow-x-hidden z-20"
        aria-label="Timeline Vertical Scroll">
     <div id="jaku-daw-timeline-vscroll-spacer"
          class="w-px pointer-events-none"
          style="height: <%= tracks.size * 68 %>px;"></div>
+  </div>
+
+  <%# Horizontal Scrollbar Strip for Bar Timeline Navigation (1..64+ bars) %>
+  <div id="jaku-daw-timeline-hscroll"
+       class="h-3 w-full overflow-x-auto overflow-y-hidden bg-[#0a0908] border-t border-[#1e1b18] shrink-0 z-20"
+       aria-label="Timeline Horizontal Scroll">
+    <div id="jaku-daw-timeline-hscroll-spacer"
+         class="h-px pointer-events-none"
+         style="width: <%= (timeline_cfg['total_bars'] || 32).to_i * 68 %>px;"></div>
   </div>
 </div>
 

@@ -6,6 +6,23 @@ class WorkstationController < ApplicationController
 
   WORKSTATION_PROJECT_NAME = "Jaku Workstation Session"
 
+  DEFAULT_TIMELINE_CONFIG = {
+    "loop_enabled" => true,
+    "loop_start_bar" => 1.0,
+    "loop_end_bar" => 9.0,
+    "snap_enabled" => true,
+    "grid_step_bars" => 0.25,
+    "follow_playhead" => true,
+    "metronome_enabled" => false,
+    "total_bars" => 32,
+    "time_signature_numerator" => 4,
+    "time_signature_denominator" => 4,
+    "markers" => [
+      { "id" => "marker_intro", "bar" => 1.0, "label" => "Intro", "color" => "#f59e0b" },
+      { "id" => "marker_drop", "bar" => 5.0, "label" => "Drop", "color" => "#14b8a6" }
+    ]
+  }.freeze
+
   DEFAULT_WORKSTATION_TRACKS = [
     {
       name: "01. Sub Bass 808",
@@ -213,6 +230,90 @@ class WorkstationController < ApplicationController
     end
   end
 
+  def update_timeline
+    project = ensure_workstation_project!
+    raw_timeline = params[:timeline].is_a?(ActionController::Parameters) ? params[:timeline] : ActionController::Parameters.new
+
+    ActiveRecord::Base.transaction do
+      project_updates = {}
+      if raw_timeline.key?(:bpm)
+        project_updates[:bpm] = raw_timeline[:bpm].to_f.clamp(40.0, 240.0).round(2)
+      end
+      if raw_timeline.key?(:time_signature_numerator)
+        project_updates[:time_signature_numerator] = raw_timeline[:time_signature_numerator].to_i.clamp(2, 12)
+      end
+      if raw_timeline.key?(:time_signature_denominator)
+        denom = raw_timeline[:time_signature_denominator].to_i
+        project_updates[:time_signature_denominator] = [ 2, 4, 8, 16 ].include?(denom) ? denom : 4
+      end
+
+      existing_settings = (project.settings_jsonb || {}).deep_dup
+      existing_timeline = (existing_settings["timeline"] || {}).deep_dup
+      merged_timeline = DEFAULT_TIMELINE_CONFIG.merge(existing_timeline)
+
+      if raw_timeline.key?(:loop_enabled)
+        merged_timeline["loop_enabled"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:loop_enabled])
+      end
+      if raw_timeline.key?(:loop_start_bar)
+        merged_timeline["loop_start_bar"] = raw_timeline[:loop_start_bar].to_f.clamp(1.0, 255.0).round(4)
+      end
+      if raw_timeline.key?(:loop_end_bar)
+        min_end = merged_timeline["loop_start_bar"].to_f + 0.25
+        merged_timeline["loop_end_bar"] = raw_timeline[:loop_end_bar].to_f.clamp(min_end, 256.0).round(4)
+      end
+      if raw_timeline.key?(:snap_enabled)
+        merged_timeline["snap_enabled"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:snap_enabled])
+      end
+      if raw_timeline.key?(:grid_step_bars)
+        merged_timeline["grid_step_bars"] = raw_timeline[:grid_step_bars].to_f.clamp(0.0625, 4.0).round(4)
+      end
+      if raw_timeline.key?(:follow_playhead)
+        merged_timeline["follow_playhead"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:follow_playhead])
+      end
+      if raw_timeline.key?(:metronome_enabled)
+        merged_timeline["metronome_enabled"] = ActiveModel::Type::Boolean.new.cast(raw_timeline[:metronome_enabled])
+      end
+      if raw_timeline.key?(:total_bars)
+        merged_timeline["total_bars"] = raw_timeline[:total_bars].to_i.clamp(8, 256)
+      end
+      if raw_timeline.key?(:markers)
+        merged_timeline["markers"] = sanitize_markers_payload(raw_timeline[:markers])
+      end
+
+      merged_timeline["time_signature_numerator"] = project_updates[:time_signature_numerator] || project.time_signature_numerator || 4
+      merged_timeline["time_signature_denominator"] = project_updates[:time_signature_denominator] || project.time_signature_denominator || 4
+      existing_settings["timeline"] = merged_timeline
+      project_updates[:settings_jsonb] = existing_settings
+
+      project.update!(project_updates)
+
+      if raw_timeline.key?(:tracks) && raw_timeline[:tracks].is_a?(Array)
+        tracks_by_id = project.tracks.index_by(&:id)
+        raw_timeline[:tracks].each do |track_entry|
+          next unless track_entry.respond_to?(:[])
+
+          track_id = track_entry[:id].to_i
+          db_track = tracks_by_id[track_id]
+          next unless db_track
+
+          routing = (db_track.input_routing_jsonb || {}).deep_dup
+          if track_entry.key?(:clips)
+            routing["clips"] = sanitize_clips_payload(track_entry[:clips], fallback_kind: db_track.track_type)
+          end
+          if track_entry.key?(:automation)
+            routing["automation"] = sanitize_automation_payload(track_entry[:automation])
+          end
+          db_track.update!(input_routing_jsonb: routing)
+        end
+      end
+    end
+
+    respond_to do |format|
+      format.json { render json: { status: "synced", saved_at: Time.current.iso8601 }, status: :ok }
+      format.turbo_stream { head :ok }
+    end
+  end
+
   def ai_analysis
     analysis_params = params.expect(ai: [ :prompt, :mode ])
     @analysis_result = {
@@ -242,9 +343,17 @@ class WorkstationController < ApplicationController
     end
 
     def load_workstation_state
+      project = ensure_workstation_project!
+      stored_timeline = project.settings_jsonb&.dig("timeline") || {}
+      @timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
+        "time_signature_numerator" => (project.time_signature_numerator || 4).to_i,
+        "time_signature_denominator" => (project.time_signature_denominator || 4).to_i
+      )
+
       @transport = {
-        bpm: 128,
+        bpm: project.bpm.to_f.round,
         position: "1.1",
+        time_signature: "#{@timeline_config['time_signature_numerator']}/#{@timeline_config['time_signature_denominator']}",
         sample_rate: "48.0 kHz",
         bit_depth: "24-bit",
         low_latency: true,
@@ -297,10 +406,10 @@ class WorkstationController < ApplicationController
         else
           []
         end
+      sound_items_by_id = @user_sound_library_items.index_by(&:id)
 
-      project = ensure_workstation_project!
       @tracks = project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|
-        build_workstation_track_hash(db_track, idx + 1, selected: idx.zero?)
+        build_workstation_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: sound_items_by_id)
       end
 
       @inserts = [
@@ -483,7 +592,7 @@ class WorkstationController < ApplicationController
       project
     end
 
-    def build_workstation_track_hash(db_track, display_index, selected: false)
+    def build_workstation_track_hash(db_track, display_index, selected: false, sound_items_by_id: {})
       routing = db_track.input_routing_jsonb || {}
       kind = [ "audio", "midi", "bus" ].include?(db_track.track_type) ? db_track.track_type : "audio"
       badge_map = { "audio" => "AUDIO", "midi" => "MIDI", "bus" => "BUS" }
@@ -492,14 +601,46 @@ class WorkstationController < ApplicationController
       pan_int = (db_track.pan.to_f * 50.0).round
 
       raw_clips = routing["clips"] || []
-      clips = raw_clips.map do |clip|
+      clips = raw_clips.each_with_index.map do |clip, clip_idx|
+        item_id = (clip["sound_library_item_id"] || clip[:sound_library_item_id]).to_i
+        item_id = nil if item_id <= 0
+        resolved_url =
+          if item_id
+            sound_item = sound_items_by_id[item_id]
+            sound_item&.file&.attached? ? rails_blob_path(sound_item.file, disposition: "inline", only_path: true) : nil
+          else
+            sanitize_blob_path(clip["url"] || clip[:url])
+          end
+
         {
-          title: clip["title"] || clip[:title],
-          start_bar: (clip["start_bar"] || clip[:start_bar] || 1.0).to_f,
-          length_bars: (clip["length_bars"] || clip[:length_bars] || 2.0).to_f,
-          color: clip["color"] || clip[:color] || "cyan"
+          id: (clip["id"] || clip[:id]).presence || "track_#{db_track.id}_clip_#{clip_idx + 1}",
+          title: (clip["title"] || clip[:title]).to_s,
+          kind: normalize_clip_kind(clip["kind"] || clip[:kind], fallback: kind),
+          start_bar: (clip["start_bar"] || clip[:start_bar] || 1.0).to_f.round(4),
+          length_bars: (clip["length_bars"] || clip[:length_bars] || 2.0).to_f.clamp(0.0625, 256.0).round(4),
+          source_offset_bars: (clip["source_offset_bars"] || clip[:source_offset_bars] || 0.0).to_f.clamp(0.0, 256.0).round(4),
+          natural_length_bars: positive_float_or_nil(clip["natural_length_bars"] || clip[:natural_length_bars]),
+          fade_in_bars: (clip["fade_in_bars"] || clip[:fade_in_bars] || 0.0).to_f.clamp(0.0, 64.0).round(4),
+          fade_out_bars: (clip["fade_out_bars"] || clip[:fade_out_bars] || 0.0).to_f.clamp(0.0, 64.0).round(4),
+          gain_db: (clip["gain_db"] || clip[:gain_db] || 0.0).to_f.clamp(-36.0, 12.0).round(2),
+          muted: ActiveModel::Type::Boolean.new.cast(clip["muted"] || clip[:muted]) || false,
+          loop_enabled: ActiveModel::Type::Boolean.new.cast(clip["loop_enabled"] || clip[:loop_enabled]) || false,
+          color: (clip["color"] || clip[:color] || "cyan").to_s,
+          sound_library_item_id: item_id,
+          url: resolved_url
         }
       end
+
+      raw_automation = routing["automation"]
+      automation =
+        if raw_automation.is_a?(Array) && raw_automation.any?
+          raw_automation.map do |pt|
+            {
+              bar: (pt["bar"] || pt[:bar] || 1.0).to_f.clamp(1.0, 256.0).round(4),
+              value: (pt["value"] || pt[:value] || 0.5).to_f.clamp(0.0, 1.0).round(4)
+            }
+          end
+        end
 
       {
         id: db_track.id,
@@ -520,7 +661,86 @@ class WorkstationController < ApplicationController
         fx_total: (routing["fx_total"] || 4).to_i,
         mode_badge: nr_enabled ? "NR ON" : "DIRECT",
         wave_style: routing["wave_style"].presence || (kind == "midi" ? "midiArp" : (kind == "bus" ? "drumBus" : "sub808")),
-        clips: clips
+        clips: clips,
+        automation: automation
       }
+    end
+
+    def sanitize_clips_payload(raw_clips, fallback_kind:)
+      Array(raw_clips).first(256).filter_map do |clip|
+        next unless clip.respond_to?(:[])
+
+        item_id = clip[:sound_library_item_id].to_i
+        item_id = nil if item_id <= 0
+        start_bar = clip[:start_bar].to_f.clamp(1.0, 256.0).round(4)
+        length_bars = clip[:length_bars].to_f.clamp(0.0625, 256.0).round(4)
+        max_fade = (length_bars * 0.5).round(4)
+
+        {
+          "id" => clip[:id].to_s.strip.slice(0, 64).presence || "clip_#{SecureRandom.hex(4)}",
+          "title" => clip[:title].to_s.strip.slice(0, 120).presence || "UNTITLED CLIP",
+          "kind" => normalize_clip_kind(clip[:kind], fallback: fallback_kind),
+          "start_bar" => start_bar,
+          "length_bars" => length_bars,
+          "source_offset_bars" => clip[:source_offset_bars].to_f.clamp(0.0, 256.0).round(4),
+          "natural_length_bars" => positive_float_or_nil(clip[:natural_length_bars]),
+          "fade_in_bars" => clip[:fade_in_bars].to_f.clamp(0.0, max_fade).round(4),
+          "fade_out_bars" => clip[:fade_out_bars].to_f.clamp(0.0, max_fade).round(4),
+          "gain_db" => clip[:gain_db].to_f.clamp(-36.0, 12.0).round(2),
+          "muted" => ActiveModel::Type::Boolean.new.cast(clip[:muted]) || false,
+          "loop_enabled" => ActiveModel::Type::Boolean.new.cast(clip[:loop_enabled]) || false,
+          "color" => clip[:color].to_s.strip.slice(0, 32).presence || "cyan",
+          "sound_library_item_id" => item_id,
+          "url" => item_id ? nil : sanitize_blob_path(clip[:url])
+        }
+      end
+    end
+
+    def sanitize_automation_payload(raw_points)
+      Array(raw_points).first(256).filter_map do |pt|
+        next unless pt.respond_to?(:[])
+
+        {
+          "bar" => pt[:bar].to_f.clamp(1.0, 256.0).round(4),
+          "value" => pt[:value].to_f.clamp(0.0, 1.0).round(4)
+        }
+      end.sort_by { |pt| pt["bar"] }
+    end
+
+    def sanitize_markers_payload(raw_markers)
+      Array(raw_markers).first(64).filter_map do |marker|
+        next unless marker.respond_to?(:[])
+
+        color = marker[:color].to_s.strip
+        color = "#f59e0b" unless color.match?(/\A#[0-9a-fA-F]{3,8}\z/)
+
+        {
+          "id" => marker[:id].to_s.strip.slice(0, 48).presence || "marker_#{SecureRandom.hex(3)}",
+          "bar" => marker[:bar].to_f.clamp(1.0, 256.0).round(4),
+          "label" => marker[:label].to_s.strip.slice(0, 40).presence || "Marker",
+          "color" => color
+        }
+      end.sort_by { |m| m["bar"] }
+    end
+
+    def normalize_clip_kind(kind, fallback:)
+      val = kind.to_s.downcase
+      return val if [ "audio", "midi", "bus" ].include?(val)
+
+      [ "audio", "midi", "bus" ].include?(fallback.to_s) ? fallback.to_s : "audio"
+    end
+
+    def sanitize_blob_path(url)
+      str = url.to_s.strip
+      return str if str.match?(%r{\A/rails/active_storage/blobs/[^\s"'<>]+\z})
+
+      nil
+    end
+
+    def positive_float_or_nil(val)
+      return nil if val.blank?
+
+      num = val.to_f
+      num.positive? ? num.clamp(0.0625, 256.0).round(4) : nil
     end
 end

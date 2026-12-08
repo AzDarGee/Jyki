@@ -168,7 +168,7 @@ class User < ApplicationRecord
       self.role = project_role.to_s.upcase if role.blank? && ROLES.include?(project_role.to_s.upcase)
       self.role = "OWNER" if role.blank?
       self.display_name = "Saanskara" if display_name.blank?
-      self.provider = "Jyki.Studio" if provider.blank?
+      self.provider = "GOOGLE.COM" if provider.blank?
       self.storage_node_id = "4PS1G6fg..." if storage_node_id.blank?
     end
 end

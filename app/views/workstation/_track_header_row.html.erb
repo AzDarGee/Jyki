@@ -6,8 +6,8 @@
      data-track-id="<%= track[:id] %>"
      data-track-name="<%= track[:name] %>"
      data-soloed="<%= track[:soloed] ? 'true' : 'false' %>"
-     title="<%= track[:name] %> (Click when collapsed to toggle Solo)"
-     data-action="click->mixer#handleTrackRowClick">
+     title="<%= track[:name] %> (Click when collapsed to toggle Solo; drop sample here to place at playhead)"
+     data-action="click->mixer#handleTrackRowClick dragover->workstation#allowTrackHeaderDrop drop->workstation#dropLibraryItemOnTrackHeader">
 
   <%# Expanded Track Header View (Visible when panel is w-60) %>
   <div data-workstation-target="expandedTrackContent"

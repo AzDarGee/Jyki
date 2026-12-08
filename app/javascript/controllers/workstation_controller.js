@@ -12,11 +12,14 @@ export default class extends Controller {
     "soundBrowser", "librarySearch", "libraryTabButton", "libraryList", "libraryCard",
     "soundUploadForm", "soundUploadInput", "soundEmptyState",
     "playButton", "stopButton", "recordButton",
-    "bpmDisplay", "positionDisplay",
+    "bpmDisplay", "positionDisplay", "timecodeDisplay", "timeSignatureButton",
     "sampleRateButton", "sampleRateLabel", "bitDepthButton", "bitDepthLabel",
     "lowLatencyButton", "lowLatencyLabel", "crdtBadge", "crdtLabel",
     "exportButton", "exportLabel",
     "autoLanesButton", "autoLanesLabel", "mixerToggleButton", "rendererButton",
+    "toolButton", "snapToggleButton", "snapToggleLabel", "gridSelect",
+    "loopToggleButton", "metronomeButton", "followToggleButton", "addMarkerButton",
+    "undoButton", "redoButton",
     "zoomSlider", "zoomReadout",
     "trackHeadersColumn", "trackHeadersTitleLabel", "trackHeadersToggleBtn", "trackHeadersToggleIcon",
     "trackCreatorBox", "expandedTrackCreator", "collapsedTrackCreator", "collapsedTrackMenu",
@@ -63,16 +66,29 @@ export default class extends Controller {
 
     this.sampleRates = ["48.0 kHz", "96.0 kHz", "192.0 kHz"]
     this.bitDepths = ["24-bit", "32-bit float", "64-bit DSP"]
+    this.timeSignatures = [
+      { label: "4/4", numerator: 4, denominator: 4 },
+      { label: "3/4", numerator: 3, denominator: 4 },
+      { label: "6/8", numerator: 6, denominator: 8 },
+      { label: "5/4", numerator: 5, denominator: 4 },
+      { label: "7/8", numerator: 7, denominator: 8 }
+    ]
     this.masterPhase = 0
     this.currentAiMode = "Mix Critic"
     this.micRecording = false
+    this.activeDragPayload = null
+    this.activeTimelineTool = "select"
 
     this.boundTimelineTick = this.onTimelineTick.bind(this)
     this.boundRendererStatus = this.onRendererStatus.bind(this)
     this.boundTimelineScrolled = this.onTimelineScrolled.bind(this)
+    this.boundTimelineZoomChanged = this.onTimelineZoomChanged.bind(this)
+    this.boundTimelineHistoryChanged = this.onTimelineHistoryChanged.bind(this)
     this.element.addEventListener("daw-timeline:tick", this.boundTimelineTick)
     this.element.addEventListener("daw-timeline:renderer-changed", this.boundRendererStatus)
     this.element.addEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
+    this.element.addEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
+    this.element.addEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
 
     this.applyTheme(this.themes[this.themeIndex].id, { persist: false })
     this.startMasterMeterLoop()
@@ -82,21 +98,118 @@ export default class extends Controller {
     this.element.removeEventListener("daw-timeline:tick", this.boundTimelineTick)
     this.element.removeEventListener("daw-timeline:renderer-changed", this.boundRendererStatus)
     this.element.removeEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
+    this.element.removeEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
+    this.element.removeEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
     if (this.meterRafId) cancelAnimationFrame(this.meterRafId)
   }
 
-  // Global keyboard shortcuts (Space = Play/Pause, R = Record)
+  // Global DAW keyboard shortcuts
   handleGlobalKeydown(event) {
-    if (event.metaKey || event.ctrlKey || event.altKey) return
     const tag = event.target.tagName
-    if (tag === "INPUT" || tag === "TEXTAREA" || event.target.isContentEditable) return
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target.isContentEditable) return
+
+    const mod = event.metaKey || event.ctrlKey
+    const lower = (event.key || "").toLowerCase()
+
+    if (mod) {
+      if (lower === "z" && event.shiftKey) {
+        event.preventDefault()
+        this.redoTimeline()
+      } else if (lower === "z") {
+        event.preventDefault()
+        this.undoTimeline()
+      } else if (lower === "y") {
+        event.preventDefault()
+        this.redoTimeline()
+      } else if (lower === "d") {
+        event.preventDefault()
+        this.dispatchTimelineCommand("duplicate")
+      } else if (lower === "c") {
+        event.preventDefault()
+        this.dispatchTimelineCommand("copy")
+      } else if (lower === "v") {
+        event.preventDefault()
+        this.dispatchTimelineCommand("paste")
+      } else if (lower === "e") {
+        event.preventDefault()
+        this.dispatchTimelineCommand("split-at-cursor")
+      }
+      return
+    }
+
+    if (event.altKey) {
+      if (event.code === "ArrowLeft") {
+        event.preventDefault()
+        this.dispatchTimelineCommand("nudge-cursor", -0.0625)
+      } else if (event.code === "ArrowRight") {
+        event.preventDefault()
+        this.dispatchTimelineCommand("nudge-cursor", 0.0625)
+      }
+      return
+    }
 
     if (event.code === "Space") {
       event.preventDefault()
       this.togglePlay()
-    } else if (event.key === "r" || event.key === "R") {
+    } else if (event.code === "Home" || event.code === "Enter") {
+      event.preventDefault()
+      this.stopTransport()
+    } else if (event.code === "ArrowLeft") {
+      event.preventDefault()
+      const step = event.shiftKey ? 1.0 : Number(this.hasGridSelectTarget ? this.gridSelectTarget.value : 0.25)
+      this.dispatchTimelineCommand("nudge-cursor", -step)
+    } else if (event.code === "ArrowRight") {
+      event.preventDefault()
+      const step = event.shiftKey ? 1.0 : Number(this.hasGridSelectTarget ? this.gridSelectTarget.value : 0.25)
+      this.dispatchTimelineCommand("nudge-cursor", step)
+    } else if (event.code === "ArrowUp") {
+      event.preventDefault()
+      this.dispatchTimelineCommand("select-track-delta", -1)
+    } else if (event.code === "ArrowDown") {
+      event.preventDefault()
+      this.dispatchTimelineCommand("select-track-delta", 1)
+    } else if (event.code === "Backspace" || event.code === "Delete") {
+      event.preventDefault()
+      this.dispatchTimelineCommand("delete")
+    } else if (lower === "r") {
       event.preventDefault()
       this.toggleRecord()
+    } else if (lower === "v" || event.key === "1") {
+      event.preventDefault()
+      this.setTimelineTool("select")
+    } else if (lower === "c" || event.key === "2") {
+      event.preventDefault()
+      this.setTimelineTool("razor")
+    } else if (lower === "b" || event.key === "3") {
+      event.preventDefault()
+      this.setTimelineTool("draw")
+    } else if (lower === "g") {
+      event.preventDefault()
+      this.toggleTimelineSnap()
+    } else if (lower === "l") {
+      event.preventDefault()
+      this.toggleTimelineLoop()
+    } else if (lower === "k") {
+      event.preventDefault()
+      this.toggleTimelineMetronome()
+    } else if (lower === "m" && event.shiftKey) {
+      event.preventDefault()
+      this.dispatchTimelineCommand("toggle-mute-clip")
+    } else if (lower === "m") {
+      event.preventDefault()
+      this.addTimelineMarker()
+    } else if (lower === "e") {
+      event.preventDefault()
+      this.dispatchTimelineCommand("split-at-cursor")
+    } else if (lower === "z") {
+      event.preventDefault()
+      this.dispatchTimelineCommand("zoom-fit")
+    } else if (event.key === "=" || event.key === "+") {
+      event.preventDefault()
+      this.zoomIn()
+    } else if (event.key === "-") {
+      event.preventDefault()
+      this.zoomOut()
     }
   }
 
@@ -273,11 +386,30 @@ export default class extends Controller {
   nudgeBpm() {
     const presets = [120, 124, 128, 132, 140, 174]
     const idx = presets.indexOf(this.bpmValue)
-    this.bpmValue = presets[(idx + 1) % presets.length]
+    this.setBpmValue(presets[(idx + 1) % presets.length])
+  }
+
+  adjustBpmWheel(event) {
+    event.preventDefault()
+    const delta = event.deltaY < 0 ? 1 : -1
+    this.setBpmValue(Math.max(40, Math.min(240, this.bpmValue + delta)))
+  }
+
+  setBpmValue(nextBpm) {
+    this.bpmValue = nextBpm
     if (this.hasBpmDisplayTarget) this.bpmDisplayTarget.textContent = String(this.bpmValue)
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelineBpmValue = String(this.bpmValue)
     }
+  }
+
+  cycleTimeSignature() {
+    if (!this.hasTimeSignatureButtonTarget) return
+    const cur = this.timeSignatureButtonTarget.textContent.trim()
+    const idx = this.timeSignatures.findIndex((ts) => ts.label === cur)
+    const next = this.timeSignatures[(idx + 1) % this.timeSignatures.length]
+    this.timeSignatureButtonTarget.textContent = next.label
+    this.dispatchTimelineCommand("set-time-signature", next)
   }
 
   cycleSampleRate() {
@@ -397,29 +529,251 @@ export default class extends Controller {
     })
   }
 
+  extractCardPayload(card) {
+    if (!card) return null
+    return {
+      id: card.dataset.itemId ? Number(card.dataset.itemId) : null,
+      title: card.dataset.itemTitle || "Sample",
+      kind: card.dataset.itemKind || "audio",
+      url: card.dataset.itemUrl || null,
+      category: card.dataset.category || "library"
+    }
+  }
+
   dragStartLibraryItem(event) {
     const card = event.currentTarget
-    if (!event.dataTransfer) return
-    event.dataTransfer.setData("text/plain", JSON.stringify({
-      title: card.dataset.itemTitle,
-      kind: card.dataset.itemKind || "audio",
-      url: card.dataset.itemUrl || null
-    }))
+    const payload = this.extractCardPayload(card)
+    this.activeDragPayload = payload
+    if (!event.dataTransfer || !payload) return
+    event.dataTransfer.effectAllowed = "copy"
+    event.dataTransfer.setData("text/plain", JSON.stringify(payload))
+  }
+
+  insertLibraryItemAtCursor(event) {
+    const card = event.currentTarget.closest("[data-workstation-target='libraryCard']") || event.currentTarget
+    const payload = this.extractCardPayload(card)
+    if (!payload || !this.hasTimelineCanvasTarget) return
+    this.timelineCanvasTarget.dispatchEvent(
+      new CustomEvent("daw-timeline:drop-clip", {
+        detail: { ...payload, placeAtPlayhead: true }
+      })
+    )
+  }
+
+  auditionLibraryItem(event) {
+    const btn = event.currentTarget
+    const card = btn.closest("[data-workstation-target='libraryCard']")
+    const payload = this.extractCardPayload(card)
+    if (!payload || !payload.url || !this.hasTimelineCanvasTarget) return
+    this.timelineCanvasTarget.dispatchEvent(
+      new CustomEvent("daw-timeline:audition-sample", {
+        detail: { url: payload.url, kind: payload.kind, button: btn }
+      })
+    )
+  }
+
+  allowTrackHeaderDrop(event) {
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"
+  }
+
+  dropLibraryItemOnTrackHeader(event) {
+    event.preventDefault()
+    if (!this.hasTimelineCanvasTarget) return
+    const trackId = Number(event.currentTarget.dataset.trackId)
+    const payload = this.readDropPayload(event)
+    this.activeDragPayload = null
+    if (!payload) return
+    this.timelineCanvasTarget.dispatchEvent(
+      new CustomEvent("daw-timeline:drop-clip", {
+        detail: { ...payload, trackId, placeAtPlayhead: true }
+      })
+    )
   }
 
   allowTimelineDrop(event) {
     event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"
+    if (!this.hasTimelineCanvasTarget) return
+
+    const previewPayload = this.activeDragPayload || { title: "SAMPLE", kind: "audio" }
+    this.timelineCanvasTarget.dispatchEvent(
+      new CustomEvent("daw-timeline:drag-preview", {
+        detail: {
+          ...previewPayload,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey
+        }
+      })
+    )
+  }
+
+  leaveTimelineDrop(event) {
+    if (!this.hasTimelineCanvasTarget) return
+    if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return
+    this.timelineCanvasTarget.dispatchEvent(new CustomEvent("daw-timeline:drag-leave"))
+  }
+
+  readDropPayload(event) {
+    if (event.dataTransfer) {
+      const raw = event.dataTransfer.getData("text/plain")
+      if (raw) {
+        try {
+          return JSON.parse(raw)
+        } catch (_e) {
+          // Fall through to activeDragPayload
+        }
+      }
+    }
+    return this.activeDragPayload
   }
 
   dropLibraryItemOnTimeline(event) {
     event.preventDefault()
-    if (!event.dataTransfer || !this.hasTimelineCanvasTarget) return
-    try {
-      const payload = JSON.parse(event.dataTransfer.getData("text/plain"))
-      this.timelineCanvasTarget.dispatchEvent(new CustomEvent("daw-timeline:drop-clip", { detail: payload }))
-    } catch (_e) {
-      // Ignore invalid external drag payload
+    if (!this.hasTimelineCanvasTarget) return
+
+    // 1. Check for OS desktop audio/MIDI files dropped directly onto timeline
+    if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+      const files = Array.from(event.dataTransfer.files)
+      files.forEach((file) => {
+        const lower = file.name.toLowerCase()
+        const isMidi = lower.endsWith(".mid") || lower.endsWith(".midi") || (file.type || "").includes("midi")
+        const isAudio = (file.type || "").startsWith("audio/") || /\.(wav|mp3|flac|aiff|aif|ogg|m4a|aac|webm|opus)$/i.test(lower)
+        if (!isMidi && !isAudio) return
+        const objectUrl = URL.createObjectURL(file)
+        this.timelineCanvasTarget.dispatchEvent(
+          new CustomEvent("daw-timeline:drop-clip", {
+            detail: {
+              title: file.name,
+              kind: isMidi ? "midi" : "audio",
+              url: objectUrl,
+              clientX: event.clientX,
+              clientY: event.clientY,
+              altKey: event.altKey,
+              shiftKey: event.shiftKey
+            }
+          })
+        )
+      })
+      this.activeDragPayload = null
+      return
     }
+
+    // 2. Sound Browser library / uploaded My Samples drop at exact cursor position
+    const payload = this.readDropPayload(event)
+    this.activeDragPayload = null
+    if (!payload) return
+
+    this.timelineCanvasTarget.dispatchEvent(
+      new CustomEvent("daw-timeline:drop-clip", {
+        detail: {
+          ...payload,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey
+        }
+      })
+    )
+  }
+
+  // Timeline Toolbar Commands
+  dispatchTimelineCommand(action, value = undefined) {
+    if (!this.hasTimelineCanvasTarget) return
+    this.timelineCanvasTarget.dispatchEvent(
+      new CustomEvent("daw-timeline:command", { detail: { action, value } })
+    )
+  }
+
+  switchTimelineTool(event) {
+    const tool = event.currentTarget.dataset.timelineTool
+    if (tool) this.setTimelineTool(tool)
+  }
+
+  setTimelineTool(tool) {
+    this.activeTimelineTool = tool
+    this.toolButtonTargets.forEach((btn) => {
+      const active = btn.dataset.timelineTool === tool
+      btn.setAttribute("aria-checked", active ? "true" : "false")
+      btn.className = active
+        ? "h-5 px-1.5 rounded-xs font-mono text-[10px] font-semibold transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e]"
+        : "h-5 px-1.5 rounded-xs font-mono text-[10px] transition-all cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent"
+    })
+    this.dispatchTimelineCommand("set-tool", tool)
+  }
+
+  toggleTimelineSnap() {
+    if (!this.hasSnapToggleButtonTarget) return
+    const next = this.snapToggleButtonTarget.getAttribute("aria-pressed") !== "true"
+    this.snapToggleButtonTarget.setAttribute("aria-pressed", String(next))
+    if (this.hasSnapToggleLabelTarget) this.snapToggleLabelTarget.textContent = next ? "Snap" : "Free"
+    this.snapToggleButtonTarget.className = next
+      ? "h-6 px-1.5 rounded font-mono text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors bg-[#0f2422] border border-[#1f4d47] text-[#2dd4bf]"
+      : "h-6 px-1.5 rounded font-mono text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    this.dispatchTimelineCommand("toggle-snap", next)
+  }
+
+  changeTimelineGrid(event) {
+    const step = Number(event.currentTarget.value)
+    if (step > 0) this.dispatchTimelineCommand("set-grid", step)
+  }
+
+  toggleTimelineLoop() {
+    if (!this.hasLoopToggleButtonTarget) return
+    const next = this.loopToggleButtonTarget.getAttribute("aria-pressed") !== "true"
+    this.loopToggleButtonTarget.setAttribute("aria-pressed", String(next))
+    this.loopToggleButtonTarget.className = next
+      ? "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#231911] border border-[#5c3d1e] text-[#f5a623]"
+      : "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    this.dispatchTimelineCommand("toggle-loop", next)
+  }
+
+  toggleTimelineMetronome() {
+    if (!this.hasMetronomeButtonTarget) return
+    const next = this.metronomeButtonTarget.getAttribute("aria-pressed") !== "true"
+    this.metronomeButtonTarget.setAttribute("aria-pressed", String(next))
+    this.metronomeButtonTarget.className = next
+      ? "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#0f2422] border border-[#1f4d47] text-[#2dd4bf]"
+      : "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    this.dispatchTimelineCommand("toggle-metronome", next)
+  }
+
+  toggleFollowPlayhead() {
+    if (!this.hasFollowToggleButtonTarget) return
+    const next = this.followToggleButtonTarget.getAttribute("aria-pressed") !== "true"
+    this.followToggleButtonTarget.setAttribute("aria-pressed", String(next))
+    this.followToggleButtonTarget.className = next
+      ? "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#1a1815] border border-[#3d352e] text-[#e5e2dc]"
+      : "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#161514] border border-[#262320] text-[#8e8a83]"
+    this.dispatchTimelineCommand("toggle-follow", next)
+  }
+
+  addTimelineMarker() {
+    this.dispatchTimelineCommand("add-marker")
+  }
+
+  undoTimeline() {
+    this.dispatchTimelineCommand("undo")
+  }
+
+  redoTimeline() {
+    this.dispatchTimelineCommand("redo")
+  }
+
+  onTimelineZoomChanged(event) {
+    const zoom = Number(event.detail?.zoom)
+    if (!zoom) return
+    this.zoomValue = zoom
+    if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoom)
+    if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = `${zoom}%`
+  }
+
+  onTimelineHistoryChanged(event) {
+    const { canUndo, canRedo } = event.detail || {}
+    if (this.hasUndoButtonTarget) this.undoButtonTarget.disabled = !canUndo
+    if (this.hasRedoButtonTarget) this.redoButtonTarget.disabled = !canRedo
   }
 
   // Workspace Sub-Bar Controls
@@ -427,10 +781,10 @@ export default class extends Controller {
     this.autoLanesValue = !this.autoLanesValue
     if (this.hasAutoLanesButtonTarget && this.hasAutoLanesLabelTarget) {
       this.autoLanesButtonTarget.setAttribute("aria-pressed", String(this.autoLanesValue))
-      this.autoLanesLabelTarget.textContent = this.autoLanesValue ? "Auto Lanes ON" : "Auto Lanes OFF"
+      this.autoLanesLabelTarget.textContent = this.autoLanesValue ? "Auto ON" : "Auto OFF"
       this.autoLanesButtonTarget.className = this.autoLanesValue
-        ? "h-6 px-2.5 rounded bg-[#2b1911] border border-[#7c3f1c] text-[#f5a623] text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
-        : "h-6 px-2.5 rounded bg-[#161514] border border-[#262320] text-[#8e8a83] text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+        ? "h-6 px-1.5 rounded bg-[#2b1911] border border-[#7c3f1c] text-[#f5a623] text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+        : "h-6 px-1.5 rounded bg-[#161514] border border-[#262320] text-[#8e8a83] text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0"
     }
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelineAutoLanesValue = String(this.autoLanesValue)
@@ -479,11 +833,11 @@ export default class extends Controller {
   }
 
   zoomIn() {
-    this.applyZoom(Math.min(250, this.zoomValue + 15))
+    this.applyZoom(Math.min(400, this.zoomValue + 15))
   }
 
   zoomOut() {
-    this.applyZoom(Math.max(50, this.zoomValue - 15))
+    this.applyZoom(Math.max(25, this.zoomValue - 15))
   }
 
   applyZoom(val) {
@@ -856,14 +1210,18 @@ export default class extends Controller {
     this.ensureRootUrlLocked()
   }
 
-  // Sync playhead position & bar.beat readout from daw-timeline controller
+  // Sync playhead position, visibility, bar.beat & timecode readout from daw-timeline controller
   onTimelineTick(event) {
-    const { x, barBeat } = event.detail || {}
+    const { x, visible, barBeat, timecode } = event.detail || {}
     if (typeof x === "number" && this.hasPlayheadLineTarget) {
       this.playheadLineTarget.style.left = `${x}px`
+      this.playheadLineTarget.classList.toggle("hidden", visible === false)
     }
     if (barBeat && this.hasPositionDisplayTarget) {
       this.positionDisplayTarget.textContent = barBeat
+    }
+    if (timecode && this.hasTimecodeDisplayTarget) {
+      this.timecodeDisplayTarget.textContent = timecode
     }
   }
 
