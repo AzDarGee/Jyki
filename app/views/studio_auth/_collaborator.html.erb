@@ -1,4 +1,8 @@
 <%# Collaborator ACL Roster Card %>
+<%
+  can_manage_acl = local_assigns.fetch(:can_manage_acl, true)
+  is_owner_entry = collaborator.owner?
+%>
 <div id="<%= dom_id(collaborator) %>"
      class="p-2.5 rounded-md bg-[#0b0b0d] border border-[#1f1e1c] flex items-center justify-between gap-2">
   <div class="min-w-0 flex-1">
@@ -12,17 +16,32 @@
   </div>
 
   <div class="flex items-center gap-2 shrink-0">
-    <span class="px-2 py-0.5 rounded text-[9px] font-mono uppercase bg-[#1a1816] border border-[#3a342e] text-[#c4bfb6]">
-      <%= collaborator.role %>
-    </span>
+    <% if can_manage_acl && !is_owner_entry %>
+      <%= form_with url: studio_auth_collaborator_path(collaborator),
+            method: :patch,
+            data: { turbo: true },
+            class: "inline" do |f| %>
+        <%= f.select :role,
+              options_for_select(ProjectCollaborator::ACL_ROLES.keys, collaborator.role),
+              {},
+              name: "collaborator[role]",
+              data: { action: "change->auth-drawer#submitRoleTier" },
+              aria_label: "Role for @#{collaborator.username}",
+              class: "px-1.5 py-0.5 rounded text-[9px] font-mono uppercase bg-[#1a1816] border border-[#3a342e] text-[#c4bfb6] focus:outline-none cursor-pointer" %>
+      <% end %>
 
-    <%= button_to studio_auth_collaborator_path(collaborator),
-          method: :delete,
-          form: { data: { turbo: true }, class: "inline" },
-          aria: { label: "Revoke access for @#{collaborator.username}" },
-          title: "Revoke collaborator access",
-          class: "text-[#7c7872] hover:text-[#f87171] text-xs px-1 cursor-pointer transition-colors" do %>
-      🗑
+      <%= button_to studio_auth_collaborator_path(collaborator),
+            method: :delete,
+            form: { data: { turbo: true }, class: "inline" },
+            aria: { label: "Revoke access for @#{collaborator.username}" },
+            title: "Revoke collaborator access",
+            class: "text-[#7c7872] hover:text-[#f87171] text-xs px-1 cursor-pointer transition-colors" do %>
+        🗑
+      <% end %>
+    <% else %>
+      <span class="px-2 py-0.5 rounded text-[9px] font-mono uppercase <%= is_owner_entry ? 'bg-[#211811] border border-[#6b4926] text-[#f3be7a]' : 'bg-[#1a1816] border border-[#3a342e] text-[#c4bfb6]' %>">
+        <%= collaborator.role %>
+      </span>
     <% end %>
   </div>
 </div>

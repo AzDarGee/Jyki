@@ -22,6 +22,9 @@ class JykiMasterAudioBus {
         this.listeners = new Set()
         this.instanceId = `bus_${Math.random().toString(36).slice(2, 10)}`
         this.channel = null
+        this.remoteFrames = new Map()
+        this.meterBroadcastTimer = null
+        this.lastBroadcastHadSignal = false
 
         this.installGlobalTap()
         this.setupBroadcastChannel()
@@ -55,6 +58,20 @@ class JykiMasterAudioBus {
             }
             this.applyBusGains()
             this.notifyListeners({ type: "sync-state", ...this.getState(), remote: true })
+            return
+        }
+
+        if (msg.type === "meter-frame") {
+            if (!this.syncEnabled && msg.source && !this.sourcesEnabled[msg.source]) return
+            if (msg.left && msg.right) {
+                this.remoteFrames.set(msg.sender, {
+                    left: msg.left,
+                    right: msg.right,
+                    sampleRate: msg.sampleRate || 48000,
+                    source: msg.source || "studio",
+                    receivedAt: performance.now()
+                })
+            }
             return
         }
 
@@ -246,6 +263,7 @@ class JykiMasterAudioBus {
 
         const tap = this.setupGraph(ctx)
         this.taps.set(ctx, tap)
+        this.ensureMeterBroadcastLoop()
         if (!this.ctx || this.ctx.state === "closed") {
             this.ctx = ctx
             this.masterInput = tap.masterInput
@@ -310,7 +328,51 @@ class JykiMasterAudioBus {
         }
     }
 
-    readStereoSamples() {
+    ensureMeterBroadcastLoop() {
+        if (this.meterBroadcastTimer || !this.channel) return
+        this.meterBroadcastTimer = setInterval(() => {
+            if (this.taps.size === 0) return
+            const local = this.readLocalStereoSamples()
+            if (!local) {
+                if (this.lastBroadcastHadSignal) {
+                    this.lastBroadcastHadSignal = false
+                    this.postBroadcast({
+                        type: "meter-frame",
+                        sampleRate: 48000,
+                        left: new Float32Array(512),
+                        right: new Float32Array(512)
+                    })
+                }
+                return
+            }
+
+            let peak = 0
+            const step = 4 // 2048 / 4 = 512 samples
+            const outL = new Float32Array(512)
+            const outR = new Float32Array(512)
+            for (let i = 0, j = 0; i < 512; i++, j += step) {
+                const l = local.left[j] || 0
+                const r = local.right[j] || 0
+                outL[i] = l
+                outR[i] = r
+                const a = Math.max(Math.abs(l), Math.abs(r))
+                if (a > peak) peak = a
+            }
+
+            const hasSignal = peak > 0.0005
+            if (!hasSignal && !this.lastBroadcastHadSignal) return
+            this.lastBroadcastHadSignal = hasSignal
+
+            this.postBroadcast({
+                type: "meter-frame",
+                sampleRate: local.sampleRate,
+                left: outL,
+                right: outR
+            })
+        }, 33)
+    }
+
+    readLocalStereoSamples() {
         const active = []
         for (const [ ctx, tap ] of this.taps.entries()) {
             if (ctx.state === "closed") {
@@ -353,6 +415,45 @@ class JykiMasterAudioBus {
             right: this.floatBufR,
             sampleRate
         }
+    }
+
+    readStereoSamples() {
+        const local = this.readLocalStereoSamples()
+        const now = performance.now()
+        let hasRemote = false
+
+        for (const [ sender, frame ] of this.remoteFrames.entries()) {
+            if (now - frame.receivedAt > 250) {
+                this.remoteFrames.delete(sender)
+                continue
+            }
+            if (!this.syncEnabled && frame.source && !this.sourcesEnabled[frame.source]) continue
+
+            if (!local && !hasRemote) {
+                this.floatBufL.fill(0)
+                this.floatBufR.fill(0)
+            }
+            hasRemote = true
+            const srcLen = frame.left.length
+            if (srcLen > 0) {
+                for (let i = 0; i < 2048; i++) {
+                    const idx = i % srcLen
+                    this.floatBufL[i] += frame.left[idx]
+                    this.floatBufR[i] += frame.right[idx]
+                }
+            }
+        }
+
+        if (local) return local
+        if (hasRemote) {
+            const firstRemote = this.remoteFrames.values().next().value
+            return {
+                left: this.floatBufL,
+                right: this.floatBufR,
+                sampleRate: firstRemote?.sampleRate || 48000
+            }
+        }
+        return null
     }
 
     readFftBands(bandCount = 128) {

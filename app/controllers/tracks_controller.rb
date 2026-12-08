@@ -1,12 +1,16 @@
 # frozen_string_literal: true
 
 class TracksController < ApplicationController
+  include ProjectAclEnforcement
+
   before_action :set_project, only: [ :create ]
   before_action :set_track, only: [ :update, :destroy ]
 
   PALETTE = [ "#f59e0b", "#10b981", "#38bdf8", "#a855f7", "#ec4899", "#eab308", "#14b8a6", "#f97316" ].freeze
 
   def create
+    return unless authorize_project_access!(@project, write: true)
+
     next_pos = (@project.tracks.maximum(:position) || -1) + 1
     next_num = @project.tracks.count + 1
     raw_params = track_params.to_h.symbolize_keys
@@ -55,6 +59,8 @@ class TracksController < ApplicationController
 
   def update
     project = @track.project
+    return unless authorize_project_access!(project, write: true)
+
     origin_node = params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
     actor_handle = current_user&.username.presence || params[:actor].presence || "studio_rest"
     incoming_hlc = params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)
@@ -88,6 +94,8 @@ class TracksController < ApplicationController
     track_id = @track.id
     track_uuid = @track.uuid
     project = @track.project
+    return unless authorize_project_access!(project, write: true)
+
     origin_node = params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
     actor_handle = current_user&.username.presence || params[:actor].presence || "studio_rest"
     incoming_hlc = params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)

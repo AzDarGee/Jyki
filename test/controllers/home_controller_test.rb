@@ -3,6 +3,8 @@
 require "test_helper"
 
 class HomeControllerTest < ActionDispatch::IntegrationTest
+  include Devise::Test::IntegrationHelpers
+
   self.fixture_table_names = []
 
   test "HomeController#index auto-bootstraps default project, 6 tracks, clips, and 6-deck DJ view" do
@@ -53,6 +55,7 @@ class HomeControllerTest < ActionDispatch::IntegrationTest
 
   test "ProjectsController#update persists bpm, workspace_mode, theme_name, scale_name, and HLC watermarks" do
     project = StudioBootstrapper.ensure_default_project!
+    sign_in create_acl_collaborator(project, "proj_editor")
 
     patch project_url(project), params: {
       project: {
@@ -82,6 +85,7 @@ class HomeControllerTest < ActionDispatch::IntegrationTest
 
   test "TracksController creates, updates mute/solo/arm/volume/pan, and deletes tracks" do
     project = StudioBootstrapper.ensure_default_project!
+    sign_in create_acl_collaborator(project, "track_editor")
     track = project.tracks.first
 
     patch track_url(track), params: {
@@ -125,6 +129,7 @@ class HomeControllerTest < ActionDispatch::IntegrationTest
 
   test "TrackClipsController creates clips on audio/midi tracks and updates timeline start_tick and duration_ticks" do
     project = StudioBootstrapper.ensure_default_project!
+    sign_in create_acl_collaborator(project, "clip_editor")
     audio_track = project.tracks.find_by!(track_type: "audio")
     midi_track = project.tracks.find_by!(track_type: "midi")
 
@@ -169,4 +174,18 @@ class HomeControllerTest < ActionDispatch::IntegrationTest
     assert_equal 7680, updated_payload["duration_ticks"]
     assert_equal true, updated_payload["loop_enabled"]
   end
+
+  private
+
+    def create_acl_collaborator(project, handle)
+      user = User.create!(
+        username: handle,
+        email: "#{handle}@example.com",
+        password: "password123",
+        password_confirmation: "password123",
+        confirmed_at: Time.current
+      )
+      project.grant_collaborator!(user: user, role: "EDITOR")
+      user
+    end
 end

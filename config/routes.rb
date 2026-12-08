@@ -33,6 +33,7 @@ Rails.application.routes.draw do
     patch "identity", action: :update_identity, as: :studio_auth_identity
     patch "role_tier", action: :update_role_tier, as: :studio_auth_role_tier
     post "collaborators", action: :create_collaborator, as: :studio_auth_collaborators
+    patch "collaborators/:id", action: :update_collaborator
     delete "collaborators/:id", action: :destroy_collaborator, as: :studio_auth_collaborator
   end
 

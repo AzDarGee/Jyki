@@ -8,7 +8,7 @@ class StudioSyncChannel < ApplicationCable::Channel
     end
 
     @project = resolve_project
-    if @project.nil?
+    if @project.nil? || !@project.collaborator?(current_user)
       reject
       return
     end
@@ -41,7 +41,7 @@ class StudioSyncChannel < ApplicationCable::Channel
   end
 
   def crdt_delta(data)
-    return if @project.nil?
+    return if @project.nil? || !@project.can_edit?(current_user)
 
     payload = data.to_h.with_indifferent_access
     payload[:origin_node_id] ||= peer_metadata[:node_id]
@@ -66,7 +66,7 @@ class StudioSyncChannel < ApplicationCable::Channel
   end
 
   def ephemeral_telemetry(data)
-    return if @stream_name.blank?
+    return if @stream_name.blank? || !@project&.collaborator?(current_user)
 
     payload = data.to_h.with_indifferent_access
     ActionCable.server.broadcast(
@@ -97,7 +97,7 @@ class StudioSyncChannel < ApplicationCable::Channel
   end
 
   def chat_message(data)
-    return if @project.nil?
+    return if @project.nil? || !@project.collaborator?(current_user)
 
     payload = data.to_h.with_indifferent_access
     body = payload[:body].to_s.strip
@@ -122,7 +122,7 @@ class StudioSyncChannel < ApplicationCable::Channel
   end
 
   def add_collaborator(data)
-    return if @project.nil?
+    return if @project.nil? || !@project.can_manage_acl?(current_user)
 
     payload = data.to_h.with_indifferent_access
     raw_username = payload[:username].to_s.strip
@@ -148,7 +148,7 @@ class StudioSyncChannel < ApplicationCable::Channel
   end
 
   def switch_or_snapshot_branch(data)
-    return if @project.nil?
+    return if @project.nil? || !@project.can_edit?(current_user)
 
     payload = data.to_h.with_indifferent_access
     branch_name = payload[:branch_name].to_s.strip.presence || "snapshot-#{Time.current.utc.strftime('%H%M%S')}"

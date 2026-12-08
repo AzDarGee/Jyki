@@ -1,0 +1,66 @@
+<%# MAYA MANDALA ESOTERIC SYNTH: Tibetan Bowls + Tuvan Throat Singing + Gamelan Ombak %>
+<div class="daw-panel mt-6" data-controller="maya-mandala">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div>
+      <h2 class="text-sm font-bold uppercase tracking-wider">
+        🪷 Maya Mandala Resonator (Tibetan Bowls • Throat Formants • Gamelan Ombak)
+      </h2>
+      <p class="text-xs" style="color: var(--saanskara-text-muted)">
+        Drag inside the <strong>Sacred Mandala</strong> to sweep throat-singing vowels (X) &amp; Tibetan bowl shimmer (Y) at 60fps!
+      </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-1.5">
+      <select data-maya-mandala-target="scaleSelect"
+              data-action="change->maya-mandala#selectScale"
+              class="px-2.5 py-1.5 rounded font-mono text-xs font-semibold cursor-pointer focus:outline-none"
+              style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-text-main); border: 1px solid var(--saanskara-border-subtle)">
+        <option value="hijaz">🏜️ Arabic Maqam Hijaz</option>
+        <option value="pelog">🏯 Javanese Gamelan Pelog</option>
+        <option value="hirajoshi">⛩️ Japanese Hirajoshi Koto</option>
+        <option value="byzantine">🕌 Double Harmonic Byzantine</option>
+        <option value="tibetan_overtone">🔔 Tibetan Bowl Overtones</option>
+        <option value="persian_shur">🌙 Persian Dastgah Shur (Koron)</option>
+      </select>
+
+      <button type="button"
+              data-action="click->maya-mandala#strikeBowl"
+              class="theme-pill-btn">
+        🔔 Strike Bowl
+      </button>
+
+      <button type="button"
+              data-maya-mandala-target="droneBtn"
+              data-action="click->maya-mandala#toggleDrone"
+              class="theme-pill-btn"
+              aria-pressed="true">
+        🕉️ OM Drone: ON
+      </button>
+
+      <button type="button"
+              data-action="click->maya-mandala#stopAudio"
+              class="theme-pill-btn"
+              style="border-color: var(--saanskara-accent-alert); color: var(--saanskara-accent-alert)">
+        ⏹ Stop
+      </button>
+
+      <span data-maya-mandala-target="readout"
+            class="px-2.5 py-1 rounded font-mono text-xs"
+            style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary)">
+        136.1Hz • Cosmic OM
+      </span>
+    </div>
+  </div>
+
+  <canvas id="maya-mandala-canvas"
+          data-maya-mandala-target="canvas"
+          class="w-full h-72 rounded-lg block cursor-crosshair"
+          style="border: 1px solid var(--saanskara-border-subtle)">
+  </canvas>
+
+  <!-- Exotic Cultural Scale Trigger Pads -->
+  <div data-maya-mandala-target="padsContainer"
+       class="grid grid-cols-4 sm:grid-cols-8 gap-1.5 mt-3 pt-3 border-t"
+       style="border-color: var(--saanskara-border-subtle)">
+  </div>
+</div>

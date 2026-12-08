@@ -107,49 +107,59 @@ class User < ApplicationRecord
     PROJECT_ROLES[project_role] || "Owner (Full Admin)"
   end
 
-  def effective_permissions
-    can_write_dsp = [ "owner", "editor", "collaborator" ].include?(project_role)
-    can_manage_samples = [ "owner", "editor" ].include?(project_role)
-    can_commit_crdt = [ "owner", "editor" ].include?(project_role)
-    can_cloud_sync = [ "studio_master", "producer_pro" ].include?(studio_plan)
-    can_lossless_export = [ "studio_master", "producer_pro" ].include?(studio_plan)
-    can_manage_acl = project_role == "owner"
+  def effective_permissions(project: nil)
+    effective_role =
+      if project.present?
+        entry = project.collaborator_entry_for(self)
+        entry ? entry.role.downcase : nil
+      else
+        project_role
+      end
+
+    in_project_acl = project.nil? || effective_role.present?
+    can_write_dsp = in_project_acl && [ "owner", "editor", "collaborator" ].include?(effective_role)
+    can_manage_samples = in_project_acl && [ "owner", "editor" ].include?(effective_role)
+    can_commit_crdt = in_project_acl && [ "owner", "editor" ].include?(effective_role)
+    can_cloud_sync = in_project_acl && [ "studio_master", "producer_pro" ].include?(studio_plan)
+    can_lossless_export = in_project_acl && [ "studio_master", "producer_pro" ].include?(studio_plan)
+    can_manage_acl = in_project_acl && (effective_role == "owner" || (project.present? && project.can_manage_acl?(self)))
+    can_chat = in_project_acl
 
     [
       {
         label: "Track DSP, Mixer & Automation Write",
         granted: can_write_dsp,
-        status: can_write_dsp ? "GRANTED" : "READ-ONLY"
+        status: !in_project_acl ? "DENIED" : (can_write_dsp ? "GRANTED" : "READ-ONLY")
       },
       {
         label: "Project Sample Library Upload & Delete",
         granted: can_manage_samples,
-        status: can_manage_samples ? "GRANTED" : "RESTRICTED"
+        status: !in_project_acl ? "DENIED" : (can_manage_samples ? "GRANTED" : "RESTRICTED")
       },
       {
         label: "Yjs CRDT Branch Commit & Checkout",
         granted: can_commit_crdt,
-        status: can_commit_crdt ? "GRANTED" : "READ-ONLY"
+        status: !in_project_acl ? "DENIED" : (can_commit_crdt ? "GRANTED" : "READ-ONLY")
       },
       {
         label: "Firestore Cloud Project Sync",
         granted: can_cloud_sync,
-        status: can_cloud_sync ? "GRANTED" : "LOCAL ONLY"
+        status: !in_project_acl ? "DENIED" : (can_cloud_sync ? "GRANTED" : "LOCAL ONLY")
       },
       {
         label: "96kHz / 192kHz Lossless Stem Export",
         granted: can_lossless_export,
-        status: can_lossless_export ? "GRANTED" : "48KHZ ONLY"
+        status: !in_project_acl ? "DENIED" : (can_lossless_export ? "GRANTED" : "48KHZ ONLY")
       },
       {
         label: "Project Collaborator ACL Management",
         granted: can_manage_acl,
-        status: can_manage_acl ? "GRANTED" : "RESTRICTED"
+        status: !in_project_acl ? "DENIED" : (can_manage_acl ? "GRANTED" : "RESTRICTED")
       },
       {
         label: "Studio Project Room & DM Chat",
-        granted: true,
-        status: "GRANTED"
+        granted: can_chat,
+        status: can_chat ? "GRANTED" : "DENIED"
       }
     ]
   end

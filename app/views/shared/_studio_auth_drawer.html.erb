@@ -1,6 +1,7 @@
 <%# Right-Side "Studio Auth" Slide-Over Drawer %>
 <%
   producer = local_assigns.key?(:current_producer) ? current_producer : (defined?(current_user) ? current_user : nil)
+  project = local_assigns[:project] || @project
   form_user = local_assigns[:resource] || User.new
   tab = local_assigns[:active_tab] || "signup"
   auth_tab = local_assigns[:active_auth_tab] || "identity"
@@ -45,6 +46,7 @@
         <%# Authenticated State: 2-Tab Switcher (Identity | Roles & ACL) + Persistent Profile Card + Active Tab Content %>
         <%= render "studio_auth/authenticated_drawer",
               producer: producer,
+              project: project,
               active_auth_tab: auth_tab,
               auth_error: error_text %>
       <% else %>

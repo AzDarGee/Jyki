@@ -1,7 +1,11 @@
 <%# Tab 2: "Roles & ACL" View — Active Session Role & Subscription Tier + Project Collaborator ACL %>
 <%
   producer = local_assigns[:producer] || current_user
-  collaborators = local_assigns[:collaborators] || ProjectCollaborator.default_roster_for("proj_default")
+  project = local_assigns[:project] || @project
+  project_slug = project&.acl_slug || "proj_default"
+  collaborators = local_assigns[:collaborators] || (project ? project.collaborator_roster : ProjectCollaborator.default_roster_for("proj_default"))
+  can_manage_acl = project ? project.can_manage_acl?(producer) : true
+  user_acl_entry = project&.collaborator_entry_for(producer)
 %>
 
 <%# Card 4A: Active Session Role & Subscription Tier %>
@@ -83,7 +87,15 @@
     <div>
       <div class="text-xs font-semibold text-[#e5e2dc]">Project Collaborator ACL</div>
       <div class="text-[10px] font-mono text-[#7c7872] mt-0.5">
-        Synced to <span class="text-[#a19d95]">/projects/proj_default</span>
+        Synced to <span class="text-[#a19d95]">/projects/<%= project_slug %></span>
+        <% if project.present? %>
+          ·
+          <% if user_acl_entry.present? %>
+            <span class="text-[#2dd4bf]">ACL: <%= user_acl_entry.role %></span>
+          <% else %>
+            <span class="text-[#f87171]">NOT IN ACL</span>
+          <% end %>
+        <% end %>
       </div>
     </div>
 
@@ -96,47 +108,58 @@
   </div>
 
   <%# Add Collaborator Form (Turbo Stream Form) %>
-  <%= form_with url: studio_auth_collaborators_path,
-        scope: :collaborator,
-        method: :post,
-        data: { turbo: true, action: "turbo:submit-end->auth-drawer#resetCollaboratorForm" },
-        class: "flex flex-col gap-2" do |f| %>
-    <%# Row 1 (2-Column Input Grid) %>
-    <div class="grid grid-cols-2 gap-2">
-      <%= f.text_field :username,
-            placeholder: "Username (e.g. kora_mix)",
-            required: true,
-            aria_label: "Collaborator studio username",
-            class: "w-full px-2.5 py-1.5 rounded bg-[#09090b] border border-[#242220] focus:border-[#b45309] focus:outline-none text-[11px] font-mono text-[#e5e2dc] placeholder-[#52504c]" %>
-      <%= f.email_field :email,
-            placeholder: "Email (optional)",
-            aria_label: "Collaborator email address",
-            class: "w-full px-2.5 py-1.5 rounded bg-[#09090b] border border-[#242220] focus:border-[#b45309] focus:outline-none text-[11px] font-mono text-[#e5e2dc] placeholder-[#52504c]" %>
-    </div>
-
-    <%# Row 2 (Role Dropdown + Grant Access CTA) %>
-    <div class="flex items-center gap-2">
-      <div class="relative flex-1">
-        <%= f.select :role,
-              ProjectCollaborator::ACL_ROLES.map { |role_key, role_label| [ role_label, role_key ] },
-              { selected: "EDITOR" },
-              aria_label: "Collaborator role",
-              class: "w-full px-2.5 py-1.5 pr-6 rounded bg-[#09090b] border border-[#242220] focus:border-[#b45309] focus:outline-none text-[11px] font-mono text-[#e5e2dc] appearance-none cursor-pointer" %>
-        <span class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#7c7872] pointer-events-none">⌄</span>
+  <% if can_manage_acl %>
+    <%= form_with url: studio_auth_collaborators_path,
+          scope: :collaborator,
+          method: :post,
+          data: { turbo: true, action: "turbo:submit-end->auth-drawer#resetCollaboratorForm" },
+          class: "flex flex-col gap-2" do |f| %>
+      <% if project.present? %>
+        <%= hidden_field_tag :project_id, project.id %>
+      <% end %>
+      <%# Row 1 (2-Column Input Grid) %>
+      <div class="grid grid-cols-2 gap-2">
+        <%= f.text_field :username,
+              placeholder: "Username (e.g. kora_mix)",
+              required: true,
+              aria_label: "Collaborator studio username",
+              class: "w-full px-2.5 py-1.5 rounded bg-[#09090b] border border-[#242220] focus:border-[#b45309] focus:outline-none text-[11px] font-mono text-[#e5e2dc] placeholder-[#52504c]" %>
+        <%= f.email_field :email,
+              placeholder: "Email (optional)",
+              aria_label: "Collaborator email address",
+              class: "w-full px-2.5 py-1.5 rounded bg-[#09090b] border border-[#242220] focus:border-[#b45309] focus:outline-none text-[11px] font-mono text-[#e5e2dc] placeholder-[#52504c]" %>
       </div>
 
-      <button type="submit"
-              data-turbo-submits-with="Granting..."
-              class="px-3.5 py-1.5 rounded bg-[#d8b98a] hover:bg-[#e3c79c] text-[#0c0b0a] font-semibold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer transition">
-        <span>👤+</span>
-        <span>Grant Access</span>
-      </button>
+      <%# Row 2 (Role Dropdown + Grant Access CTA) %>
+      <div class="flex items-center gap-2">
+        <div class="relative flex-1">
+          <%= f.select :role,
+                ProjectCollaborator::ACL_ROLES.map { |role_key, role_label| [ role_label, role_key ] },
+                { selected: "EDITOR" },
+                aria_label: "Collaborator role",
+                class: "w-full px-2.5 py-1.5 pr-6 rounded bg-[#09090b] border border-[#242220] focus:border-[#b45309] focus:outline-none text-[11px] font-mono text-[#e5e2dc] appearance-none cursor-pointer" %>
+          <span class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#7c7872] pointer-events-none">⌄</span>
+        </div>
+
+        <button type="submit"
+                data-turbo-submits-with="Granting..."
+                class="px-3.5 py-1.5 rounded bg-[#d8b98a] hover:bg-[#e3c79c] text-[#0c0b0a] font-semibold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer transition">
+          <span>👤+</span>
+          <span>Grant Access</span>
+        </button>
+      </div>
+    <% end %>
+  <% else %>
+    <div class="px-2.5 py-2 rounded bg-[#09090b] border border-[#242220] text-[10px] font-mono text-[#8e8a83]">
+      Only the project owner can add, update, or revoke collaborators in this project's ACL.
     </div>
   <% end %>
 
   <%# Collaborator ACL Roster List (#project_collaborators_list) %>
   <div id="project_collaborators_list" class="flex flex-col gap-2 pt-1">
-    <%= render partial: "studio_auth/collaborator", collection: collaborators, as: :collaborator %>
+    <% collaborators.each do |collab| %>
+      <%= render "studio_auth/collaborator", collaborator: collab, can_manage_acl: can_manage_acl, project: project %>
+    <% end %>
   </div>
 </div>
 

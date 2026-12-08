@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class WorkstationController < ApplicationController
+  include ProjectAclEnforcement
+
   before_action :set_isolation_headers
   before_action :authenticate_user!, only: [ :ai_analysis ]
   before_action :load_workstation_state, only: [ :index ]
@@ -145,6 +147,7 @@ class WorkstationController < ApplicationController
     end
 
     project = ensure_workstation_project!
+    return unless authorize_project_access!(project, write: true)
 
     next_pos = (project.tracks.maximum(:position) || -1) + 1
     next_index = (params[:current_count].presence || (project.tracks.count + 1)).to_i
@@ -242,6 +245,9 @@ class WorkstationController < ApplicationController
 
     track = Track.find_by(id: raw_id.to_i)
     track ||= Track.find_by(uuid: raw_id) if raw_id.match?(CrdtSyncEngine::UUID_REGEX)
+    project = track&.project || ensure_workstation_project!
+    return unless authorize_project_access!(project, write: true)
+
     track_id = track&.id || raw_id.to_i
     result = nil
 
@@ -300,6 +306,8 @@ class WorkstationController < ApplicationController
     if track.nil? && mixer_params[:track_uuid].present?
       track = Track.find_by(uuid: mixer_params[:track_uuid])
     end
+    project = track&.project || ensure_workstation_project!
+    return unless authorize_project_access!(project, write: true)
 
     result = nil
     if track
@@ -395,6 +403,8 @@ class WorkstationController < ApplicationController
     end
 
     project = ensure_workstation_project!
+    return unless authorize_project_access!(project, write: true)
+
     raw_timeline = params[:timeline].is_a?(ActionController::Parameters) ? params[:timeline] : ActionController::Parameters.new
 
     origin_node = extract_client_node_id
@@ -545,6 +555,9 @@ class WorkstationController < ApplicationController
   end
 
   def ai_analysis
+    project = ensure_workstation_project!
+    return unless authorize_project_access!(project, write: false)
+
     analysis_params = params.expect(ai: [ :prompt, :mode ])
     @analysis_result = {
       mode: analysis_params[:mode] || "Mix Critic",
@@ -576,11 +589,14 @@ class WorkstationController < ApplicationController
       if user_signed_in?
         project = ensure_workstation_project!
         @project = project
+        @project_access_granted = @project.collaborator?(current_user)
+        @project_can_edit = @project.can_edit?(current_user)
+        @project_acl_role = @project.collaborator_role_for(current_user)
         @user_ui_state = current_user.workstation_ui_preferences(project.uuid)
-        @crdt_branches = CrdtBranch.default_branches
-        @active_branch = @project.crdt_branch || @crdt_branches.first
-        @studio_note = @project.settings_jsonb&.dig("studio_note") || {}
-        stored_timeline = project.settings_jsonb&.dig("timeline") || {}
+        @crdt_branches = @project_access_granted ? CrdtBranch.default_branches : []
+        @active_branch = @project_access_granted ? (@project.crdt_branch || @crdt_branches.first) : nil
+        @studio_note = @project_access_granted ? (@project.settings_jsonb&.dig("studio_note") || {}) : {}
+        stored_timeline = @project_access_granted ? (project.settings_jsonb&.dig("timeline") || {}) : {}
         @timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
           "follow_playhead" => @user_ui_state["follow_playhead"],
           "time_signature_numerator" => (project.time_signature_numerator || 4).to_i,
@@ -592,17 +608,20 @@ class WorkstationController < ApplicationController
         bpm_float = project.bpm.to_f.round(2)
         formatted_bpm = (bpm_float == bpm_float.to_i) ? bpm_float.to_i : bpm_float
         @transport = {
-          bpm: formatted_bpm,
+          bpm: @project_access_granted ? formatted_bpm : 128,
           position: "1.1",
           time_signature: "#{@timeline_config['time_signature_numerator']}/#{@timeline_config['time_signature_denominator']}",
           sample_rate: "#{sample_rate_khz} kHz",
           bit_depth: audio_cfg["bit_depth"].presence || "24-bit",
           low_latency: audio_cfg.key?("low_latency") ? ActiveModel::Type::Boolean.new.cast(audio_cfg["low_latency"]) : true,
-          crdt_status: "CRDT Ready",
+          crdt_status: @project_access_granted ? "CRDT Ready" : "ACL Restricted",
           lufs: "-∞ LUFS"
         }
       else
         @project = nil
+        @project_access_granted = false
+        @project_can_edit = false
+        @project_acl_role = nil
         @user_ui_state = User::DEFAULT_UI_PREFERENCES.deep_dup
         @crdt_branches = []
         @active_branch = nil
@@ -670,10 +689,12 @@ class WorkstationController < ApplicationController
       sound_items_by_id = @user_sound_library_items.index_by(&:id)
 
       @tracks =
-        if user_signed_in?
+        if user_signed_in? && @project_access_granted
           @project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|
             build_workstation_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: sound_items_by_id)
           end
+        elsif user_signed_in?
+          []
         else
           build_guest_sandbox_tracks
         end
@@ -796,7 +817,7 @@ class WorkstationController < ApplicationController
         }
       ]
 
-      @chat_messages = user_signed_in? ? StudioChatMessage.default_messages_for("project_room") : []
+      @chat_messages = (user_signed_in? && @project_access_granted) ? StudioChatMessage.default_messages_for("project_room") : []
     end
 
     def build_guest_sandbox_tracks
@@ -911,7 +932,7 @@ class WorkstationController < ApplicationController
       ActiveRecord::Base.transaction do
         default_branch = CrdtBranch.default_branches.first
         if project.nil?
-          owner = User.find_by(email: "saanskarastudios@gmail.com") || User.first
+          owner = current_user || User.find_by(email: "saanskarastudios@gmail.com") || User.first
           branch = CrdtBranch.find_by(name: "main") || default_branch
 
           project = Project.create!(
@@ -933,6 +954,11 @@ class WorkstationController < ApplicationController
         elsif project.crdt_branch_id.nil? && default_branch.present?
           project.update_column(:crdt_branch_id, default_branch.id)
           project.crdt_branch = default_branch
+        end
+
+        if project.user_id.nil? && project.project_collaborators.empty? && current_user.present?
+          project.update!(user: current_user)
+          project.ensure_owner_in_collaborator_acl
         end
 
         if project.tracks.empty? && !project.settings_jsonb&.dig("seeded_defaults")

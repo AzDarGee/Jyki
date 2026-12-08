@@ -191,7 +191,7 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     assert_equal "Drop", config_json["markers"].second["label"]
     assert_equal 134, canvas["data-daw-timeline-bpm-value"].to_i
 
-    # Another signed-in user must NOT receive the original owner's private SoundLibraryItem blob URL
+    # Another signed-in collaborator must NOT receive the original owner's private SoundLibraryItem blob URL
     other_user = User.create!(
       username: "other_producer",
       email: "other_producer@example.com",
@@ -199,6 +199,7 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
       password_confirmation: "password123",
       confirmed_at: Time.current
     )
+    Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME).grant_collaborator!(user: other_user, role: "EDITOR")
     sign_out @user
     sign_in other_user
 

@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
 class TrackClipsController < ApplicationController
+  include ProjectAclEnforcement
+
   before_action :set_track, only: [ :create ]
   before_action :set_track_clip, only: [ :update, :destroy ]
 
   def create
+    return unless authorize_project_access!(@track.project, write: true)
+
     raw_params = track_clip_params.to_h.symbolize_keys
     inferred_kind = raw_params[:clip_kind].presence || (@track.midi? || @track.instrument? ? "midi" : "audio")
     raw_params[:clip_kind] = inferred_kind
@@ -70,6 +74,8 @@ class TrackClipsController < ApplicationController
 
   def update
     project = @track_clip.project
+    return unless authorize_project_access!(project, write: true)
+
     origin_node = params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
     actor_handle = current_user&.username.presence || params[:actor].presence || "studio_rest"
     incoming_hlc = params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)
@@ -103,6 +109,8 @@ class TrackClipsController < ApplicationController
     clip_id = @track_clip.id
     clip_uuid = @track_clip.uuid
     project = @track_clip.project
+    return unless authorize_project_access!(project, write: true)
+
     origin_node = params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
     actor_handle = current_user&.username.presence || params[:actor].presence || "studio_rest"
     incoming_hlc = params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)

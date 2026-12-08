@@ -1,10 +1,15 @@
 # frozen_string_literal: true
 
 class RightSidebarController < ApplicationController
+  include ProjectAclEnforcement
+
   before_action :authenticate_user!
 
   # POST /studio_chat_messages — Append new project room or DM message via Turbo Stream + Solid Cable + StudioSyncChannel
   def create_message
+    project = resolve_active_project
+    return unless authorize_project_access!(project, write: false)
+
     msg_params = params.expect(chat_message: [ :body, :room_type, :recipient_handle, :sender_name ])
     sender_display = if current_user.present?
       "#{current_user.display_name} (#{current_user.role.titleize})"
@@ -22,13 +27,12 @@ class RightSidebarController < ApplicationController
     )
 
     saved = @message.save
-    if saved
-      project = resolve_active_project
+    if saved && project
       StudioSyncChannel.broadcast_chat_message(
         project,
         @message,
         origin_node_id: extract_client_node_id
-      ) if project
+      )
     end
 
     respond_to do |format|
@@ -49,6 +53,9 @@ class RightSidebarController < ApplicationController
 
   # POST /right_sidebar/branches — Commit new CRDT branch snapshot via Turbo Stream + StudioSyncChannel
   def commit_branch
+    project = resolve_active_project
+    return unless authorize_project_access!(project, write: true)
+
     branch_params = params.expect(crdt_branch: [ :name ])
     clean_name = branch_params[:name].to_s.strip
     slug = clean_name.parameterize.presence || "snapshot"
@@ -61,18 +68,15 @@ class RightSidebarController < ApplicationController
     )
 
     saved = @branch.save
-    if saved
-      project = resolve_active_project
-      if project
-        project.update_column(:crdt_branch_id, @branch.id)
-        StudioSyncChannel.broadcast_branch_switched(
-          project,
-          @branch,
-          origin_node_id: extract_client_node_id,
-          actor: current_user&.username.presence || "producer",
-          hlc: extract_incoming_hlc
-        )
-      end
+    if saved && project
+      project.update_column(:crdt_branch_id, @branch.id)
+      StudioSyncChannel.broadcast_branch_switched(
+        project,
+        @branch,
+        origin_node_id: extract_client_node_id,
+        actor: current_user&.username.presence || "producer",
+        hlc: extract_incoming_hlc
+      )
     end
 
     respond_to do |format|
@@ -99,21 +103,21 @@ class RightSidebarController < ApplicationController
 
   # POST /right_sidebar/branches/:id/checkout — Checkout / Merge CRDT delta vector onto DAW timeline
   def checkout_branch
+    project = resolve_active_project
+    return unless authorize_project_access!(project, write: true)
+
     @branch = CrdtBranch.find_by(id: params[:id])
     branch_label = @branch ? @branch.name : "main (master-bus-locked)"
 
-    if @branch
-      project = resolve_active_project
-      if project
-        project.update_column(:crdt_branch_id, @branch.id)
-        StudioSyncChannel.broadcast_branch_switched(
-          project,
-          @branch,
-          origin_node_id: extract_client_node_id,
-          actor: current_user&.username.presence || "producer",
-          hlc: extract_incoming_hlc
-        )
-      end
+    if @branch && project
+      project.update_column(:crdt_branch_id, @branch.id)
+      StudioSyncChannel.broadcast_branch_switched(
+        project,
+        @branch,
+        origin_node_id: extract_client_node_id,
+        actor: current_user&.username.presence || "producer",
+        hlc: extract_incoming_hlc
+      )
     end
 
     respond_to do |format|
@@ -135,6 +139,9 @@ class RightSidebarController < ApplicationController
 
   # POST /right_sidebar/refresh_telemetry — Refresh Mobile Companion Remote latency telemetry
   def refresh_telemetry
+    project = resolve_active_project
+    return unless authorize_project_access!(project, write: false)
+
     samples = [ "3.4 ms", "3.5 ms", "3.6 ms", "3.7 ms", "3.8 ms", "3.9 ms" ]
     @roundtrip_sync = samples.sample
 
@@ -152,12 +159,14 @@ class RightSidebarController < ApplicationController
 
   # POST /right_sidebar/save_note — Persist Studio Scratchpad & Patch Notes via CRDT + Broadcast
   def save_note
+    project = resolve_active_project
+    return unless authorize_project_access!(project, write: true)
+
     note_params = params.expect(studio_note: [ :content, :tuning_hz ])
     tuning_hz = note_params[:tuning_hz].presence || "440 Hz"
     content = note_params[:content].to_s
     saved_time = Time.current.utc.strftime("%H:%M:%S UTC")
 
-    project = resolve_active_project
     if project
       origin_node = extract_client_node_id
       result = CrdtSyncEngine.apply_delta!(

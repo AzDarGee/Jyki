@@ -1,9 +1,10 @@
 <%# Authenticated Studio Auth Drawer Content (Identity & Roles/ACL Tabs) %>
 <%
   producer = local_assigns[:producer] || current_user
+  project = local_assigns[:project] || @project
   auth_tab = local_assigns[:active_auth_tab].presence || "identity"
   error_text = local_assigns[:auth_error]
-  collaborators = local_assigns[:collaborators] || ProjectCollaborator.default_roster_for("proj_default")
+  collaborators = local_assigns[:collaborators] || (project ? project.collaborator_roster : ProjectCollaborator.default_roster_for("proj_default"))
 %>
 
 <%# 2B. Top 2-Tab Segmented Switcher (Identity | Roles & ACL) %>
@@ -100,7 +101,7 @@
 
   <%# 4. Tab 2 View: Roles & ACL %>
   <div data-auth-drawer-target="rolesAclTabPanel" class="<%= auth_tab == 'roles_acl' ? '' : 'hidden' %>">
-    <%= render "studio_auth/roles_acl_tab", producer: producer, collaborators: collaborators %>
+    <%= render "studio_auth/roles_acl_tab", producer: producer, project: project, collaborators: collaborators %>
   </div>
 </div>
 

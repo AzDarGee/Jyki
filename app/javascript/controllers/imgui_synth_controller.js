@@ -1,5 +1,6 @@
 // app/javascript/controllers/imgui_synth_controller.js
 import { Controller } from "@hotwired/stimulus"
+import { getJykiMasterBus } from "lib/master_audio_bus"
 
 const SAANSKARA_WORKLET_SOURCE = `
 class SaanskaraSitarProcessor extends AudioWorkletProcessor {
@@ -354,8 +355,10 @@ export default class extends Controller {
     ]
 
     async connect() {
+        this.masterBus = getJykiMasterBus()
         this.droneEnabled = true
         this.audioCtx = null
+        this.ownsAudioCtx = false
         this.workletNode = null
         this.workletReady = null
         this.octaveShift = 0
@@ -734,7 +737,13 @@ export default class extends Controller {
         osc.frequency.value = isSamDownbeat ? 1046.5 : 659.25 // High C6 on Sam (Beat 1), E5 on other beats
         gain.gain.setValueAtTime(isSamDownbeat ? 0.14 : 0.06, this.audioCtx.currentTime)
         gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + 0.045)
-        osc.connect(gain).connect(this.audioCtx.destination)
+        osc.connect(gain)
+        const bus = this.masterBus || window.JykiMasterBus
+        if (bus) {
+            bus.connectNode(gain, "studio")
+        } else {
+            gain.connect(this.audioCtx.destination)
+        }
         osc.start()
         osc.stop(this.audioCtx.currentTime + 0.05)
     }
@@ -953,7 +962,7 @@ export default class extends Controller {
         this.wasm?._synth_stop_all?.()
         this.workletNode?.port.postMessage({ type: "stop" })
 
-        if (this.audioCtx && this.audioCtx.state === "running") {
+        if (this.ownsAudioCtx && this.audioCtx && this.audioCtx.state === "running") {
             await this.audioCtx.suspend()
         }
 
@@ -1182,10 +1191,15 @@ export default class extends Controller {
 
     async ensureAudioEngine() {
         if (!this.audioCtx) {
+            this.masterBus = this.masterBus || getJykiMasterBus()
             const AudioContextClass = window.AudioContext || window.webkitAudioContext
-            this.audioCtx = window.JykiMasterBus
-                ? window.JykiMasterBus.ensureContext()
-                : new AudioContextClass({ latencyHint: "interactive", sampleRate: 48000 })
+            if (this.masterBus) {
+                this.audioCtx = this.masterBus.ensureContext()
+                this.ownsAudioCtx = false
+            } else {
+                this.audioCtx = new AudioContextClass({ latencyHint: "interactive", sampleRate: 48000 })
+                this.ownsAudioCtx = true
+            }
 
             const blob = new Blob([SAANSKARA_WORKLET_SOURCE], { type: "application/javascript" })
             const workletUrl = URL.createObjectURL(blob)
@@ -1197,8 +1211,8 @@ export default class extends Controller {
                     numberOfOutputs: 1,
                     outputChannelCount: [2]
                 })
-                if (window.JykiMasterBus) {
-                    window.JykiMasterBus.connectNode(this.workletNode)
+                if (this.masterBus) {
+                    this.masterBus.connectNode(this.workletNode, "studio")
                 } else {
                     this.workletNode.connect(this.audioCtx.destination)
                 }
@@ -1308,6 +1322,8 @@ export default class extends Controller {
         this.closeInlineInput()
         this.themeObserver?.disconnect()
         this.workletNode?.disconnect()
-        this.audioCtx?.close()
+        if (this.ownsAudioCtx) {
+            this.audioCtx?.close()
+        }
     }
 }

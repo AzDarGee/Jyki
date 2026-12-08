@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
 class ProjectsController < ApplicationController
+  include ProjectAclEnforcement
+
   before_action :set_project
 
   def show
+    return unless authorize_project_access!(@project, write: false)
+
     @tracks = @project.tracks.sort_by { |t| [ t.position, t.id ] }
     @studio_payload = StudioBootstrapper.serialize_project(@project)
     @studio_payload_json = @studio_payload.to_json
@@ -15,6 +19,8 @@ class ProjectsController < ApplicationController
   end
 
   def update
+    return unless authorize_project_access!(@project, write: true)
+
     raw_changes = project_params.to_h
     origin_node = params[:client_node_id].presence || request.headers["X-Saanskara-Node-Id"].presence || "rest_api"
     actor_handle = current_user&.username.presence || params[:actor].presence || "studio_rest"

@@ -575,7 +575,16 @@ export default class extends Controller {
 
   connectNodeToHardwareOutput(sourceNode, track) {
     if (!this.audioCtx) return
-    if (this.masterMerger && this.audioCtx.destination.channelCount >= 4) {
+    if (this.masterBus) {
+      this.masterBus.connectNode(sourceNode, "studio")
+      if (this.masterMerger && this.audioCtx.destination.channelCount >= 4 && track && (track.soloed || track.cued)) {
+        const splitter = this.audioCtx.createChannelSplitter(2)
+        sourceNode.connect(splitter)
+        // Channels 3-4 (indices 2, 3): DJ Headphone Cue Out (when soloed/cued)
+        splitter.connect(this.masterMerger, 0, 2)
+        splitter.connect(this.masterMerger, 1, 3)
+      }
+    } else if (this.masterMerger && this.audioCtx.destination.channelCount >= 4) {
       const splitter = this.audioCtx.createChannelSplitter(2)
       sourceNode.connect(splitter)
       // Channels 1-2 (indices 0, 1): Master Out
@@ -586,8 +595,6 @@ export default class extends Controller {
         splitter.connect(this.masterMerger, 0, 2)
         splitter.connect(this.masterMerger, 1, 3)
       }
-    } else if (this.masterBus) {
-      this.masterBus.connectNode(sourceNode, "studio")
     } else {
       sourceNode.connect(this.audioCtx.destination)
     }
