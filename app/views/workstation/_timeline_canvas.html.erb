@@ -120,7 +120,7 @@
          style="height: <%= tracks.size * 68 %>px;"></div>
   </div>
 
-  <%# Horizontal Scrollbar Strip for Bar Timeline Navigation (1..64+ bars) %>
+  <%# Horizontal Scrollbar Strip for Infinite Bar Timeline Navigation %>
   <div id="jaku-daw-timeline-hscroll"
        class="h-3 w-full overflow-x-auto overflow-y-hidden bg-[#0a0908] border-t border-[#1e1b18] shrink-0 z-20"
        aria-label="Timeline Horizontal Scroll">
@@ -128,5 +128,106 @@
          class="h-px pointer-events-none"
          style="width: <%= (timeline_cfg['total_bars'] || 32).to_i * 68 %>px;"></div>
   </div>
+
+  <%# Arrangement Marker Edit Modal (Native <dialog> styled in Saanskara Studio aesthetic) %>
+  <dialog id="jaku-marker-modal"
+          aria-labelledby="jaku-marker-modal-title"
+          class="jaku-studio-modal m-auto p-0 rounded-lg bg-[#0d0d0f] border border-[#3a3530] text-[#e5e2dc] shadow-2xl w-[360px] max-w-[92vw] backdrop:bg-black/60 backdrop:backdrop-blur-[2px]">
+    <form id="jaku-marker-modal-form" method="dialog" class="flex flex-col select-none">
+      <div class="px-4 py-3 border-b border-[#1f1d1b] flex items-center justify-between">
+        <div>
+          <h3 id="jaku-marker-modal-title" class="flex items-center gap-2 text-xs font-semibold text-[#f4f4f0] tracking-wide">
+            <span class="text-[#f59e0b]">⚑</span>
+            <span>Edit Arrangement Marker</span>
+          </h3>
+          <p class="text-[10px] font-mono text-[#7c7872] mt-0.5">
+            Rename, reposition, recolor, or remove this section marker
+          </p>
+        </div>
+        <button type="button"
+                data-marker-modal="close"
+                aria-label="Close Marker Modal"
+                class="w-6 h-6 rounded border border-[#262320] bg-[#141416] text-[#8e8a83] hover:text-[#f4f4f0] flex items-center justify-center cursor-pointer transition-colors text-xs">
+          ✕
+        </button>
+      </div>
+
+      <div class="p-4 flex flex-col gap-3.5">
+        <div>
+          <label for="jaku-marker-label-input" class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase mb-1.5">
+            MARKER LABEL
+          </label>
+          <input id="jaku-marker-label-input"
+                 type="text"
+                 maxlength="40"
+                 required
+                 autocomplete="off"
+                 placeholder="e.g. Intro, Verse, Drop, Bridge"
+                 data-marker-modal="label"
+                 class="w-full px-3 py-2 rounded-md bg-[#09090b] border border-[#242220] focus:border-[#d97706] focus:outline-none text-xs font-mono text-[#f4f4f0] placeholder-[#52504c]" />
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label for="jaku-marker-bar-input" class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase">
+              BAR POSITION
+            </label>
+            <span data-marker-modal="barPreview" class="text-[10px] font-mono text-[#f5a623]">1.1</span>
+          </div>
+          <input id="jaku-marker-bar-input"
+                 type="number"
+                 min="1"
+                 step="0.25"
+                 required
+                 data-marker-modal="bar"
+                 class="w-full px-3 py-2 rounded-md bg-[#09090b] border border-[#242220] focus:border-[#d97706] focus:outline-none text-xs font-mono text-[#f4f4f0]" />
+        </div>
+
+        <div>
+          <span class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase mb-1.5">
+            MARKER COLOR
+          </span>
+          <div class="flex items-center gap-2" role="radiogroup" aria-label="Marker Color" data-marker-modal="colors">
+            <% [
+              [ "#f59e0b", "Amber" ],
+              [ "#14b8a6", "Teal" ],
+              [ "#ea580c", "Saffron" ],
+              [ "#a855f7", "Violet" ],
+              [ "#38bdf8", "Cyan" ],
+              [ "#ec4899", "Magenta" ]
+            ].each do |hex, name| %>
+              <button type="button"
+                      role="radio"
+                      aria-checked="false"
+                      aria-label="<%= name %> Marker Color"
+                      data-marker-color="<%= hex %>"
+                      class="w-6 h-6 rounded-full border-2 border-transparent cursor-pointer transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f59e0b]"
+                      style="background-color: <%= hex %>;"></button>
+            <% end %>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-4 py-3 border-t border-[#1f1d1b] flex items-center justify-between gap-2">
+        <button type="button"
+                data-marker-modal="delete"
+                class="h-7 px-2.5 rounded-md bg-[#1f1212] hover:bg-[#2f1616] border border-[#5c2323] text-[#f87171] font-mono text-[11px] font-medium cursor-pointer transition-colors">
+          Delete Marker
+        </button>
+        <div class="flex items-center gap-2">
+          <button type="button"
+                  data-marker-modal="cancel"
+                  class="h-7 px-3 rounded-md bg-[#161514] hover:bg-[#1e1c1a] border border-[#2b2825] text-[#a1a1aa] hover:text-[#f4f4f0] font-mono text-[11px] cursor-pointer transition-colors">
+            Cancel
+          </button>
+          <button type="submit"
+                  data-marker-modal="save"
+                  class="h-7 px-3.5 rounded-md bg-[#d8b98a] hover:bg-[#e3c79c] text-[#0c0b0a] font-semibold text-[11px] shadow cursor-pointer transition-colors">
+            Save Marker
+          </button>
+        </div>
+      </div>
+    </form>
+  </dialog>
 </div>
 

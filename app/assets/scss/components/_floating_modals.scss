@@ -36,3 +36,27 @@
     color: theme("accent-amber");
   }
 }
+
+// Native Saanskara Studio Dialog Modals (e.g. Arrangement Marker Editor)
+dialog.jaku-studio-modal {
+  background-color: theme("bg-surface");
+  border-color: theme("border-elevated");
+  color: theme("text-secondary");
+
+  &::backdrop {
+    background-color: theme("backdrop");
+  }
+
+  input[type="text"],
+  input[type="number"] {
+    background-color: theme("bg-obsidian");
+    border-color: theme("border-subtle");
+    color: theme("text-primary");
+  }
+
+  [data-marker-color][aria-checked="true"] {
+    border-color: theme("text-primary");
+    box-shadow: 0 0 0 2px theme("bg-surface");
+    transform: scale(1.12);
+  }
+}

@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import {
+  clampZoom,
   pixelsPerBar,
   barToX,
   xToBar,
@@ -70,6 +71,10 @@ export default class extends Controller {
     this.selectedTrackId = null
     this.selectedClipIds = new Set()
     this.hoveredClipId = null
+    this.selectedMarkerId = null
+    this.hoveredMarkerId = null
+    this.hoveredMarkerDeleteId = null
+    this.editingMarkerId = null
     this.hoveredNode = null
     this.dropPreview = null
     this.marqueeRect = null
@@ -77,6 +82,8 @@ export default class extends Controller {
     this.tooltip = null
     this.interaction = null
     this.clipboardClips = []
+    this.hScrollScale = 1
+    this.zoomAnchorActive = false
 
     // Undo / Redo history stack
     this.undoStack = []
@@ -119,10 +126,12 @@ export default class extends Controller {
     this.hScrollerEl = document.getElementById("jaku-daw-timeline-hscroll")
     this.hScrollerSpacerEl = document.getElementById("jaku-daw-timeline-hscroll-spacer")
     this.clipInspectorEl = document.getElementById("jaku-daw-clip-inspector")
+    this.markerModalEl = document.getElementById("jaku-marker-modal")
 
     this.initBackends()
     this.bindEvents()
     this.bindInspectorEvents()
+    this.bindMarkerModalEvents()
     this.hydrateRemoteClipAssets()
 
     if (typeof ResizeObserver !== "undefined") {
@@ -141,6 +150,7 @@ export default class extends Controller {
     this.isReady = false
     this.unbindEvents()
     this.unbindInspectorEvents()
+    this.unbindMarkerModalEvents()
     if (this.resizeObserver) this.resizeObserver.disconnect()
     if (this.rafId) cancelAnimationFrame(this.rafId)
     if (this.persistTimer) clearTimeout(this.persistTimer)
@@ -231,6 +241,8 @@ export default class extends Controller {
   bindEvents() {
     this.boundResize = this.resizeAndRender.bind(this)
     this.boundThemeChanged = this.renderFrame.bind(this)
+    this.boundContextLost = (e) => { e.preventDefault() }
+    this.boundContextRestored = () => this.renderFrame()
     this.boundResetPlayhead = this.resetPlayhead.bind(this)
     this.boundAddTrack = this.onAddTrack.bind(this)
     this.boundRemoveTrack = this.onRemoveTrack.bind(this)
@@ -263,6 +275,8 @@ export default class extends Controller {
       this.crdtHost.addEventListener("crdt:peer-leave", this.boundCrdtPeerLeave)
     }
 
+    this.element.addEventListener("contextlost", this.boundContextLost)
+    this.element.addEventListener("contextrestored", this.boundContextRestored)
     this.element.addEventListener("daw-timeline:reset-playhead", this.boundResetPlayhead)
     this.element.addEventListener("daw-timeline:add-track", this.boundAddTrack)
     this.element.addEventListener("daw-timeline:remove-track", this.boundRemoveTrack)
@@ -294,6 +308,8 @@ export default class extends Controller {
       this.crdtHost.removeEventListener("crdt:peer-leave", this.boundCrdtPeerLeave)
     }
 
+    this.element.removeEventListener("contextlost", this.boundContextLost)
+    this.element.removeEventListener("contextrestored", this.boundContextRestored)
     this.element.removeEventListener("daw-timeline:reset-playhead", this.boundResetPlayhead)
     this.element.removeEventListener("daw-timeline:add-track", this.boundAddTrack)
     this.element.removeEventListener("daw-timeline:remove-track", this.boundRemoveTrack)
@@ -349,16 +365,176 @@ export default class extends Controller {
     this.clipInspectorEl.removeEventListener("input", this.boundInspectorInput)
   }
 
+  bindMarkerModalEvents() {
+    if (!this.markerModalEl) return
+    this.markerModalForm = this.markerModalEl.querySelector("#jaku-marker-modal-form")
+    this.markerModalLabelInput = this.markerModalEl.querySelector("[data-marker-modal='label']")
+    this.markerModalBarInput = this.markerModalEl.querySelector("[data-marker-modal='bar']")
+    this.markerModalBarPreview = this.markerModalEl.querySelector("[data-marker-modal='barPreview']")
+    this.markerModalColorButtons = Array.from(this.markerModalEl.querySelectorAll("[data-marker-color]"))
+    this.markerModalSelectedColor = MARKER_PALETTE[0]
+
+    this.boundMarkerModalClick = (event) => {
+      // Backdrop click closes dialog cleanly
+      if (event.target === this.markerModalEl) {
+        this.closeMarkerModal()
+        return
+      }
+      const colorBtn = event.target.closest("[data-marker-color]")
+      if (colorBtn) {
+        this.setMarkerModalColor(colorBtn.dataset.markerColor)
+        return
+      }
+      const actionBtn = event.target.closest("[data-marker-modal]")
+      if (!actionBtn) return
+      const action = actionBtn.dataset.markerModal
+      if (action === "close" || action === "cancel") {
+        this.closeMarkerModal()
+      } else if (action === "delete") {
+        if (this.editingMarkerId) {
+          this.deleteMarkerById(this.editingMarkerId)
+        }
+        this.closeMarkerModal()
+      }
+    }
+
+    this.boundMarkerModalBarInput = () => {
+      if (!this.markerModalBarInput || !this.markerModalBarPreview) return
+      const barVal = Math.max(1.0, Number(this.markerModalBarInput.value) || 1.0)
+      this.markerModalBarPreview.textContent = formatBarBeat(barVal, this.beatsPerBar)
+    }
+
+    this.boundMarkerModalSubmit = (event) => {
+      event.preventDefault()
+      const idx = this.markers.findIndex((m) => m.id === this.editingMarkerId)
+      if (idx === -1) {
+        this.closeMarkerModal()
+        return
+      }
+      const rawLabel = (this.markerModalLabelInput?.value || "").trim()
+      const nextLabel = (rawLabel || this.markers[idx].label || "Marker").slice(0, 40)
+      const rawBar = Number(this.markerModalBarInput?.value)
+      const nextBar = Number.isFinite(rawBar) && rawBar >= 1.0 ? Number(rawBar.toFixed(4)) : this.markers[idx].bar
+      const nextColor = this.markerModalSelectedColor || this.markers[idx].color || MARKER_PALETTE[0]
+
+      this.pushUndoSnapshot()
+      this.markers[idx].label = nextLabel
+      this.markers[idx].bar = nextBar
+      this.markers[idx].color = nextColor
+      this.markers.sort((a, b) => a.bar - b.bar)
+      this.selectedMarkerId = this.markers.find((m) => m.id === this.editingMarkerId)?.id || null
+      this.ensureHorizonForBar(nextBar)
+      this.setPlayheadBar(nextBar)
+      this.closeMarkerModal()
+      this.schedulePersist()
+    }
+
+    this.boundMarkerModalClose = () => {
+      this.editingMarkerId = null
+    }
+
+    this.markerModalEl.addEventListener("click", this.boundMarkerModalClick)
+    this.markerModalEl.addEventListener("close", this.boundMarkerModalClose)
+    this.markerModalBarInput?.addEventListener("input", this.boundMarkerModalBarInput)
+    this.markerModalForm?.addEventListener("submit", this.boundMarkerModalSubmit)
+  }
+
+  unbindMarkerModalEvents() {
+    if (!this.markerModalEl) return
+    this.markerModalEl.removeEventListener("click", this.boundMarkerModalClick)
+    this.markerModalEl.removeEventListener("close", this.boundMarkerModalClose)
+    this.markerModalBarInput?.removeEventListener("input", this.boundMarkerModalBarInput)
+    this.markerModalForm?.removeEventListener("submit", this.boundMarkerModalSubmit)
+  }
+
+  setMarkerModalColor(hex) {
+    this.markerModalSelectedColor = hex || MARKER_PALETTE[0]
+    ;(this.markerModalColorButtons || []).forEach((btn) => {
+      const active = (btn.dataset.markerColor || "").toLowerCase() === this.markerModalSelectedColor.toLowerCase()
+      btn.setAttribute("aria-checked", active ? "true" : "false")
+    })
+  }
+
+  openMarkerModal(marker) {
+    if (!marker || !this.markerModalEl) return
+    this.editingMarkerId = marker.id
+    this.selectedMarkerId = marker.id
+    this.selectedClipIds.clear()
+    this.updateClipInspector()
+
+    if (this.markerModalLabelInput) this.markerModalLabelInput.value = marker.label || ""
+    if (this.markerModalBarInput) this.markerModalBarInput.value = String(Number(marker.bar || 1.0))
+    if (this.markerModalBarPreview) this.markerModalBarPreview.textContent = formatBarBeat(marker.bar || 1.0, this.beatsPerBar)
+    this.setMarkerModalColor(marker.color || MARKER_PALETTE[0])
+
+    if (!this.markerModalEl.open) {
+      if (typeof this.markerModalEl.showModal === "function") {
+        this.markerModalEl.showModal()
+      } else {
+        this.markerModalEl.setAttribute("open", "")
+      }
+    }
+    this.renderFrame()
+    requestAnimationFrame(() => {
+      this.markerModalLabelInput?.focus()
+      this.markerModalLabelInput?.select()
+    })
+  }
+
+  closeMarkerModal() {
+    this.editingMarkerId = null
+    if (!this.markerModalEl) return
+    if (this.markerModalEl.open) {
+      if (typeof this.markerModalEl.close === "function") {
+        this.markerModalEl.close()
+      } else {
+        this.markerModalEl.removeAttribute("open")
+      }
+    }
+  }
+
+  deleteMarkerByIndex(index) {
+    if (typeof index !== "number" || index < 0 || index >= this.markers.length) return false
+    const removed = this.markers[index]
+    this.pushUndoSnapshot()
+    this.markers.splice(index, 1)
+    if (removed && this.selectedMarkerId === removed.id) this.selectedMarkerId = null
+    if (removed && this.hoveredMarkerId === removed.id) this.hoveredMarkerId = null
+    if (removed && this.hoveredMarkerDeleteId === removed.id) this.hoveredMarkerDeleteId = null
+    this.renderFrame()
+    this.schedulePersist()
+    return true
+  }
+
+  deleteMarkerById(markerId) {
+    if (!markerId) return false
+    const idx = this.markers.findIndex((m) => m.id === markerId)
+    if (idx === -1) return false
+    return this.deleteMarkerByIndex(idx)
+  }
+
   // Stimulus Value Observers
   rendererValueChanged() {
     if (!this.isReady) return
+    this.resizeSurfaces()
     this.syncBackendSurfaceVisibility()
     this.emitRendererStatus()
+    this.emitPlayheadPosition()
     this.renderFrame()
   }
 
-  zoomValueChanged() {
+  zoomValueChanged(value, previousValue) {
     if (!this.isReady) return
+    const nextZoom = clampZoom(value)
+    if (!this.zoomAnchorActive && previousValue && Number.isFinite(previousValue) && previousValue > 0 && Math.abs(previousValue - nextZoom) > 1e-6) {
+      const { width } = this.viewportSize()
+      const playheadX = barToX(this.playheadBar, previousValue, this.scrollX)
+      const anchorX = playheadX >= 0 && playheadX <= width ? playheadX : width * 0.5
+      const anchorBar = xToBar(anchorX, previousValue, this.scrollX)
+      const nextScrollX = Math.max(0, (anchorBar - 1.0) * pixelsPerBar(nextZoom) - anchorX)
+      this.scrollX = nextScrollX
+    }
+    this.ensureHorizonForScroll(this.scrollX)
     this.syncScrollerGeometry()
     this.emitPlayheadPosition()
     this.renderFrame()
@@ -528,12 +704,31 @@ export default class extends Controller {
     }
   }
 
-  ensureTotalBarsForClip(clip) {
-    const endBar = Math.ceil(clip.startBar + clip.lengthBars) + 4
-    if (endBar > this.totalBars) {
-      this.totalBars = Math.min(256, endBar)
+  ensureHorizonForBar(targetBar) {
+    const safeBar = Math.max(1, Number(targetBar) || 1)
+    const { width } = this.viewportSize()
+    const ppb = pixelsPerBar(this.zoomValue)
+    const visibleBars = width / Math.max(0.0001, ppb)
+    const bufferBars = Math.max(16, Math.ceil(visibleBars * 0.5))
+    const needed = Math.ceil(safeBar + bufferBars)
+    if (needed > this.totalBars) {
+      this.totalBars = needed
       this.syncScrollerGeometry()
     }
+  }
+
+  ensureHorizonForScroll(scrollX = this.scrollX) {
+    const { width } = this.viewportSize()
+    const ppb = pixelsPerBar(this.zoomValue)
+    const visibleBars = width / Math.max(0.0001, ppb)
+    const rightBar = xToBar(width, this.zoomValue, scrollX)
+    if (rightBar > this.totalBars - Math.max(8, visibleBars * 0.25)) {
+      this.totalBars = Math.max(this.totalBars, Math.ceil(rightBar + Math.max(16, visibleBars * 0.5)))
+    }
+  }
+
+  ensureTotalBarsForClip(clip) {
+    this.ensureHorizonForBar(clip.startBar + clip.lengthBars)
   }
 
   // Geometry & Scrolling
@@ -579,18 +774,22 @@ export default class extends Controller {
   }
 
   syncScrollerGeometry() {
+    this.ensureHorizonForScroll(this.scrollX || 0)
     const contentH = this.tracks.length * this.laneHeight
-    const contentW = Math.ceil(this.totalBars * pixelsPerBar(this.zoomValue))
+    const rawContentW = Math.ceil(this.totalBars * pixelsPerBar(this.zoomValue))
+    const maxDomW = 1000000
+    this.hScrollScale = rawContentW > maxDomW ? rawContentW / maxDomW : 1
+    const spacerW = Math.max(1, Math.round(rawContentW / this.hScrollScale))
 
     if (this.vScrollerSpacerEl) {
       this.vScrollerSpacerEl.style.height = `${contentH}px`
     }
     if (this.hScrollerSpacerEl) {
-      this.hScrollerSpacerEl.style.width = `${contentW}px`
+      this.hScrollerSpacerEl.style.width = `${spacerW}px`
     }
 
     const clampedY = Math.max(0, Math.min(this.maxScrollY(), this.scrollY || 0))
-    const clampedX = Math.max(0, Math.min(this.maxScrollX(), this.scrollX || 0))
+    const clampedX = Math.max(0, this.scrollX || 0)
     this.scrollY = clampedY
     this.scrollX = clampedX
 
@@ -599,9 +798,10 @@ export default class extends Controller {
       this.vScrollerEl.scrollTop = clampedY
       this.syncingVScroller = false
     }
-    if (this.hScrollerEl && Math.abs(this.hScrollerEl.scrollLeft - clampedX) > 0.5) {
+    const domScrollLeft = clampedX / this.hScrollScale
+    if (this.hScrollerEl && Math.abs(this.hScrollerEl.scrollLeft - domScrollLeft) > 0.5) {
       this.syncingHScroller = true
-      this.hScrollerEl.scrollLeft = clampedX
+      this.hScrollerEl.scrollLeft = domScrollLeft
       this.syncingHScroller = false
     }
   }
@@ -626,14 +826,21 @@ export default class extends Controller {
   }
 
   setScrollX(nextScrollX, { syncScroller = true } = {}) {
-    const clamped = Math.max(0, Math.min(this.maxScrollX(), nextScrollX || 0))
+    const clamped = Math.max(0, Number(nextScrollX) || 0)
     const changed = Math.abs(clamped - (this.scrollX || 0)) > 0.25
     this.scrollX = clamped
 
-    if (syncScroller && this.hScrollerEl && Math.abs(this.hScrollerEl.scrollLeft - clamped) > 0.5) {
-      this.syncingHScroller = true
-      this.hScrollerEl.scrollLeft = clamped
-      this.syncingHScroller = false
+    const prevTotalBars = this.totalBars
+    this.ensureHorizonForScroll(clamped)
+    if (this.totalBars !== prevTotalBars) {
+      this.syncScrollerGeometry()
+    } else if (syncScroller && this.hScrollerEl) {
+      const domScrollLeft = clamped / (this.hScrollScale || 1)
+      if (Math.abs(this.hScrollerEl.scrollLeft - domScrollLeft) > 0.5) {
+        this.syncingHScroller = true
+        this.hScrollerEl.scrollLeft = domScrollLeft
+        this.syncingHScroller = false
+      }
     }
 
     if (changed) {
@@ -654,7 +861,15 @@ export default class extends Controller {
 
   onHScrollerScroll() {
     if (this.syncingHScroller || !this.hScrollerEl) return
-    this.setScrollX(this.hScrollerEl.scrollLeft, { syncScroller: false })
+    const nextX = this.hScrollerEl.scrollLeft * (this.hScrollScale || 1)
+    const nearRightEdge = this.hScrollerEl.scrollLeft + this.hScrollerEl.clientWidth >= this.hScrollerEl.scrollWidth - 24
+    if (nearRightEdge) {
+      const { width } = this.viewportSize()
+      const visibleBars = width / Math.max(0.0001, pixelsPerBar(this.zoomValue))
+      this.totalBars += Math.max(16, Math.ceil(visibleBars * 0.75))
+      this.syncScrollerGeometry()
+    }
+    this.setScrollX(nextX, { syncScroller: false })
   }
 
   // Main Playback & Render Loop
@@ -671,8 +886,8 @@ export default class extends Controller {
 
         if (this.loopEnabled && this.loopEndBar > this.loopStartBar && this.playheadBar >= this.loopEndBar) {
           this.playheadBar = this.loopStartBar + ((this.playheadBar - this.loopEndBar) % (this.loopEndBar - this.loopStartBar))
-        } else if (this.playheadBar > this.totalBars + 1) {
-          this.playheadBar = 1.0
+        } else {
+          this.ensureHorizonForBar(this.playheadBar)
         }
 
         if (this.followPlayhead) {
@@ -718,8 +933,9 @@ export default class extends Controller {
   }
 
   setPlayheadBar(nextBar, { autoScroll = false } = {}) {
-    const clamped = Math.max(1.0, Math.min(this.totalBars + 1, Number(nextBar) || 1.0))
+    const clamped = Math.max(1.0, Number(nextBar) || 1.0)
     this.playheadBar = Number(clamped.toFixed(4))
+    this.ensureHorizonForBar(this.playheadBar)
     if (autoScroll) this.ensurePlayheadVisible()
     this.emitPlayheadPosition()
     this.renderFrame()
@@ -728,7 +944,7 @@ export default class extends Controller {
   emitPlayheadPosition() {
     const { width } = this.viewportSize()
     const rawX = barToX(this.playheadBar, this.zoomValue, this.scrollX)
-    const x = Math.round(rawX)
+    const x = Number(rawX.toFixed(2))
     const visible = rawX >= -4 && rawX <= width + 4
     const barBeat = formatBarBeat(this.playheadBar, this.beatsPerBar)
     const detailedPos = formatDetailedPosition(this.playheadBar, this.beatsPerBar)
@@ -758,7 +974,9 @@ export default class extends Controller {
       loopStartBar: this.loopStartBar,
       loopEndBar: this.loopEndBar,
       markers: this.markers,
-      selectedClipIds: this.selectedClipIds
+      selectedClipIds: this.selectedClipIds,
+      hoveredMarkerId: this.hoveredMarkerId,
+      selectedMarkerId: this.selectedMarkerId
     }
   }
 
@@ -793,26 +1011,45 @@ export default class extends Controller {
 
     // 1. Loop Brace Resize / Move in Top Ruler
     if (hit.kind === "loop-start" || hit.kind === "loop-end" || hit.kind === "loop-body") {
-      this.pushUndoSnapshot()
+      this.selectedMarkerId = null
       this.interaction = {
         type: hit.kind,
         startBar: rawBar,
+        clickRawBar: Number(rawBar.toFixed(4)),
+        startClientX: event.clientX,
+        startClientY: event.clientY,
         origLoopStart: this.loopStartBar,
-        origLoopEnd: this.loopEndBar
+        origLoopEnd: this.loopEndBar,
+        moved: false
       }
       return
     }
 
-    // 2. Arrangement Marker Flag Click -> Jump Cursor & Allow Dragging Marker
+    // 2A. Arrangement Marker Inline Delete Button Click
+    if (hit.kind === "marker-delete") {
+      this.deleteMarkerByIndex(hit.markerIndex)
+      return
+    }
+
+    // 2B. Arrangement Marker Flag Click -> Select, Jump Cursor & Allow Dragging Marker
     if (hit.kind === "marker") {
+      this.selectedMarkerId = hit.marker.id
+      this.selectedClipIds.clear()
+      this.updateClipInspector()
       this.setPlayheadBar(hit.marker.bar)
       this.interaction = {
         type: "marker-drag",
         markerIndex: hit.markerIndex,
+        markerId: hit.marker.id,
         origBar: hit.marker.bar,
         moved: false
       }
       return
+    }
+
+    // Clear selected marker when interacting anywhere else
+    if (this.selectedMarkerId !== null) {
+      this.selectedMarkerId = null
     }
 
     // 3. Top Ruler -> Free Continuous Cursor Scrubbing
@@ -821,6 +1058,10 @@ export default class extends Controller {
         ? snapBar(rawBar, { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
         : Number(rawBar.toFixed(4))
       this.setPlayheadBar(targetBar)
+      this.emitTimelineTelemetry({
+        cursor_bar: this.playheadBar,
+        transport: { playhead_bar: this.playheadBar }
+      })
       this.interaction = { type: "scrub-cursor" }
       this.tooltip = {
         x,
@@ -836,13 +1077,16 @@ export default class extends Controller {
       this.selectedTrackId = hit.track.id
     }
 
-    // 4. Automation Node Drag
+    // 4. Automation Node Drag (pure click without drag still places cursor bar there!)
     if (hit.kind === "automation-node") {
-      this.pushUndoSnapshot()
       this.interaction = {
         type: "automation-node",
         trackIndex: hit.trackIndex,
-        nodeIndex: hit.nodeIndex
+        nodeIndex: hit.nodeIndex,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        clickRawBar: Number(rawBar.toFixed(4)),
+        moved: false
       }
       this.element.style.cursor = "grabbing"
       return
@@ -862,44 +1106,53 @@ export default class extends Controller {
       return
     }
 
-    // 6. Clip Fade-In / Fade-Out Drag
+    // 6. Clip Fade-In / Fade-Out Drag (pure click selects & moves cursor bar there)
     if (hit.kind === "clip-fade-in" || hit.kind === "clip-fade-out") {
       this.selectSingleClip(hit.clip.id)
-      this.pushUndoSnapshot()
       this.interaction = {
         type: hit.kind,
         trackIndex: hit.trackIndex,
         clip: hit.clip,
         origFadeIn: hit.clip.fadeInBars || 0,
-        origFadeOut: hit.clip.fadeOutBars || 0
+        origFadeOut: hit.clip.fadeOutBars || 0,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        clickRawBar: Number(rawBar.toFixed(4)),
+        moved: false
       }
+      this.renderFrame()
       return
     }
 
-    // 7. Clip Edge Trim Left / Right
+    // 7. Clip Edge Trim Left / Right (pure click selects & moves cursor bar there)
     if (hit.kind === "clip-trim-left" || hit.kind === "clip-trim-right") {
       this.selectSingleClip(hit.clip.id)
-      this.pushUndoSnapshot()
       this.interaction = {
         type: hit.kind,
         trackIndex: hit.trackIndex,
         clip: hit.clip,
         origStartBar: hit.clip.startBar,
         origLengthBars: hit.clip.lengthBars,
-        origSourceOffset: hit.clip.sourceOffsetBars || 0
+        origSourceOffset: hit.clip.sourceOffsetBars || 0,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        clickRawBar: Number(rawBar.toFixed(4)),
+        moved: false
       }
+      this.renderFrame()
       return
     }
 
-    // 8. Clip Body Selection & Move (Horizontal + Cross-Track Dragging!)
+    // 8. Clip Body Selection & Move (click moves cursor bar exactly there; drag moves selected clip(s)!)
     if (hit.kind === "clip-body") {
+      const wasAlreadySelected = this.selectedClipIds.has(hit.clip.id)
       if (event.shiftKey) {
-        if (this.selectedClipIds.has(hit.clip.id)) {
+        if (wasAlreadySelected) {
           this.selectedClipIds.delete(hit.clip.id)
         } else {
           this.selectedClipIds.add(hit.clip.id)
         }
-      } else if (!this.selectedClipIds.has(hit.clip.id)) {
+      } else if (!wasAlreadySelected) {
         this.selectedClipIds.clear()
         this.selectedClipIds.add(hit.clip.id)
       }
@@ -927,6 +1180,8 @@ export default class extends Controller {
         pointerOffsetBar: rawBar - hit.clip.startBar,
         startClientX: event.clientX,
         startClientY: event.clientY,
+        clickRawBar: Number(rawBar.toFixed(4)),
+        narrowOnClick: !event.shiftKey && wasAlreadySelected && this.selectedClipIds.size > 1,
         movingClips,
         snapshotTaken: false
       }
@@ -976,23 +1231,18 @@ export default class extends Controller {
       return
     }
 
-    // 10. Shift-Drag on Empty Lane -> Marquee Multi-Selection Box
-    if (event.shiftKey) {
-      this.marqueeRect = { x1: x, y1: y, x2: x, y2: y }
-      this.interaction = { type: "marquee" }
-      this.renderFrame()
-      return
-    }
-
-    // 11. Empty Lane Click/Drag -> Deselect Clips & Freely Move/Scrub Cursor!
-    this.selectedClipIds.clear()
-    this.updateClipInspector()
-    this.setPlayheadBar(Number(rawBar.toFixed(4)))
-    this.interaction = { type: "scrub-cursor" }
-    this.tooltip = {
-      x,
-      y,
-      text: `CURSOR ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+    // 10. Empty Lane / Timeline Area -> Click moves cursor bar exactly there; Drag marquee-selects clips!
+    this.interaction = {
+      type: "lane-press",
+      startX: x,
+      startY: y,
+      startContentX: x + this.scrollX,
+      startContentY: y + this.scrollY,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startBar: Number(rawBar.toFixed(4)),
+      shiftKey: event.shiftKey,
+      prevSelection: new Set(this.selectedClipIds)
     }
     this.renderFrame()
   }
@@ -1002,6 +1252,14 @@ export default class extends Controller {
     const { x, y } = this.pointerCoords(event)
     const hit = hitTestTimeline(x, y, this.buildHitState())
     let needsRender = false
+
+    const nextHoverMarkerId = (hit.kind === "marker" || hit.kind === "marker-delete") ? hit.marker.id : null
+    const nextHoverMarkerDeleteId = hit.kind === "marker-delete" ? hit.marker.id : null
+    if (nextHoverMarkerId !== this.hoveredMarkerId || nextHoverMarkerDeleteId !== this.hoveredMarkerDeleteId) {
+      this.hoveredMarkerId = nextHoverMarkerId
+      this.hoveredMarkerDeleteId = nextHoverMarkerDeleteId
+      needsRender = true
+    }
 
     const nextHoverNode = hit.kind === "automation-node"
       ? { trackIndex: hit.trackIndex, nodeIndex: hit.nodeIndex }
@@ -1038,7 +1296,9 @@ export default class extends Controller {
     }
 
     // Dynamic tactile cursor feedback
-    if (hit.kind === "loop-start" || hit.kind === "loop-end" || hit.kind === "clip-trim-left" || hit.kind === "clip-trim-right" || hit.kind === "clip-fade-in" || hit.kind === "clip-fade-out") {
+    if (hit.kind === "marker-delete") {
+      this.element.style.cursor = "pointer"
+    } else if (hit.kind === "loop-start" || hit.kind === "loop-end" || hit.kind === "clip-trim-left" || hit.kind === "clip-trim-right" || hit.kind === "clip-fade-in" || hit.kind === "clip-fade-out") {
       this.element.style.cursor = "ew-resize"
     } else if (hit.kind === "automation-node" || hit.kind === "loop-body" || hit.kind === "marker") {
       this.element.style.cursor = "grab"
@@ -1082,11 +1342,11 @@ export default class extends Controller {
     }
 
     if (op.type === "scrub-cursor") {
-      // Smooth edge auto-scroll when scrubbing past viewport edges
+      // Smooth edge auto-scroll when scrubbing past viewport edges (infinite right scroll!)
       if (x > width - 24) {
-        this.setScrollX(this.scrollX + 14)
+        this.setScrollX(this.scrollX + Math.max(14, (x - (width - 24)) * 0.45))
       } else if (x < 20 && this.scrollX > 0) {
-        this.setScrollX(this.scrollX - 14)
+        this.setScrollX(this.scrollX - Math.max(14, (20 - x) * 0.45))
       }
       const nextBar = event.shiftKey
         ? snapBar(xToBar(x, this.zoomValue, this.scrollX), { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
@@ -1106,6 +1366,11 @@ export default class extends Controller {
     }
 
     if (op.type === "loop-start") {
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
       const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
       this.loopStartBar = Math.max(1.0, Math.min(this.loopEndBar - 0.25, snapped))
       this.tooltip = { x, y: this.rulerHeight + 18, text: `LOOP ${formatBarBeat(this.loopStartBar, this.beatsPerBar)} → ${formatBarBeat(this.loopEndBar, this.beatsPerBar)}` }
@@ -1114,19 +1379,31 @@ export default class extends Controller {
     }
 
     if (op.type === "loop-end") {
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
       const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
-      this.loopEndBar = Math.max(this.loopStartBar + 0.25, Math.min(this.totalBars + 1, snapped))
+      this.loopEndBar = Math.max(this.loopStartBar + 0.25, snapped)
+      this.ensureHorizonForBar(this.loopEndBar)
       this.tooltip = { x, y: this.rulerHeight + 18, text: `LOOP ${formatBarBeat(this.loopStartBar, this.beatsPerBar)} → ${formatBarBeat(this.loopEndBar, this.beatsPerBar)}` }
       this.renderFrame()
       return
     }
 
     if (op.type === "loop-body") {
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
       const span = op.origLoopEnd - op.origLoopStart
       const delta = rawBar - op.startBar
       const snappedStart = snapBar(op.origLoopStart + delta, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
-      this.loopStartBar = Math.max(1.0, Math.min(this.totalBars + 1 - span, snappedStart))
+      this.loopStartBar = Math.max(1.0, snappedStart)
       this.loopEndBar = Number((this.loopStartBar + span).toFixed(4))
+      this.ensureHorizonForBar(this.loopEndBar)
       this.tooltip = { x, y: this.rulerHeight + 18, text: `LOOP ${formatBarBeat(this.loopStartBar, this.beatsPerBar)} → ${formatBarBeat(this.loopEndBar, this.beatsPerBar)}` }
       this.renderFrame()
       return
@@ -1135,13 +1412,20 @@ export default class extends Controller {
     if (op.type === "marker-drag") {
       const m = this.markers[op.markerIndex]
       if (!m) return
-      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      if (x > width - 24) {
+        this.setScrollX(this.scrollX + 14)
+      } else if (x < 20 && this.scrollX > 0) {
+        this.setScrollX(this.scrollX - 14)
+      }
+      const dragBar = xToBar(x, this.zoomValue, this.scrollX)
+      const snapped = snapBar(dragBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
       if (Math.abs(snapped - m.bar) > 0.001) {
         if (!op.moved) {
           this.pushUndoSnapshot()
           op.moved = true
         }
         m.bar = snapped
+        this.ensureHorizonForBar(snapped)
         this.setPlayheadBar(snapped)
         this.tooltip = { x, y: this.rulerHeight + 18, text: `MARKER "${m.label}" @ ${formatBarBeat(m.bar, this.beatsPerBar)}` }
         this.renderFrame()
@@ -1150,6 +1434,11 @@ export default class extends Controller {
     }
 
     if (op.type === "automation-node") {
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
       const track = this.tracks[op.trackIndex]
       if (!track) return
       const node = track.automation[op.nodeIndex]
@@ -1160,17 +1449,23 @@ export default class extends Controller {
       const normY = 1.0 - Math.max(0.02, Math.min(0.98, (y - (laneTop + padTop)) / usableH))
 
       const minBar = op.nodeIndex > 0 ? track.automation[op.nodeIndex - 1].bar + 0.08 : 1.0
-      const maxBar = op.nodeIndex < track.automation.length - 1 ? track.automation[op.nodeIndex + 1].bar - 0.08 : this.totalBars
+      const maxBar = op.nodeIndex < track.automation.length - 1 ? track.automation[op.nodeIndex + 1].bar - 0.08 : Infinity
       const snappedBar = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
 
       node.bar = Math.max(minBar, Math.min(maxBar, snappedBar))
       node.value = Number(normY.toFixed(4))
+      this.ensureHorizonForBar(node.bar)
       this.tooltip = { x, y, text: `AUTO ${Math.round(node.value * 100)}% @ ${formatBarBeat(node.bar, this.beatsPerBar)}` }
       this.renderFrame()
       return
     }
 
     if (op.type === "clip-fade-in") {
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
       const maxFade = op.clip.lengthBars * 0.5
       const nextFade = Math.max(0, Math.min(maxFade, rawBar - op.clip.startBar))
       op.clip.fadeInBars = Number(nextFade.toFixed(4))
@@ -1180,6 +1475,11 @@ export default class extends Controller {
     }
 
     if (op.type === "clip-fade-out") {
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
       const maxFade = op.clip.lengthBars * 0.5
       const endBar = op.clip.startBar + op.clip.lengthBars
       const nextFade = Math.max(0, Math.min(maxFade, endBar - rawBar))
@@ -1190,6 +1490,11 @@ export default class extends Controller {
     }
 
     if (op.type === "clip-trim-left") {
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
       const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, playheadBar: this.playheadBar, magneticPx: 10, ppb }).bar
       const origEnd = op.origStartBar + op.origLengthBars
       const clampedStart = Math.max(1.0, Math.min(origEnd - 0.125, snapped))
@@ -1207,7 +1512,14 @@ export default class extends Controller {
     }
 
     if (op.type === "clip-trim-right") {
-      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, playheadBar: this.playheadBar, magneticPx: 10, ppb }).bar
+      if (!op.moved && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) return
+      if (!op.moved) {
+        this.pushUndoSnapshot()
+        op.moved = true
+      }
+      if (x > width - 24) this.setScrollX(this.scrollX + 14)
+      const trimBar = xToBar(x, this.zoomValue, this.scrollX)
+      const snapped = snapBar(trimBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, playheadBar: this.playheadBar, magneticPx: 10, ppb }).bar
       const nextLen = Math.max(0.125, snapped - op.origStartBar)
       op.clip.lengthBars = Number(nextLen.toFixed(4))
       op.clip.fadeInBars = Math.min(op.clip.fadeInBars || 0, op.clip.lengthBars * 0.5)
@@ -1221,7 +1533,7 @@ export default class extends Controller {
     }
 
     if (op.type === "clip-move") {
-      if (!op.snapshotTaken && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 3) {
+      if (!op.snapshotTaken && Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 4) {
         return
       }
       if (!op.snapshotTaken) {
@@ -1230,7 +1542,14 @@ export default class extends Controller {
         this.element.style.cursor = "grabbing"
       }
 
-      const desiredAnchorStart = Math.max(1.0, rawBar - op.pointerOffsetBar)
+      if (x > width - 24) {
+        this.setScrollX(this.scrollX + Math.max(14, (x - (width - 24)) * 0.45))
+      } else if (x < 20 && this.scrollX > 0) {
+        this.setScrollX(this.scrollX - Math.max(14, (20 - x) * 0.45))
+      }
+
+      const dragRawBar = xToBar(x, this.zoomValue, this.scrollX)
+      const desiredAnchorStart = Math.max(1.0, dragRawBar - op.pointerOffsetBar)
       const snapped = snapBar(desiredAnchorStart, {
         snapEnabled: this.snapEnabled,
         gridStepBars: this.gridStepBars,
@@ -1292,7 +1611,9 @@ export default class extends Controller {
     }
 
     if (op.type === "draw-clip") {
-      const snapped = snapBar(rawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
+      if (x > width - 24) this.setScrollX(this.scrollX + 14)
+      const drawBar = xToBar(x, this.zoomValue, this.scrollX)
+      const snapped = snapBar(drawBar, { snapEnabled: this.snapEnabled, gridStepBars: this.gridStepBars, bypassSnap: event.altKey, ppb }).bar
       const start = Math.min(op.anchorBar, snapped)
       const end = Math.max(op.anchorBar + Math.max(0.25, this.gridStepBars), snapped)
       op.clip.startBar = Math.max(1.0, Number(start.toFixed(4)))
@@ -1304,10 +1625,38 @@ export default class extends Controller {
       return
     }
 
+    if (op.type === "lane-press") {
+      if (Math.hypot(event.clientX - op.startClientX, event.clientY - op.startClientY) < 4) {
+        return
+      }
+      op.type = "marquee"
+      this.marqueeRect = {
+        x1: op.startContentX - this.scrollX,
+        y1: op.startContentY - this.scrollY,
+        x2: x,
+        y2: y
+      }
+    }
+
     if (op.type === "marquee" && this.marqueeRect) {
-      this.marqueeRect.x2 = x
-      this.marqueeRect.y2 = y
-      this.selectClipsInsideMarquee(this.marqueeRect)
+      if (x > width - 24) {
+        this.setScrollX(this.scrollX + Math.max(14, (x - (width - 24)) * 0.45))
+      } else if (x < 20 && this.scrollX > 0) {
+        this.setScrollX(this.scrollX - Math.max(14, (20 - x) * 0.45))
+      }
+      this.marqueeRect = {
+        x1: op.startContentX - this.scrollX,
+        y1: op.startContentY - this.scrollY,
+        x2: x,
+        y2: y
+      }
+      this.selectClipsInsideMarquee(this.marqueeRect, op.shiftKey ? op.prevSelection : null)
+      const count = this.selectedClipIds.size
+      this.tooltip = {
+        x,
+        y: Math.max(this.rulerHeight + 18, y),
+        text: count > 0 ? `SELECTED ${count} CLIP${count === 1 ? "" : "S"}` : "DRAG TO SELECT CLIPS"
+      }
       this.updateClipInspector()
       this.renderFrame()
     }
@@ -1321,16 +1670,57 @@ export default class extends Controller {
     this.tooltip = null
     this.element.style.cursor = "crosshair"
 
-    const mutatedTypes = [
+    // Pure click on empty lane / below tracks -> move cursor bar EXACTLY there & clear selection
+    if (op.type === "lane-press") {
+      if (!op.shiftKey) {
+        this.selectedClipIds.clear()
+        this.updateClipInspector()
+      }
+      this.setPlayheadBar(op.startBar)
+      this.emitTimelineTelemetry({
+        cursor_bar: this.playheadBar,
+        transport: { playhead_bar: this.playheadBar }
+      })
+      return
+    }
+
+    // Pure click on clip body (without dragging) -> move cursor bar EXACTLY there while keeping clip selected!
+    if (op.type === "clip-move" && !op.snapshotTaken) {
+      if (op.narrowOnClick && op.anchorClip) {
+        this.selectSingleClip(op.anchorClip.id)
+      }
+      this.setPlayheadBar(op.clickRawBar)
+      this.emitTimelineTelemetry({
+        cursor_bar: this.playheadBar,
+        transport: { playhead_bar: this.playheadBar }
+      })
+      return
+    }
+
+    // Pure click on clip edge, fade handle, automation node, or loop body (without dragging) -> place cursor bar there!
+    const clickCursorFallbackTypes = [
       "loop-start", "loop-end", "loop-body",
       "automation-node", "clip-fade-in", "clip-fade-out",
-      "clip-trim-left", "clip-trim-right", "draw-clip"
+      "clip-trim-left", "clip-trim-right"
     ]
+    if (clickCursorFallbackTypes.includes(op.type) && !op.moved) {
+      this.setPlayheadBar(op.clickRawBar)
+      this.emitTimelineTelemetry({
+        cursor_bar: this.playheadBar,
+        transport: { playhead_bar: this.playheadBar }
+      })
+      return
+    }
+
     if (
-      mutatedTypes.includes(op.type) ||
+      (clickCursorFallbackTypes.includes(op.type) && op.moved) ||
+      op.type === "draw-clip" ||
       (op.type === "clip-move" && op.snapshotTaken) ||
       (op.type === "marker-drag" && op.moved)
     ) {
+      if (op.type === "marker-drag" && op.moved) {
+        this.markers.sort((a, b) => a.bar - b.bar)
+      }
       this.schedulePersist()
     }
 
@@ -1343,15 +1733,13 @@ export default class extends Controller {
     const ppb = pixelsPerBar(this.zoomValue)
     const rawBar = xToBar(x, this.zoomValue, this.scrollX)
 
-    // Double-click marker -> rename marker
+    // Double-click marker -> open app's native Arrangement Marker Edit Modal
     if (hit.kind === "marker") {
-      const nextLabel = window.prompt("Rename arrangement marker:", hit.marker.label)
-      if (nextLabel && nextLabel.trim()) {
-        this.pushUndoSnapshot()
-        hit.marker.label = nextLabel.trim().slice(0, 32)
-        this.renderFrame()
-        this.schedulePersist()
-      }
+      this.openMarkerModal(hit.marker)
+      return
+    }
+
+    if (hit.kind === "marker-delete") {
       return
     }
 
@@ -1394,12 +1782,9 @@ export default class extends Controller {
   onContextMenu(event) {
     const { x, y } = this.pointerCoords(event)
     const hit = hitTestTimeline(x, y, this.buildHitState())
-    if (hit.kind === "marker") {
+    if (hit.kind === "marker" || hit.kind === "marker-delete") {
       event.preventDefault()
-      this.pushUndoSnapshot()
-      this.markers.splice(hit.markerIndex, 1)
-      this.renderFrame()
-      this.schedulePersist()
+      this.deleteMarkerByIndex(hit.markerIndex)
     } else if (hit.kind === "clip-body") {
       event.preventDefault()
       this.selectSingleClip(hit.clip.id)
@@ -1408,17 +1793,20 @@ export default class extends Controller {
   }
 
   onWheel(event) {
-    // 1. Ctrl/Cmd + Wheel -> Cursor-Anchored Timeline Zoom
+    // 1. Ctrl/Cmd + Wheel -> Infinite Cursor-Anchored Exponential Timeline Zoom
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault()
       const { x } = this.pointerCoords(event)
       const anchorBar = xToBar(x, this.zoomValue, this.scrollX)
-      const step = event.deltaY < 0 ? 15 : -15
-      const nextZoom = Math.max(25, Math.min(400, this.zoomValue + step))
-      if (nextZoom !== this.zoomValue) {
+      const clampedDelta = Math.max(-180, Math.min(180, event.deltaY))
+      const factor = Math.pow(1.0022, -clampedDelta)
+      const nextZoom = clampZoom(this.zoomValue * factor)
+      if (Math.abs(nextZoom - this.zoomValue) > 1e-6) {
+        this.zoomAnchorActive = true
         this.zoomValue = nextZoom
-        const newScrollX = (anchorBar - 1.0) * pixelsPerBar(nextZoom) - x
+        const newScrollX = Math.max(0, (anchorBar - 1.0) * pixelsPerBar(nextZoom) - x)
         this.setScrollX(newScrollX)
+        this.zoomAnchorActive = false
         this.element.dispatchEvent(
           new CustomEvent("daw-timeline:zoom-changed", { bubbles: true, detail: { zoom: nextZoom } })
         )
@@ -1426,7 +1814,7 @@ export default class extends Controller {
       return
     }
 
-    // 2. Shift + Wheel or Trackpad Horizontal Scroll -> Horizontal Timeline Panning
+    // 2. Shift + Wheel or Trackpad Horizontal Scroll -> Infinite Horizontal Timeline Panning
     if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
       const hDelta = Math.abs(event.deltaX) > 0.5 ? event.deltaX : event.deltaY
       if (hDelta !== 0) {
@@ -1436,12 +1824,12 @@ export default class extends Controller {
       return
     }
 
-    // 3. Vertical Wheel -> Synced Track Scrolling (or horizontal fallback when tracks don't overflow)
+    // 3. Vertical Wheel -> Synced Track Scrolling (or infinite horizontal scroll when tracks don't overflow)
     if (event.deltaY !== 0) {
       if (this.maxScrollY() > 0) {
         event.preventDefault()
         this.setScrollY((this.scrollY || 0) + event.deltaY, { emit: true, syncScroller: true })
-      } else if (this.maxScrollX() > 0) {
+      } else {
         event.preventDefault()
         this.setScrollX(this.scrollX + event.deltaY)
       }
@@ -1732,7 +2120,11 @@ export default class extends Controller {
         this.pasteClipsAtPlayhead()
         break
       case "delete":
-        this.deleteSelectedClips()
+        if (this.selectedClipIds.size > 0) {
+          this.deleteSelectedClips()
+        } else if (this.selectedMarkerId) {
+          this.deleteMarkerById(this.selectedMarkerId)
+        }
         break
       case "toggle-mute-clip":
         this.toggleSelectedClipsMute()
@@ -1775,12 +2167,12 @@ export default class extends Controller {
     return -1
   }
 
-  selectClipsInsideMarquee(rect) {
+  selectClipsInsideMarquee(rect, additiveSelection = null) {
     const x1 = Math.min(rect.x1, rect.x2)
     const x2 = Math.max(rect.x1, rect.x2)
     const y1 = Math.min(rect.y1, rect.y2)
     const y2 = Math.max(rect.y1, rect.y2)
-    this.selectedClipIds.clear()
+    this.selectedClipIds = additiveSelection ? new Set(additiveSelection) : new Set()
 
     this.tracks.forEach((track, tIdx) => {
       const laneTop = this.rulerHeight + tIdx * this.laneHeight - this.scrollY
@@ -1965,13 +2357,15 @@ export default class extends Controller {
     const idx = this.markers.length
     const defaultLabels = [ "Intro", "Verse", "Build", "Drop", "Bridge", "Breakdown", "Outro" ]
     const label = defaultLabels[idx % defaultLabels.length]
+    const safeBar = Math.max(1.0, Number(bar.toFixed(4)))
     this.markers.push({
       id: `marker_${Date.now()}_${idx}`,
-      bar: Math.max(1.0, Number(bar.toFixed(4))),
+      bar: safeBar,
       label,
       color: MARKER_PALETTE[idx % MARKER_PALETTE.length]
     })
     this.markers.sort((a, b) => a.bar - b.bar)
+    this.ensureHorizonForBar(safeBar)
     this.renderFrame()
     this.schedulePersist()
   }
@@ -1992,10 +2386,12 @@ export default class extends Controller {
       })
     })
     const { width } = this.viewportSize()
-    const targetPpb = Math.max(17, Math.min(272, (width - 24) / Math.max(4, maxBar - 1)))
-    const nextZoom = Math.max(25, Math.min(400, Math.round((targetPpb / 68) * 100 / 5) * 5))
+    const targetPpb = Math.max(0.01, (width - 24) / Math.max(4, maxBar - 1))
+    const nextZoom = clampZoom((targetPpb / 68) * 100)
+    this.zoomAnchorActive = true
     this.zoomValue = nextZoom
     this.setScrollX(0)
+    this.zoomAnchorActive = false
     this.element.dispatchEvent(
       new CustomEvent("daw-timeline:zoom-changed", { bubbles: true, detail: { zoom: nextZoom } })
     )
@@ -2431,7 +2827,7 @@ export default class extends Controller {
           configUpdate.metronome_enabled = this.metronomeEnabled
         }
         if (typeof tl.total_bars === "number") {
-          this.totalBars = Math.max(8, tl.total_bars)
+          this.totalBars = Math.max(this.totalBars, 8, tl.total_bars)
           this.lastSyncedSnapshot.project.total_bars = JSON.stringify(this.totalBars)
           this.syncScrollerGeometry()
           dirtyRender = true
@@ -2554,6 +2950,9 @@ export default class extends Controller {
         selectedTrackId: this.selectedTrackId,
         selectedClipIds: this.selectedClipIds,
         hoveredClipId: this.hoveredClipId,
+        selectedMarkerId: this.selectedMarkerId,
+        hoveredMarkerId: this.hoveredMarkerId,
+        hoveredMarkerDeleteId: this.hoveredMarkerDeleteId,
         autoLanes: this.autoLanesValue,
         hoveredNode: this.hoveredNode,
         loopEnabled: this.loopEnabled,
@@ -2571,7 +2970,7 @@ export default class extends Controller {
       theme
     )
 
-    const ctx2d = this.element.getContext("2d")
+    const ctx2d = this.element.getContext("2d", { willReadFrequently: true })
     const backend = this.resolveActiveBackend()
     if (backend !== this.activeBackend) {
       this.syncBackendSurfaceVisibility()
@@ -2596,6 +2995,10 @@ export default class extends Controller {
 
     const totalClips = this.tracks.reduce((sum, t) => sum + (t.clips?.length || 0), 0)
     this.element.dataset.clipCount = String(totalClips)
+    this.element.dataset.selectedClipCount = String(this.selectedClipIds.size)
+    this.element.dataset.markerCount = String(this.markers.length)
+    this.element.dataset.totalBars = String(this.totalBars)
+    this.element.dataset.scrollX = String(Math.round(this.scrollX || 0))
     this.element.dataset.instanceCount = String(this.scene.instanceCount)
   }
 }

@@ -36,6 +36,7 @@ class CrdtSyncEngine
   }.freeze
 
   UUID_REGEX = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
+  MAX_TIMELINE_BARS = 100_000.0
 
   class << self
     def generate_hlc(last_hlc: nil, node_id: "server", now_ms: (Time.current.to_f * 1000).to_i)
@@ -177,8 +178,8 @@ class CrdtSyncEngine
         clip = coerce_indifferent_hash(raw_clip)
         item_id = clip[:sound_library_item_id].to_i
         item_id = nil if item_id <= 0
-        start_bar = clip[:start_bar].to_f.clamp(1.0, 256.0).round(4)
-        length_bars = clip[:length_bars].to_f.clamp(0.0625, 256.0).round(4)
+        start_bar = clip[:start_bar].to_f.clamp(1.0, MAX_TIMELINE_BARS).round(4)
+        length_bars = clip[:length_bars].to_f.clamp(0.0625, MAX_TIMELINE_BARS).round(4)
         max_fade = (length_bars * 0.5).round(4)
 
         {
@@ -187,7 +188,7 @@ class CrdtSyncEngine
           "kind" => normalize_clip_kind(clip[:kind], fallback: fallback_kind),
           "start_bar" => start_bar,
           "length_bars" => length_bars,
-          "source_offset_bars" => clip[:source_offset_bars].to_f.clamp(0.0, 256.0).round(4),
+          "source_offset_bars" => clip[:source_offset_bars].to_f.clamp(0.0, MAX_TIMELINE_BARS).round(4),
           "natural_length_bars" => positive_float_or_nil(clip[:natural_length_bars]),
           "fade_in_bars" => clip[:fade_in_bars].to_f.clamp(0.0, max_fade).round(4),
           "fade_out_bars" => clip[:fade_out_bars].to_f.clamp(0.0, max_fade).round(4),
@@ -207,7 +208,7 @@ class CrdtSyncEngine
 
         pt = coerce_indifferent_hash(raw_pt)
         {
-          "bar" => pt[:bar].to_f.clamp(1.0, 256.0).round(4),
+          "bar" => pt[:bar].to_f.clamp(1.0, MAX_TIMELINE_BARS).round(4),
           "value" => pt[:value].to_f.clamp(0.0, 1.0).round(4)
         }
       end.sort_by { |pt| pt["bar"] }
@@ -223,7 +224,7 @@ class CrdtSyncEngine
 
         {
           "id" => marker[:id].to_s.strip.slice(0, 48).presence || "marker_#{SecureRandom.hex(3)}",
-          "bar" => marker[:bar].to_f.clamp(1.0, 256.0).round(4),
+          "bar" => marker[:bar].to_f.clamp(1.0, MAX_TIMELINE_BARS).round(4),
           "label" => marker[:label].to_s.strip.slice(0, 40).presence || "Marker",
           "color" => color
         }
@@ -243,17 +244,17 @@ class CrdtSyncEngine
       src = raw_timeline.stringify_keys
       out = {}
       out["loop_enabled"] = ActiveModel::Type::Boolean.new.cast(src["loop_enabled"]) if src.key?("loop_enabled")
-      out["loop_start_bar"] = src["loop_start_bar"].to_f.clamp(1.0, 255.0).round(4) if src.key?("loop_start_bar")
+      out["loop_start_bar"] = src["loop_start_bar"].to_f.clamp(1.0, MAX_TIMELINE_BARS - 1.0).round(4) if src.key?("loop_start_bar")
       if src.key?("loop_end_bar")
         min_end = (out["loop_start_bar"] || 1.0).to_f + 0.25
-        out["loop_end_bar"] = src["loop_end_bar"].to_f.clamp(min_end, 256.0).round(4)
+        out["loop_end_bar"] = src["loop_end_bar"].to_f.clamp(min_end, MAX_TIMELINE_BARS).round(4)
       end
       out["snap_enabled"] = ActiveModel::Type::Boolean.new.cast(src["snap_enabled"]) if src.key?("snap_enabled")
       out["grid_step_bars"] = src["grid_step_bars"].to_f.clamp(0.0625, 4.0).round(4) if src.key?("grid_step_bars")
       out["follow_playhead"] = ActiveModel::Type::Boolean.new.cast(src["follow_playhead"]) if src.key?("follow_playhead")
       out["metronome_enabled"] = ActiveModel::Type::Boolean.new.cast(src["metronome_enabled"]) if src.key?("metronome_enabled")
       out["auto_lanes"] = ActiveModel::Type::Boolean.new.cast(src["auto_lanes"]) if src.key?("auto_lanes")
-      out["total_bars"] = src["total_bars"].to_i.clamp(8, 256) if src.key?("total_bars")
+      out["total_bars"] = src["total_bars"].to_i.clamp(8, MAX_TIMELINE_BARS.to_i) if src.key?("total_bars")
       out["time_signature_numerator"] = src["time_signature_numerator"].to_i.clamp(2, 12) if src.key?("time_signature_numerator")
       if src.key?("time_signature_denominator")
         denom = src["time_signature_denominator"].to_i
@@ -281,7 +282,7 @@ class CrdtSyncEngine
       return nil if val.blank?
 
       num = val.to_f
-      num.positive? ? num.clamp(0.0625, 256.0).round(4) : nil
+      num.positive? ? num.clamp(0.0625, MAX_TIMELINE_BARS).round(4) : nil
     end
 
     private

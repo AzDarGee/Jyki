@@ -256,6 +256,9 @@ export class WebGpuTimelineRenderer {
     try {
       const adapter = await navigator.gpu.requestAdapter()
       if (!adapter) return false
+      if (adapter.isFallbackAdapter || adapter.info?.isFallbackAdapter || /swiftshader/i.test(adapter.info?.architecture || "")) {
+        return false
+      }
 
       const device = await adapter.requestDevice()
       const context = this.canvas.getContext("webgpu")

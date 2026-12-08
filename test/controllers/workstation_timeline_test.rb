@@ -42,8 +42,46 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='undoButton']"
     assert_select "[data-zone='workspace-subbar'] button[data-workstation-target='redoButton']"
 
-    # Contextual clip inspector bar
+    # Contextual clip inspector bar & native arrangement marker modal
     assert_select "[data-zone='timeline'] #jaku-daw-clip-inspector"
+    assert_select "[data-zone='timeline'] dialog#jaku-marker-modal"
+    assert_select "dialog#jaku-marker-modal input#jaku-marker-label-input"
+    assert_select "dialog#jaku-marker-modal input#jaku-marker-bar-input"
+    assert_select "dialog#jaku-marker-modal button[data-marker-modal='delete']"
+    assert_select "dialog#jaku-marker-modal button[data-marker-modal='save']"
+  end
+
+  test "persists timeline clips, markers, and total_bars far beyond bar 256 for infinite timeline" do
+    get workstation_url
+    assert_response :success
+    project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
+    track = project.tracks.order(:position, :id).first
+
+    patch workstation_timeline_url, params: {
+      timeline: {
+        total_bars: 2048,
+        loop_start_bar: 512.0,
+        loop_end_bar: 528.0,
+        markers: [
+          { id: "m_far", bar: 1024.5, label: "Finale", color: "#38bdf8" }
+        ],
+        tracks: [
+          {
+            id: track.id,
+            clips: [
+              { id: "clip_far", title: "Far Stem", kind: "audio", start_bar: 1200.25, length_bars: 16.0 }
+            ]
+          }
+        ]
+      }
+    }, as: :json
+
+    assert_response :success
+    project.reload
+    track.reload
+    assert_equal 2048, project.settings_jsonb.dig("timeline", "total_bars")
+    assert_in_delta 1024.5, project.settings_jsonb.dig("timeline", "markers").first["bar"], 0.001
+    assert_in_delta 1200.25, track.input_routing_jsonb["clips"].first["start_bar"], 0.001
   end
 
   test "persists dropped uploaded sample clip at exact cursor position, automation, loop, and markers across reload" do

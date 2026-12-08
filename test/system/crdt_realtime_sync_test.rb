@@ -123,7 +123,7 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
       assert_equal "Live CRDT synced mix note 432Hz", find("[data-right-sidebar-target='noteContentInput']").value
     end
 
-    # 8. DJ Mode + Quantize real-time sync
+    # 8. Create <-> DJ mode switching stays local per browser (NO cross-browser sync), while DJ quantize still syncs
     Capybara.using_session(:peer_a) do
       find("button[data-mode='dj']").click
       assert_selector "[data-workstation-target='djWorkspace']", visible: true
@@ -132,8 +132,27 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
     end
 
     Capybara.using_session(:peer_b) do
-      assert_selector "[data-workstation-target='djWorkspace']", visible: true, wait: 8
+      # Peer B must remain in Create mode (not forced into DJ mode by Peer A)
+      sleep 0.5
+      assert_selector "[data-workstation-target='createWorkspace']", visible: true
+      assert_no_selector "[data-workstation-target='djWorkspace']", visible: true
+
+      # Peer B switches locally to DJ mode -> sees synced DJ quantize state
+      find("button[data-mode='dj']").click
+      assert_selector "[data-workstation-target='djWorkspace']", visible: true
       assert_selector "[data-dj-beatgrid-target='quantizeButton']", text: "QUANTIZE OFF", wait: 8
+    end
+
+    # When Peer A switches back from DJ -> Create, Peer B must remain in DJ mode
+    Capybara.using_session(:peer_a) do
+      find("button[data-mode='create']").click
+      assert_selector "[data-workstation-target='createWorkspace']", visible: true
+    end
+
+    Capybara.using_session(:peer_b) do
+      sleep 0.5
+      assert_selector "[data-workstation-target='djWorkspace']", visible: true
+      assert_no_selector "[data-workstation-target='createWorkspace']", visible: true
     end
   end
 

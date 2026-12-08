@@ -8,7 +8,9 @@ import {
   withAlpha,
   pixelsPerBar,
   barToX,
-  formatBarBeat
+  formatBarBeat,
+  computeBarGridStride,
+  getMarkerFlagRect
 } from "lib/timeline_geometry"
 
 export const SHAPE_RECT = 0.0
@@ -227,6 +229,9 @@ export function buildTimelineScene(scene, state, theme) {
     selectedTrackId = null,
     selectedClipIds = new Set(),
     hoveredClipId = null,
+    selectedMarkerId = null,
+    hoveredMarkerId = null,
+    hoveredMarkerDeleteId = null,
     autoLanes = true,
     hoveredNode = null,
     loopEnabled = true,
@@ -259,8 +264,10 @@ export function buildTimelineScene(scene, state, theme) {
   scene.reset(width, height, cStage)
 
   const ppb = pixelsPerBar(zoom)
-  const firstVisibleBar = Math.max(1, Math.floor(1 + scrollX / ppb))
-  const lastVisibleBar = Math.min(totalBars + 4, Math.ceil(1 + (scrollX + width) / ppb) + 1)
+  const { barStride, labelStride } = computeBarGridStride(ppb)
+  const rawFirstBar = Math.max(1, Math.floor(1 + scrollX / ppb))
+  const firstVisibleBar = Math.max(1, 1 + Math.floor((rawFirstBar - 1) / barStride) * barStride)
+  const lastVisibleBar = Math.ceil(1 + (scrollX + width) / ppb) + barStride
 
   // 1. Track Lanes Background & Dividers (clipped vertically to [rulerHeight, height])
   for (let idx = 0; idx < tracks.length; idx++) {
@@ -296,17 +303,20 @@ export function buildTimelineScene(scene, state, theme) {
     scene.pushRect(0, Math.floor(bottomTracksY), width, 1, cLaneBorder)
   }
 
-  // 2. Vertical Bar, Beat & Sub-Beat Grid Lines
+  // 2. Vertical Bar, Beat & Sub-Beat Grid Lines (O(viewport) across infinite zoom & scroll)
   const beatStepPx = ppb / beatsPerBar
-  for (let bar = firstVisibleBar; bar <= lastVisibleBar; bar++) {
+  const phraseStride = Math.max(4, barStride * 4)
+  for (let bar = firstVisibleBar; bar <= lastVisibleBar; bar += barStride) {
     const barX = Math.floor(barToX(bar, zoom, scrollX))
     if (barX >= -1 && barX <= width + 1) {
-      const isPhrase = (bar - 1) % 4 === 0
+      const isPhrase = (bar - 1) % phraseStride === 0
       scene.pushRect(barX, rulerHeight, 1, Math.max(0, height - rulerHeight), isPhrase ? cBorderElev : cGridBar)
     }
 
-    if (beatStepPx >= 11) {
-      for (let b = 1; b < beatsPerBar; b++) {
+    if (barStride === 1 && beatStepPx >= 11) {
+      const minBeat = Math.max(1, Math.floor(-barX / beatStepPx))
+      const maxBeat = Math.min(beatsPerBar - 1, Math.ceil((width - barX) / beatStepPx))
+      for (let b = minBeat; b <= maxBeat; b++) {
         const bx = Math.floor(barX + b * beatStepPx)
         if (bx >= 0 && bx <= width) {
           scene.pushRect(bx, rulerHeight, 1, Math.max(0, height - rulerHeight), cGridBeat)
@@ -314,10 +324,18 @@ export function buildTimelineScene(scene, state, theme) {
       }
     }
 
-    // 1/8 or 1/16 sub-beat grid lines when zoomed in
-    const subStepPx = beatStepPx / 2
-    if (subStepPx >= 14) {
-      for (let s = 1; s < beatsPerBar * 2; s += 2) {
+    // Adaptive sub-beat grid lines (1/8, 1/16, 1/32, 1/64...) clipped to viewport when zoomed in
+    if (barStride === 1 && beatStepPx >= 28) {
+      let subDivPerBeat = 2
+      while ((beatStepPx / (subDivPerBeat * 2)) >= 18 && subDivPerBeat < 64) {
+        subDivPerBeat *= 2
+      }
+      const subStepPx = beatStepPx / subDivPerBeat
+      const totalSubs = beatsPerBar * subDivPerBeat
+      const minSub = Math.max(1, Math.floor(-barX / subStepPx))
+      const maxSub = Math.min(totalSubs - 1, Math.ceil((width - barX) / subStepPx))
+      for (let s = minSub; s <= maxSub; s++) {
+        if (s % subDivPerBeat === 0) continue
         const sx = Math.floor(barX + s * subStepPx)
         if (sx >= 0 && sx <= width) {
           scene.pushRect(sx, rulerHeight, 1, Math.max(0, height - rulerHeight), cGridSub)
@@ -461,12 +479,17 @@ export function buildTimelineScene(scene, state, theme) {
     scrollX,
     ppb,
     beatsPerBar,
+    barStride,
+    labelStride,
     firstVisibleBar,
     lastVisibleBar,
     loopEnabled,
     loopStartBar,
     loopEndBar,
     markers,
+    selectedMarkerId,
+    hoveredMarkerId,
+    hoveredMarkerDeleteId,
     theme,
     cRuler,
     cBorderCard,
@@ -751,9 +774,13 @@ function emitMidiContent(scene, ctx) {
     const offsetBeats = (clip.sourceOffsetBars || 0) * beatsPerBar
     const naturalBeats = Math.max(beatsPerBar * 0.25, (clip.naturalLengthBars || clip.lengthBars) * beatsPerBar)
     const clipBeats = clip.lengthBars * beatsPerBar
-    const repeatCount = clip.loopEnabled ? Math.min(32, Math.ceil((offsetBeats + clipBeats) / naturalBeats)) : 1
+    const totalRepeats = clip.loopEnabled ? Math.ceil((offsetBeats + clipBeats) / naturalBeats) : 1
+    const visStartBeat = Math.max(0, (visX - x) / beatPx)
+    const visEndBeat = Math.min(clipBeats, (visRight - x) / beatPx)
+    const firstRep = clip.loopEnabled ? Math.max(0, Math.floor((visStartBeat + offsetBeats) / naturalBeats) - 1) : 0
+    const lastRep = clip.loopEnabled ? Math.min(totalRepeats - 1, Math.ceil((visEndBeat + offsetBeats) / naturalBeats)) : 0
 
-    for (let rep = 0; rep < repeatCount; rep++) {
+    for (let rep = firstRep; rep <= lastRep; rep++) {
       const repOffsetBeats = rep * naturalBeats
       for (let i = 0; i < clip.midiNotes.length; i++) {
         const n = clip.midiNotes[i]
@@ -858,8 +885,10 @@ function emitAutomationCurve(scene, ctx) {
 function emitRuler(scene, ctx) {
   const {
     width, rulerHeight, zoom, scrollX, ppb, beatsPerBar,
+    barStride = 1, labelStride = 1,
     firstVisibleBar, lastVisibleBar, loopEnabled, loopStartBar, loopEndBar,
-    markers, theme, cRuler, cBorderCard, cBorderElev, cBorderSubtle, cAmber, cObsidian
+    markers, selectedMarkerId, hoveredMarkerId, hoveredMarkerDeleteId,
+    theme, cRuler, cBorderCard, cBorderElev, cBorderSubtle, cAmber, cObsidian
   } = ctx
 
   // Solid ruler bar background & bottom border
@@ -885,23 +914,24 @@ function emitRuler(scene, ctx) {
     }
   }
 
-  // Adaptive bar label stride so labels never overlap at low zoom
-  const labelStride = ppb < 34 ? 4 : (ppb < 54 ? 2 : 1)
   const beatStepPx = ppb / beatsPerBar
 
-  for (let bar = firstVisibleBar; bar <= lastVisibleBar; bar++) {
+  for (let bar = firstVisibleBar; bar <= lastVisibleBar; bar += barStride) {
     const x = Math.floor(barToX(bar, zoom, scrollX))
     if (x >= -2 && x <= width + 2) {
       scene.pushRect(x, rulerHeight - 8, 1, 8, cBorderElev)
       if ((bar - 1) % labelStride === 0) {
-        scene.pushText(`${bar}.1`, x + 4, 15, theme.textMuted, {
+        const barLabel = barStride >= 4 ? `${bar}` : `${bar}.1`
+        scene.pushText(barLabel, x + 4, 15, theme.textMuted, {
           font: "600 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
         })
       }
     }
 
-    if (beatStepPx >= 11) {
-      for (let b = 1; b < beatsPerBar; b++) {
+    if (barStride === 1 && beatStepPx >= 11) {
+      const minBeat = Math.max(1, Math.floor(-x / beatStepPx))
+      const maxBeat = Math.min(beatsPerBar - 1, Math.ceil((width - x) / beatStepPx))
+      for (let b = minBeat; b <= maxBeat; b++) {
         const bx = Math.floor(x + b * beatStepPx)
         if (bx >= 0 && bx <= width) {
           scene.pushRect(bx, rulerHeight - 4, 1, 4, cBorderSubtle)
@@ -918,19 +948,34 @@ function emitRuler(scene, ctx) {
   // Arrangement Marker Flags neatly placed right beside bar labels so "1.1", "5.1" stay clear
   for (let i = 0; i < markers.length; i++) {
     const m = markers[i]
-    const mx = Math.floor(barToX(m.bar, zoom, scrollX))
-    if (mx < -80 || mx > width + 20) continue
+    const isSelected = Boolean(selectedMarkerId && selectedMarkerId === m.id)
+    const isHovered = Boolean(hoveredMarkerId && hoveredMarkerId === m.id)
+    const showDeleteBtn = isSelected || isHovered
+    const rect = getMarkerFlagRect(m, zoom, scrollX, showDeleteBtn)
+    if (rect.mx < -120 || rect.mx > width + 20) continue
 
     const mColor = parseCssColor(m.color || theme.accentAmber, cAmber)
-    const label = (m.label || "M").slice(0, 12)
-    const flagX = mx + 22
-    const flagW = Math.max(30, label.length * 5.6 + 8)
-    scene.pushRect(mx, 10, 1.5, 18, mColor)
-    scene.pushTriangle(mx, 12, mx + 6, 15, mx, 18, mColor)
-    scene.pushRect(flagX, 11, flagW, 13, withAlpha(mColor, 0.9), 2)
-    scene.pushText(label, flagX + 4, 17.5, theme.isLight ? "#ffffff" : "#09090b", {
+    scene.pushRect(rect.mx, 10, isSelected ? 2 : 1.5, 18, mColor)
+    scene.pushTriangle(rect.mx, 12, rect.mx + 6, 15, rect.mx, 18, mColor)
+    scene.pushRect(rect.flagX, rect.flagY, rect.flagW, rect.flagH, withAlpha(mColor, isSelected ? 1.0 : 0.9), 2)
+
+    if (isSelected) {
+      scene.pushStrokeRect(rect.flagX - 0.5, rect.flagY - 0.5, rect.flagW + 1, rect.flagH + 1, theme.isLight ? cObsidian : [ 1.0, 1.0, 1.0, 0.92 ], 1)
+    }
+
+    scene.pushText(rect.label, rect.flagX + 4, rect.flagY + rect.flagH / 2, theme.isLight ? "#ffffff" : "#09090b", {
       font: "700 8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-      clipRect: { x: flagX + 2, y: 11, w: flagW - 4, h: 13 }
+      clipRect: { x: rect.flagX + 2, y: rect.flagY, w: Math.max(0, rect.textW - 4), h: rect.flagH }
     })
+
+    if (showDeleteBtn && rect.deleteX !== null) {
+      const isDelHover = Boolean(hoveredMarkerDeleteId && hoveredMarkerDeleteId === m.id)
+      const delBg = isDelHover ? [ 0.86, 0.15, 0.15, 0.96 ] : [ 0.04, 0.04, 0.05, 0.35 ]
+      scene.pushRect(rect.deleteX, rect.flagY + 1, rect.deleteW - 1, rect.flagH - 2, delBg, 1.5)
+      scene.pushText("×", rect.deleteX + (rect.deleteW - 1) / 2, rect.flagY + rect.flagH / 2 + 0.5, isDelHover ? "#ffffff" : (theme.isLight ? "#ffffff" : "#09090b"), {
+        font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        align: "center"
+      })
+    }
   }
 }

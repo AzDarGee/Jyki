@@ -85,8 +85,31 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_includes [ "webgpu", "webgl2", "canvas2d" ], gpu_active
     assert_match(/WEBGPU/, find("[data-workstation-target='hudRendererLabel']").text)
 
-    # 2. Move the cursor freely on the timeline (ruler drag + empty lane drag to arbitrary non-integer bar)
+    # 2. Click anywhere on the timeline across ALL 3 rendering modes (WebGPU, WebGL2, Canvas2D) -> exact cursor placement!
     canvas_rect = page.evaluate_script("(() => { const r = document.getElementById('jaku-daw-timeline-canvas').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()")
+    [
+      [ "webgpu", 170, 62 ],   # inside a clip body (~bar 3.50)
+      [ "webgl2", 420, 62 ],   # empty lane (~bar 7.18)
+      [ "canvas2d", 255, 220 ] # empty area / lower lane (~bar 4.75)
+    ].each do |renderer_mode, offset_x, offset_y|
+      find("[data-renderer='#{renderer_mode}']").click
+      assert_equal renderer_mode, page.evaluate_script("document.getElementById('jaku-daw-timeline-canvas').dataset.requestedBackend")
+      click_x = canvas_rect["left"] + offset_x
+      click_y = canvas_rect["top"] + offset_y
+      page.execute_script(<<~JS, click_x, click_y)
+        const c = document.getElementById("jaku-daw-timeline-canvas");
+        c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+        window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+      JS
+      expected_bar = 1.0 + offset_x / 68.0
+      actual_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+      assert_in_delta expected_bar, actual_bar, 0.03, "Clicking (#{offset_x}, #{offset_y}) in #{renderer_mode} should place cursor at bar #{expected_bar}"
+      playhead_left = page.evaluate_script("parseFloat(document.querySelector('[data-workstation-target=\"playheadLine\"]').style.left)")
+      assert_in_delta offset_x, playhead_left, 1.5, "Playhead DOM bar should align to exact click X in #{renderer_mode}"
+    end
+    find("[data-renderer='webgpu']").click
+
+    # Ruler drag still scrubs cursor smoothly
     scrub_x = canvas_rect["left"] + 230 # ~bar 4.38 at 68 px/bar
     scrub_y = canvas_rect["top"] + 16   # inside top ruler
     page.execute_script(<<~JS, scrub_x, scrub_y)
@@ -101,17 +124,29 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_operator playhead_bar, :<, 5.5, "Cursor should land around bar 5.04 (got #{playhead_bar})"
     assert_not_equal "1.1", find("[data-workstation-target='positionDisplay']").text
 
-    # Free cursor scrubbing directly inside an empty lane region (Track 1 right of bar 8 -> bar 8.4 dragged left to bar 7.9)
-    lane_x = canvas_rect["left"] + 503 # bar 8.40 (past 808 DROP PEAK clip & automation points, safely inside viewport)
-    lane_y = canvas_rect["top"] + 28 + 34
-    page.execute_script(<<~JS, lane_x, lane_y)
+    # Dragging on empty lane draws marquee and selects clips without needing Shift
+    marquee_start_x = canvas_rect["left"] + 505 # right of Track 1 clips
+    marquee_start_y = canvas_rect["top"] + 28 + 10
+    marquee_end_x = canvas_rect["left"] + 20    # across Track 1 & Track 2 clips
+    marquee_end_y = canvas_rect["top"] + 28 + 130
+    page.execute_script(<<~JS, marquee_start_x, marquee_start_y, marquee_end_x, marquee_end_y)
       const c = document.getElementById("jaku-daw-timeline-canvas");
       c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
-      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0] - 34, clientY: arguments[1] }));
-      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0] - 34, clientY: arguments[1] }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, button: 0, clientX: arguments[2], clientY: arguments[3] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[2], clientY: arguments[3] }));
     JS
-    lane_playhead = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
-    assert_in_delta 7.9, lane_playhead, 0.12
+    selected_count = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.selectedClipCount)")
+    assert_operator selected_count, :>=, 2, "Dragging on timeline should marquee-select clips (got #{selected_count})"
+    assert_selector "#jaku-daw-clip-inspector", visible: true
+
+    # Clear selection by clicking empty spot (also moves cursor there!)
+    page.execute_script(<<~JS, canvas_rect["left"] + 503, canvas_rect["top"] + 28 + 34)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+    JS
+    assert_equal 0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.selectedClipCount)")
+    assert_in_delta 1.0 + 503.0 / 68.0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)"), 0.04
 
     # 3. Drag and drop uploaded WAV sample from Sound Browser ("My Samples") onto Track 2 at exact cursor drop position
     find("[data-library-tab='my_samples']").click
@@ -188,15 +223,79 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_match(/4\.1 →/, find("#jaku-daw-clip-inspector [data-clip-inspector='range']").text)
     assert_text "raga_arp_phrase.mid"
 
-    # 7. Arrangement marker, loop toggle, metronome toggle
+    # 7. Arrangement markers: add, double-click to edit via app's native modal, and delete via modal & inline delete
+    markers_before = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.markerCount)")
     find("[data-workstation-target='addMarkerButton']").click
+    assert_equal markers_before + 1, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.markerCount)")
+
+    # Double-click the newly added marker at Bar 4.0 (mx = (4 - 1) * 68 = 204, flag at mx + 22 = 226)
+    marker_flag_x = canvas_rect["left"] + 234
+    marker_flag_y = canvas_rect["top"] + 17
+    page.execute_script(<<~JS, marker_flag_x, marker_flag_y)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+    JS
+
+    assert_selector "dialog#jaku-marker-modal[open]"
+    find("#jaku-marker-label-input").set("Chorus Peak")
+    find("#jaku-marker-bar-input").set("5.5")
+    find("dialog#jaku-marker-modal button[data-marker-color='#38bdf8']").click
+    find("dialog#jaku-marker-modal button[data-marker-modal='save']").click
+    assert_no_selector "dialog#jaku-marker-modal[open]"
+
+    # Add a second marker at bar 2.0 and delete it via the modal's Delete Marker button
+    page.execute_script(<<~JS, canvas_rect["left"] + 68, canvas_rect["top"] + 16)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+    JS
+    find("[data-workstation-target='addMarkerButton']").click
+    assert_equal markers_before + 2, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.markerCount)")
+
+    page.execute_script(<<~JS, canvas_rect["left"] + 68 + 30, canvas_rect["top"] + 17)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+    JS
+    assert_selector "dialog#jaku-marker-modal[open]"
+    find("dialog#jaku-marker-modal button[data-marker-modal='delete']").click
+    assert_no_selector "dialog#jaku-marker-modal[open]"
+    assert_equal markers_before + 1, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.markerCount)")
+
+    # 8. Infinite horizontal scroll & infinite zoom (well past 400% and below 25%)
+    page.execute_script(<<~JS)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      // Scroll right 20 times via Shift+Wheel well past the initial 32-bar horizon
+      for (let i = 0; i < 20; i++) {
+        c.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, shiftKey: true, deltaY: 600 }));
+      }
+    JS
+    total_bars_after_scroll = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.totalBars)")
+    scroll_x_after = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.scrollX)")
+    assert_operator total_bars_after_scroll, :>, 100, "Infinite scroll should dynamically grow totalBars past 100 (got #{total_bars_after_scroll})"
+    assert_operator scroll_x_after, :>, 5000, "Infinite scroll should scroll smoothly past 5000px (got #{scroll_x_after})"
+
+    # Infinite zoom in past 400%
+    8.times { find("button[aria-label='Zoom In Timeline']").click }
+    zoomed_in = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.dawTimelineZoomValue)")
+    assert_operator zoomed_in, :>, 400, "Infinite zoom-in should exceed 400% (got #{zoomed_in})"
+
+    # Infinite zoom out below 25%
+    16.times { find("button[aria-label='Zoom Out Timeline']").click }
+    zoomed_out = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.dawTimelineZoomValue)")
+    assert_operator zoomed_out, :<, 25, "Infinite zoom-out should go below 25% (got #{zoomed_out})"
+
     find("[data-workstation-target='loopToggleButton']").click
     find("[data-workstation-target='metronomeButton']").click
 
-    # Wait briefly for debounced PATCH /workstation/timeline persistence, then reload and verify clips persisted!
+    # Wait briefly for debounced PATCH /workstation/timeline persistence, then reload and verify clips & edited marker persisted!
     sleep 0.6
     visit workstation_url
     assert_selector "#jaku-daw-timeline-canvas[data-clip-count='#{expected_final_clips}']"
+    persisted_config = page.evaluate_script("JSON.parse(document.getElementById('jaku-daw-timeline-canvas').dataset.dawTimelineConfigValue)")
+    edited_marker = persisted_config["markers"].find { |m| m["label"] == "Chorus Peak" }
+    assert_not_nil edited_marker, "Marker edited via app modal should persist across reload"
+    assert_in_delta 5.5, edited_marker["bar"].to_f, 0.01
+    assert_equal "#38bdf8", edited_marker["color"]
 
     # Check browser console for severe JS errors
     logs = page.driver.browser.logs.get(:browser).select { |entry| entry.level == "SEVERE" }

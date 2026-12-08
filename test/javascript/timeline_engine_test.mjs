@@ -276,3 +276,71 @@ test("TimelineScene compiles unified WebGPU/WebGL2/Canvas2D instance buffer and 
   assert.ok(ops.includes("clearRect"))
   assert.ok(ops.some((o) => o.startsWith("text:Intro")))
 })
+
+test("infinite zoom math, adaptive bar stride, and O(viewport) scene compilation at extreme scales", () => {
+  // Unbounded zoom well below 25% and well above 400%
+  assert.ok(Math.abs(geom.pixelsPerBar(5) - 3.4) < 1e-6)
+  assert.ok(Math.abs(geom.pixelsPerBar(1000) - 680) < 1e-6)
+  assert.ok(Math.abs(geom.pixelsPerBar(25000) - 17000) < 1e-6)
+
+  assert.equal(geom.formatZoomLabel(0.5), "0.5%")
+  assert.equal(geom.formatZoomLabel(4.2), "4.2%")
+  assert.equal(geom.formatZoomLabel(100), "100%")
+  assert.equal(geom.formatZoomLabel(12500), "12.5k%")
+
+  // Logarithmic slider round-trip around 100%
+  const slider100 = geom.zoomToSliderValue(100)
+  assert.ok(Math.abs(geom.sliderValueToZoom(slider100) - 100) <= 5)
+
+  // Adaptive stride keeps grid O(viewport) even at 0.05% zoom (0.034 px/bar)
+  const strideLow = geom.computeBarGridStride(geom.pixelsPerBar(0.05))
+  assert.ok(strideLow.barStride >= 256)
+  assert.ok(strideLow.labelStride >= strideLow.barStride)
+
+  // Scene renders bar 5000+ infinitely without capping at totalBars=32
+  const scene = new sceneMod.TimelineScene(1024)
+  const theme = sceneMod.resolveThemeTokens(null)
+  const scrollAtBar5000 = (5000 - 1) * geom.pixelsPerBar(100)
+  sceneMod.buildTimelineScene(scene, {
+    width: 900,
+    height: 300,
+    zoom: 100,
+    scrollX: scrollAtBar5000,
+    scrollY: 0,
+    totalBars: 32,
+    tracks: [ { id: 1, name: "T1", kind: "audio", clips: [], automation: [] } ]
+  }, theme)
+  assert.ok(scene.texts.some((t) => t.text === "5001.1"), "Ruler should render bars infinitely past totalBars")
+
+  // Extreme zoom-out (0.05%) stays fast with bounded primitive count
+  sceneMod.buildTimelineScene(scene, {
+    width: 900,
+    height: 300,
+    zoom: 0.05,
+    scrollX: 0,
+    scrollY: 0,
+    totalBars: 32,
+    tracks: [ { id: 1, name: "T1", kind: "audio", clips: [], automation: [] } ]
+  }, theme)
+  assert.ok(scene.instanceCount < 2000, `Expected bounded instances at extreme zoom-out, got ${scene.instanceCount}`)
+})
+
+test("hitTestTimeline detects marker inline delete button when marker is hovered or selected", () => {
+  const marker = { id: "m1", bar: 3.0, label: "Drop" }
+  const rect = geom.getMarkerFlagRect(marker, 100, 0, true)
+  assert.ok(rect.deleteX !== null)
+
+  const state = {
+    rulerHeight: 28,
+    laneHeight: 68,
+    zoom: 100,
+    scrollX: 0,
+    scrollY: 0,
+    tracks: [],
+    markers: [ marker ],
+    hoveredMarkerId: "m1"
+  }
+
+  assert.equal(geom.hitTestTimeline(rect.flagX + 8, 17, state).kind, "marker")
+  assert.equal(geom.hitTestTimeline(rect.deleteX + 6, 17, state).kind, "marker-delete")
+})

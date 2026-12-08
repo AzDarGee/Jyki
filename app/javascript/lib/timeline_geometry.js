@@ -47,8 +47,79 @@ export function withAlpha(rgba, alpha) {
   return [ rgba[0], rgba[1], rgba[2], Math.min(1, Math.max(0, alpha)) ]
 }
 
+export const MIN_ZOOM = 0.01
+export const MAX_ZOOM = 1000000
+const SLIDER_MIN_ZOOM = 5
+const SLIDER_MAX_ZOOM = 2000
+
+export function clampZoom(zoom = 100) {
+  const num = Number(zoom)
+  if (!Number.isFinite(num) || num <= 0) return 100
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, num))
+}
+
+export function formatZoomLabel(zoom = 100) {
+  const z = clampZoom(zoom)
+  if (z < 1) return `${Number(z.toFixed(2))}%`
+  if (z < 10) return `${Number(z.toFixed(1))}%`
+  if (z >= 10000) return `${Number((z / 1000).toFixed(1))}k%`
+  return `${Math.round(z)}%`
+}
+
+export function zoomToSliderValue(zoom = 100) {
+  const clamped = Math.max(SLIDER_MIN_ZOOM, Math.min(SLIDER_MAX_ZOOM, clampZoom(zoom)))
+  const minLog = Math.log(SLIDER_MIN_ZOOM)
+  const maxLog = Math.log(SLIDER_MAX_ZOOM)
+  return Math.round(((Math.log(clamped) - minLog) / (maxLog - minLog)) * 1000)
+}
+
+export function sliderValueToZoom(sliderVal = 500) {
+  const t = Math.max(0, Math.min(1, Number(sliderVal) / 1000))
+  const minLog = Math.log(SLIDER_MIN_ZOOM)
+  const maxLog = Math.log(SLIDER_MAX_ZOOM)
+  const raw = Math.exp(minLog + t * (maxLog - minLog))
+  if (raw < 10) return Number(raw.toFixed(1))
+  if (raw < 100) return Math.round(raw)
+  return Math.round(raw / 5) * 5
+}
+
+export function computeBarGridStride(ppb) {
+  const safePpb = Math.max(0.0001, Number(ppb) || 68)
+  let barStride = 1
+  while (barStride * safePpb < 10) {
+    barStride *= 2
+  }
+  let labelStride = barStride
+  while (labelStride * safePpb < 56) {
+    labelStride *= 2
+  }
+  return { barStride, labelStride }
+}
+
+export function getMarkerFlagRect(marker, zoom = 100, scrollX = 0, showDeleteBtn = false) {
+  const mx = Math.floor(barToX(marker.bar, zoom, scrollX))
+  const label = (marker.label || "M").slice(0, 12)
+  const flagX = mx + 22
+  const textW = Math.max(30, label.length * 5.6 + 8)
+  const deleteW = showDeleteBtn ? 14 : 0
+  const flagW = textW + deleteW
+  const flagY = 11
+  const flagH = 13
+  return {
+    mx,
+    label,
+    flagX,
+    flagY,
+    flagW,
+    flagH,
+    textW,
+    deleteX: showDeleteBtn ? flagX + textW : null,
+    deleteW
+  }
+}
+
 export function pixelsPerBar(zoom = 100) {
-  return 68 * (Math.max(25, Math.min(400, Number(zoom) || 100)) / 100)
+  return 68 * (clampZoom(zoom) / 100)
 }
 
 export function barToX(bar, zoom = 100, scrollX = 0) {
@@ -376,7 +447,9 @@ export function hitTestTimeline(x, y, state) {
     loopStartBar = 1.0,
     loopEndBar = 9.0,
     markers = [],
-    selectedClipIds = new Set()
+    selectedClipIds = new Set(),
+    hoveredMarkerId = null,
+    selectedMarkerId = null
   } = state
 
   // 1. Ruler Interactions: Loop Brace handles -> Markers -> Ruler Scrub
@@ -398,10 +471,15 @@ export function hitTestTimeline(x, y, state) {
 
     for (let i = markers.length - 1; i >= 0; i--) {
       const m = markers[i]
-      const mx = barToX(m.bar, zoom, scrollX)
-      const flagW = Math.max(30, (m.label || "M").length * 5.6 + 8)
-      if (x >= mx - 2 && x <= mx + 22 + flagW && y >= 11 && y <= rulerHeight) {
-        return { kind: "marker", marker: m, markerIndex: i }
+      const showDeleteBtn = (hoveredMarkerId && hoveredMarkerId === m.id) || (selectedMarkerId && selectedMarkerId === m.id)
+      const rect = getMarkerFlagRect(m, zoom, scrollX, showDeleteBtn)
+      if (y >= rect.flagY && y <= rulerHeight) {
+        if (showDeleteBtn && rect.deleteX !== null && x >= rect.deleteX && x <= rect.flagX + rect.flagW + 2) {
+          return { kind: "marker-delete", marker: m, markerIndex: i }
+        }
+        if (x >= rect.mx - 2 && x <= rect.flagX + rect.flagW) {
+          return { kind: "marker", marker: m, markerIndex: i }
+        }
       }
     }
 

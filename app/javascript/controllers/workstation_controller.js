@@ -1,6 +1,12 @@
 import { Controller } from "@hotwired/stimulus"
 import { HybridLogicalClock } from "lib/crdt_clock"
 import { getJykiMasterBus } from "lib/master_audio_bus"
+import {
+  clampZoom,
+  formatZoomLabel,
+  zoomToSliderValue,
+  sliderValueToZoom
+} from "lib/timeline_geometry"
 
 // Manages the Jaku SPA shell: Create/DJ modes, Ideas/Song submodes,
 // Transport clock, Master Meter oscilloscope, Sound Browser filtering,
@@ -109,6 +115,8 @@ export default class extends Controller {
     this.element.addEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
 
     this.applyTheme(this.themes[this.themeIndex].id, { persist: false, broadcast: false })
+    if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoomToSliderValue(this.zoomValue))
+    if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = formatZoomLabel(this.zoomValue)
 
     this.masterBus = getJykiMasterBus()
     this.meterWasm = null
@@ -174,6 +182,7 @@ export default class extends Controller {
 
   // Global DAW keyboard shortcuts
   handleGlobalKeydown(event) {
+    if (document.querySelector("dialog[open]")) return
     const tag = event.target.tagName
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target.isContentEditable) return
 
@@ -369,10 +378,6 @@ export default class extends Controller {
       }
     }
 
-    if (!remote) {
-      const workspaceMode = selectedMode === "dj" ? "dj_6deck" : "daw"
-      this.emitCrdtChange("Project", null, "update", { workspace_mode: workspaceMode })
-    }
     this.ensureRootUrlLocked()
   }
 
@@ -947,10 +952,11 @@ export default class extends Controller {
 
   onTimelineZoomChanged(event) {
     const zoom = Number(event.detail?.zoom)
-    if (!zoom) return
-    this.zoomValue = zoom
-    if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoom)
-    if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = `${zoom}%`
+    if (!Number.isFinite(zoom) || zoom <= 0) return
+    const clamped = clampZoom(zoom)
+    this.zoomValue = clamped
+    if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoomToSliderValue(clamped))
+    if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = formatZoomLabel(clamped)
   }
 
   onTimelineHistoryChanged(event) {
@@ -997,8 +1003,8 @@ export default class extends Controller {
       const active = btn.dataset.renderer === mode
       btn.setAttribute("aria-checked", active ? "true" : "false")
       btn.className = active
-        ? "h-5 px-2 rounded-xs font-mono text-[10px] font-semibold transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e]"
-        : "h-5 px-2 rounded-xs font-mono text-[10px] transition-all cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent"
+        ? "h-5 px-1.5 rounded-xs font-mono text-[10px] font-semibold transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e]"
+        : "h-5 px-1.5 rounded-xs font-mono text-[10px] transition-all cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent"
     })
 
     if (this.hasTimelineCanvasTarget) {
@@ -1015,23 +1021,26 @@ export default class extends Controller {
 
   updateZoom() {
     if (!this.hasZoomSliderTarget) return
-    this.applyZoom(Number(this.zoomSliderTarget.value))
+    this.applyZoom(sliderValueToZoom(Number(this.zoomSliderTarget.value)))
   }
 
   zoomIn() {
-    this.applyZoom(Math.min(400, this.zoomValue + 15))
+    const next = clampZoom(this.zoomValue * 1.25)
+    this.applyZoom(next < 10 ? Number(next.toFixed(2)) : Math.round(next))
   }
 
   zoomOut() {
-    this.applyZoom(Math.max(25, this.zoomValue - 15))
+    const next = clampZoom(this.zoomValue / 1.25)
+    this.applyZoom(next < 10 ? Number(next.toFixed(2)) : Math.round(next))
   }
 
   applyZoom(val) {
-    this.zoomValue = val
-    if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(val)
-    if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = `${val}%`
+    const clamped = clampZoom(val)
+    this.zoomValue = clamped
+    if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoomToSliderValue(clamped))
+    if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = formatZoomLabel(clamped)
     if (this.hasTimelineCanvasTarget) {
-      this.timelineCanvasTarget.dataset.dawTimelineZoomValue = String(val)
+      this.timelineCanvasTarget.dataset.dawTimelineZoomValue = String(clamped)
     }
   }
 
@@ -1433,8 +1442,6 @@ export default class extends Controller {
           this.applyTheme(value, { persist: true, broadcast: false })
         } else if (field === "bpm" && value) {
           this.setBpmValue(Math.round(Number(value)), { remote: true })
-        } else if (field === "workspace_mode" && value) {
-          this.switchMode(value === "dj_6deck" ? "dj" : "create", { remote: true })
         } else if (field === "sample_rate" && value && this.hasSampleRateLabelTarget) {
           this.sampleRateLabelTarget.textContent = `${(Number(value) / 1000).toFixed(1)} kHz`
         } else if ((field === "time_signature_numerator" || field === "time_signature_denominator") && this.hasTimeSignatureButtonTarget) {
