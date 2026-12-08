@@ -54,7 +54,8 @@ Rails.application.routes.draw do
 
   # Defines the root path route ("/") — Jaku by Saanskara Studios SPA Workstation
   # root "workstation#index"
-  root "home#index"
+  # root "home#index"
+  root "workstation#index"
 
   resource :spanda_simulator, only: [:show, :create]
 end
