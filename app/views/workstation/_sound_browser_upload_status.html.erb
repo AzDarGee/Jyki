@@ -1,0 +1,20 @@
+<% notice_message = local_assigns[:notice_message] %>
+<% error_messages = Array(local_assigns[:error_messages]) %>
+
+<% if notice_message.present? %>
+  <div class="text-[10px] font-mono text-[#2dd4bf] bg-[#0f2422] border border-[#1f4d47] rounded px-2 py-1 mt-1.5"
+       role="status"
+       aria-live="polite">
+    <%= notice_message %>
+  </div>
+<% end %>
+
+<% if error_messages.any? %>
+  <div class="text-[10px] font-mono text-[#f87171] bg-[#241212] border border-[#5c2323] rounded px-2 py-1 mt-1.5 space-y-0.5"
+       role="alert"
+       aria-live="assertive">
+    <% error_messages.each do |msg| %>
+      <div><%= msg %></div>
+    <% end %>
+  </div>
+<% end %>

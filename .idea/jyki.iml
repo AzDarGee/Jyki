@@ -44,6 +44,12 @@
     <orderEntry type="library" scope="PROVIDED" name="anonymous_loader (v0.1.5, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="ast (v2.4.3, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="auth-sanitizer (v0.2.5, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="aws-eventstream (v1.4.1, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="aws-partitions (v1.1317.0, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="aws-sdk-core (v3.275.0, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="aws-sdk-kms (v1.146.0, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="aws-sdk-s3 (v1.247.0, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="aws-sigv4 (v1.12.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="base64 (v0.3.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="bcrypt (v3.1.22, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="bcrypt_pbkdf (v1.1.2, rbenv: 4.0.9) [gem]" level="project" />
@@ -83,6 +89,7 @@
     <orderEntry type="library" scope="PROVIDED" name="io-console (v0.9.5, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="irb (v1.18.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="jbuilder (v2.15.1, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="jmespath (v1.6.2, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="json (v3.1.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="jwt (v3.3.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="kamal (v2.12.0, rbenv: 4.0.9) [gem]" level="project" />
@@ -147,6 +154,7 @@
     <orderEntry type="library" scope="PROVIDED" name="regexp_parser (v2.13.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="reline (v0.7.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="responders (v3.2.1, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="rexml (v3.4.6, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="rubocop (v1.92.2, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="rubocop-ast (v1.50.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="rubocop-performance (v1.27.0, rbenv: 4.0.9) [gem]" level="project" />

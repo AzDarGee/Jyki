@@ -288,26 +288,15 @@ class WorkstationController < ApplicationController
           kind: "audio",
           bpm: 128,
           active: false
-        },
-        {
-          id: "user-tanpura",
-          title: "Custom Raga Bhairav Drone.wav",
-          subtitle: "My Samples · 96kHz/32-bit Float",
-          category: "my_samples",
-          kind: "audio",
-          bpm: 128,
-          active: false
-        },
-        {
-          id: "user-tabla",
-          title: "Live Tabla Transient Chop 128.wav",
-          subtitle: "My Samples · Close Ribbon Mic",
-          category: "my_samples",
-          kind: "audio",
-          bpm: 128,
-          active: false
         }
       ]
+
+      @user_sound_library_items =
+        if user_signed_in?
+          current_user.sound_library_items.recent_first.to_a
+        else
+          []
+        end
 
       project = ensure_workstation_project!
       @tracks = project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|

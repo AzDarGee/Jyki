@@ -22,6 +22,10 @@ Rails.application.routes.draw do
     post "ai_analysis", action: :ai_analysis, as: :workstation_ai_analysis
   end
 
+  namespace :workstation do
+    resources :sound_library_items, only: [ :create, :destroy ]
+  end
+
   # Studio Auth RBAC, Identity & Project Collaborator ACL Turbo Stream endpoints
   scope :studio_auth, controller: :studio_auth do
     patch "identity", action: :update_identity, as: :studio_auth_identity

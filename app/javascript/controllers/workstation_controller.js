@@ -10,6 +10,7 @@ export default class extends Controller {
     "createWorkspace", "djWorkspace",
     "songView", "ideasView",
     "soundBrowser", "librarySearch", "libraryTabButton", "libraryList", "libraryCard",
+    "soundUploadForm", "soundUploadInput", "soundEmptyState",
     "playButton", "stopButton", "recordButton",
     "bpmDisplay", "positionDisplay",
     "sampleRateButton", "sampleRateLabel", "bitDepthButton", "bitDepthLabel",
@@ -329,37 +330,67 @@ export default class extends Controller {
   switchLibraryTab(event) {
     const selectedTab = event.currentTarget.dataset.libraryTab
     if (!selectedTab) return
+    this.activateLibraryTab(selectedTab)
+    this.ensureRootUrlLocked()
+  }
+
+  activateLibraryTab(selectedTab) {
     this.libraryTabValue = selectedTab
 
     this.libraryTabButtonTargets.forEach((btn) => {
       const active = btn.dataset.libraryTab === selectedTab
       btn.setAttribute("aria-selected", active ? "true" : "false")
       btn.className = active
-        ? "h-6 rounded-xs text-[11px] font-medium transition-colors cursor-pointer bg-[#232220] text-[#f4f4f0] border border-[#3a3632]"
-        : "h-6 rounded-xs text-[11px] font-medium transition-colors cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent"
+        ? "h-6 rounded-xs text-[11px] font-medium transition-colors cursor-pointer bg-[#232220] text-[#f4f4f0] border border-[#3a3632] flex items-center justify-center gap-1"
+        : "h-6 rounded-xs text-[11px] font-medium transition-colors cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent flex items-center justify-center gap-1"
     })
 
     this.filterLibrary()
-    this.ensureRootUrlLocked()
+  }
+
+  submitSoundUpload() {
+    if (!this.hasSoundUploadInputTarget || !this.hasSoundUploadFormTarget) return
+    if (!this.soundUploadInputTarget.files || this.soundUploadInputTarget.files.length === 0) return
+
+    this.activateLibraryTab("my_samples")
+    this.soundUploadFormTarget.requestSubmit()
+  }
+
+  resetSoundUploadInput() {
+    if (this.hasSoundUploadInputTarget) {
+      this.soundUploadInputTarget.value = ""
+    }
+    this.filterLibrary()
   }
 
   filterLibrary() {
     const query = this.hasLibrarySearchTarget ? this.librarySearchTarget.value.trim().toLowerCase() : ""
+    let visibleUserCount = 0
+
     this.libraryCardTargets.forEach((card) => {
       const matchesTab = card.dataset.category === this.libraryTabValue
       const matchesQuery =
         !query ||
         (card.dataset.title && card.dataset.title.includes(query)) ||
         (card.dataset.subtitle && card.dataset.subtitle.includes(query))
-      card.classList.toggle("hidden", !(matchesTab && matchesQuery))
+      const visible = matchesTab && matchesQuery
+      card.classList.toggle("hidden", !visible)
+      if (visible && card.dataset.category === "my_samples") {
+        visibleUserCount += 1
+      }
     })
+
+    if (this.hasSoundEmptyStateTarget) {
+      const showEmpty = this.libraryTabValue === "my_samples" && visibleUserCount === 0 && !query
+      this.soundEmptyStateTarget.classList.toggle("hidden", !showEmpty)
+    }
   }
 
   selectLibraryItem(event) {
     const selected = event.currentTarget
     this.libraryCardTargets.forEach((card) => {
       const isTarget = card === selected
-      card.className = `${card.classList.contains("hidden") ? "hidden " : ""}p-2.5 rounded cursor-grab active:cursor-grabbing transition-all ${isTarget
+      card.className = `${card.classList.contains("hidden") ? "hidden " : ""}group p-2.5 rounded cursor-grab active:cursor-grabbing transition-all ${isTarget
           ? "bg-[#171411] border border-[#5c3d1e] shadow-[inset_0_0_0_1px_rgba(217,119,6,0.12)]"
           : "bg-[#121214] border border-[#22201e] hover:border-[#3d352e]"
         }`
@@ -371,7 +402,8 @@ export default class extends Controller {
     if (!event.dataTransfer) return
     event.dataTransfer.setData("text/plain", JSON.stringify({
       title: card.dataset.itemTitle,
-      kind: card.dataset.itemKind || "audio"
+      kind: card.dataset.itemKind || "audio",
+      url: card.dataset.itemUrl || null
     }))
   }
 

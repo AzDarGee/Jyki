@@ -35,7 +35,9 @@
     <div class="flex-1 flex overflow-hidden" data-workstation-target="createWorkspace">
 
       <%# Column 1: Left Sound Browser %>
-      <%= render "workstation/sound_browser", library_items: @library_items %>
+      <%= render "workstation/sound_browser",
+            library_items: @library_items,
+            user_sound_library_items: @user_sound_library_items if user_signed_in? %>
 
       <%# Column 2 & 3 Wrapper: Center Stage Header + Track Headers + Multi-Backend DAW Timeline %>
       <div class="flex-1 flex flex-col overflow-hidden bg-[#0c0b0a]">

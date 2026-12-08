@@ -1,0 +1,13 @@
+<% hidden = local_assigns.fetch(:hidden, true) %>
+<div id="sound_browser_empty_state"
+     data-workstation-target="soundEmptyState"
+     class="<%= hidden ? 'hidden' : '' %> p-3 rounded border border-dashed border-[#2f2b27] bg-[#121110] text-center space-y-1.5">
+  <div class="text-[11px] font-medium text-[#e5e2dc]">No personal samples yet</div>
+  <p class="text-[10px] text-[#8e8a83] leading-relaxed">
+    Upload WAV, MP3, FLAC, AIFF, OGG, or MIDI (.mid) files to your personal S3 sound library.
+  </p>
+  <label for="sound_library_upload_input"
+         class="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#231911] hover:bg-[#2f2115] border border-[#5c3d1e] text-[#f59e0b] text-[10px] font-semibold cursor-pointer transition-colors">
+    <span>+ Upload Files</span>
+  </label>
+</div>

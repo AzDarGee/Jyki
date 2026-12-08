@@ -1,4 +1,5 @@
 <%# Column 1: Left Sound Browser %>
+<% user_items = local_assigns.fetch(:user_sound_library_items, []) %>
 <aside class="w-64 border-r border-[#221f1d] bg-[#0e0d0c] flex flex-col p-2.5 shrink-0"
        data-zone="sound-browser"
        data-workstation-target="soundBrowser"
@@ -9,6 +10,34 @@
       <span class="text-[#f59e0b]">📂</span>
       <span>Sound Libraries & Plugins</span>
     </h2>
+  </div>
+
+  <%# Multi-File Audio & MIDI Upload Form (Active Storage -> S3, scoped to current_user) %>
+  <div class="mb-2">
+    <%= form_with url: workstation_sound_library_items_path,
+                  method: :post,
+                  multipart: true,
+                  data: {
+                    workstation_target: "soundUploadForm",
+                    action: "turbo:submit-end->workstation#resetSoundUploadInput"
+                  },
+                  class: "flex items-center gap-1.5" do %>
+      <input type="file"
+             id="sound_library_upload_input"
+             name="sound_library_item[files][]"
+             multiple
+             accept="audio/*,.wav,.mp3,.flac,.aiff,.aif,.ogg,.m4a,.aac,.webm,.opus,.mid,.midi,audio/midi,audio/x-midi"
+             aria-label="Upload audio and MIDI files"
+             data-workstation-target="soundUploadInput"
+             data-action="change->workstation#submitSoundUpload"
+             class="sr-only" />
+      <label for="sound_library_upload_input"
+             class="flex-1 h-7 px-2.5 rounded bg-[#1b1612] hover:bg-[#261d14] border border-[#5c3d1e] text-[#f59e0b] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+        <span>⬆</span>
+        <span>Upload Audio / MIDI</span>
+      </label>
+    <% end %>
+    <div id="sound_browser_upload_status"></div>
   </div>
 
   <%# Search Input %>
@@ -40,8 +69,10 @@
             data-library-tab="my_samples"
             data-workstation-target="libraryTabButton"
             data-action="click->workstation#switchLibraryTab"
-            class="h-6 rounded-xs text-[11px] font-medium transition-colors cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent">
-      My Samples
+            class="h-6 rounded-xs text-[11px] font-medium transition-colors cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent flex items-center justify-center gap-1">
+      <span>My Samples</span>
+      <span id="sound_browser_my_samples_count"
+            class="px-1 rounded bg-[#1e1c1a] text-[9px] font-mono text-[#a39e96]"><%= user_items.size %></span>
     </button>
   </div>
 
@@ -65,6 +96,15 @@
         </div>
       </div>
     <% end %>
+
+    <%# User-owned Active Storage Audio & MIDI Files %>
+    <div id="sound_browser_user_items" class="space-y-1.5">
+      <% user_items.each do |item| %>
+        <%= render "workstation/sound_library_item_card", item: item, visible: false %>
+      <% end %>
+    </div>
+
+    <%= render "workstation/sound_browser_empty_state", hidden: true %>
   </div>
 </aside>
 

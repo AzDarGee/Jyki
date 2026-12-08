@@ -26,13 +26,13 @@ class TurboFailureApp < Devise::FailureApp
                 locals: {
                   current_producer: nil,
                   resource: User.new,
-                  auth_error: i18n_message(:invalid),
+                  auth_error: auth_error_message,
                   active_tab: "signin",
                   open: true
                 }
               ) %>
         ERB
+        locals: { auth_error_message: i18n_message(:invalid) }
       )
     end
 end
-

@@ -3,6 +3,8 @@
 require "test_helper"
 
 class WorkstationControllerTest < ActionDispatch::IntegrationTest
+  include Devise::Test::IntegrationHelpers
+
   self.fixture_table_names = []
 
   test "renders Jaku workstation SPA shell at root URL with all 5 zones" do
@@ -52,8 +54,8 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-zone='transport'] button", /Song/
     assert_select "[data-zone='transport'] button", /Batch & Export/
 
-    # Zone D: Main Center Workstation Area (Library, Track Headers, Timeline Canvas, Utility Rail)
-    assert_select "[data-zone='sound-browser']", /Sound Libraries & Plugins/
+    # Zone D: Main Center Workstation Area (Track Headers, Timeline Canvas, Utility Rail; Sound Browser hidden when signed out)
+    assert_select "[data-zone='sound-browser']", count: 0
     assert_select "[data-zone='track-headers'][class*='transition-all']", /01\. Sub Bass 808/
     assert_select "[data-mixer-target='trackHeaderRow'][data-action*='mixer#handleTrackRowClick']", minimum: 4
     assert_select "[data-mixer-target='collapsedTrackPill']", minimum: 4
@@ -71,6 +73,21 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     # Zone E: Bottom Mixer Console & Smooth Gain Automation Drawer
     assert_select "[data-zone='mixer-console']", /MIXER CONSOLE & SMOOTH GAIN AUTOMATION/
     assert_select "[data-zone='mixer-console']", /INSERTS/
+  end
+
+  test "renders sound libraries and plugins browser when user is signed in" do
+    user = User.create!(
+      username: "producer",
+      email: "producer@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+    sign_in user
+
+    get workstation_url
+    assert_response :success
+    assert_select "[data-zone='sound-browser']", /Sound Libraries & Plugins/
   end
 
   test "appends a new track via turbo stream without redirecting URL and persists it in the database" do
