@@ -1,9 +1,14 @@
 <%# DJ 6-DECK PHASE-LOCKED PARALLEL BEATGRID WORKSPACE %>
-<div class="hidden flex-1 flex-col p-2 gap-2 overflow-y-auto bg-[#09090b]"
+<%
+  ui_state = local_assigns[:ui_state] || {}
+  is_dj_mode = ui_state["mode"] == "dj"
+  master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+%>
+<div class="<%= is_dj_mode ? 'flex' : 'hidden' %> flex-1 flex-col p-2 gap-2 overflow-y-auto bg-[#09090b]"
      data-workstation-target="djWorkspace"
      data-controller="dj-beatgrid"
      data-dj-beatgrid-master-deck-value="A"
-     data-dj-beatgrid-master-bpm-value="128.0"
+     data-dj-beatgrid-master-bpm-value="<%= transport[:bpm] || 128.0 %>"
      data-dj-beatgrid-quantize-value="true"
      data-dj-beatgrid-playing-value="false"
      aria-label="Jaku 6-Deck Phase-Locked DJ Workstation">
@@ -17,11 +22,21 @@
       <div class="font-mono text-xs tracking-wider text-[#b5b0a8] flex items-center gap-2">
         <span class="text-[#d97706]">◎</span>
         <span data-dj-beatgrid-target="headerReadout">
-          PHASE-LOCKED PARALLEL BEATGRID · MASTER A · 128.00 BPM
+          PHASE-LOCKED PARALLEL BEATGRID · MASTER A · <%= format("%.2f", (transport[:bpm] || 128).to_f) %> BPM
         </span>
       </div>
 
       <div class="flex items-center gap-2">
+        <button type="button"
+                data-workstation-target="masterAudioSyncButton"
+                data-action="click->workstation#toggleMasterAudioSync"
+                aria-pressed="<%= master_sync_on ? 'true' : 'false' %>"
+                title="Sync or De-Sync DJ Deck Master Out with Workstation & Studio Master Out"
+                class="px-2.5 py-1 text-xs font-mono rounded border cursor-pointer transition-colors flex items-center gap-1 <%= master_sync_on ? 'border-[#14b8a6]/70 bg-[#0f2422] text-[#2dd4bf]' : 'border-[#7c3f1c] bg-[#231911] text-[#f59e0b]' %>">
+          <span><%= master_sync_on ? "🔗" : "⛓" %></span>
+          <span data-workstation-target="masterAudioSyncLabel"><%= master_sync_on ? "Master Sync ON" : "Master Split" %></span>
+        </button>
+
         <button type="button"
                 data-dj-beatgrid-target="quantizeButton"
                 data-action="click->dj-beatgrid#toggleQuantize"

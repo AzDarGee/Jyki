@@ -1,5 +1,13 @@
 <%# ZONE B: Master Meter / Global Spectrogram Strip %>
-<section class="h-12 mx-2 my-1 rounded border border-[#26221e] bg-[#0e0d0c] flex items-center justify-between px-4 shrink-0 relative overflow-hidden"
+<%
+  ui_state = local_assigns[:ui_state] || {}
+  master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+  sources = ui_state["master_audio_sources"].is_a?(Hash) ? ui_state["master_audio_sources"] : { "workstation" => true, "dj" => true, "studio" => true }
+  daw_on = sources.key?("workstation") ? sources["workstation"] : true
+  dj_on = sources.key?("dj") ? sources["dj"] : true
+  studio_on = sources.key?("studio") ? sources["studio"] : true
+%>
+<section class="h-12 mx-2 my-1 rounded border border-[#26221e] bg-[#0e0d0c] flex items-center justify-between px-1 shrink-0 relative overflow-hidden"
          data-zone="master-meter"
          aria-label="Master Oscilloscope and LUFS Loudness Meter">
   <%# Full-width horizontal master oscilloscope / FFT spectrum canvas (click to toggle WAVE <-> FFT) %>
@@ -11,14 +19,59 @@
             class="w-full h-9 block relative z-10 cursor-pointer"></canvas>
   </div>
 
-  <%# Right side: WAVE/FFT mode toggle + Dual vertical stereo peak meter bars + LUFS readout %>
-  <div class="flex items-center gap-2.5 pl-3 border-l border-[#221f1d] shrink-0">
+  <%# Right side: Master Audio Sync/De-Sync Toggle + Bus Routing Pills + WAVE/FFT + Stereo Peak + LUFS %>
+  <div class="flex items-center gap-2 pl-3 border-l border-[#221f1d] shrink-0">
+    <%# Master Audio Sync / De-Sync Toggle (Workstation <-> DJ Deck Master Out <-> Studio Master Out) %>
+    <div class="flex items-center gap-1 bg-[#09090b] px-1.5 py-0.5 rounded border border-[#221f1d]"
+         role="group"
+         aria-label="Master Audio Bus Sync Controls">
+      <button type="button"
+              data-workstation-target="masterAudioSyncButton"
+              data-action="click->workstation#toggleMasterAudioSync"
+              aria-pressed="<%= master_sync_on ? 'true' : 'false' %>"
+              title="Toggle sync/de-sync of Workstation, DJ Deck Master Out, and Studio Master Out"
+              class="h-6 px-2 rounded font-mono text-[9px] font-bold uppercase flex items-center gap-1 cursor-pointer transition-colors <%= master_sync_on ? 'bg-[#0f2422] border border-[#14b8a6]/70 text-[#2dd4bf]' : 'bg-[#231911] border border-[#7c3f1c] text-[#f59e0b]' %>">
+        <span><%= master_sync_on ? "🔗" : "⛓" %></span>
+        <span data-workstation-target="masterAudioSyncLabel"><%= master_sync_on ? "Master Sync ON" : "Master Split" %></span>
+      </button>
+
+      <div class="hidden lg:flex items-center gap-0.5 font-mono text-[8px]">
+        <button type="button"
+                data-bus-source="workstation"
+                data-workstation-target="masterBusSourceButton"
+                data-action="click->workstation#toggleMasterBusSource"
+                aria-pressed="<%= daw_on ? 'true' : 'false' %>"
+                title="Workstation DAW Master Out (Click to toggle routing when de-synced)"
+                class="h-5 px-1.5 rounded-xs border cursor-pointer transition-colors <%= daw_on ? 'bg-[#122624] border-[#1f5c54] text-[#2dd4bf]' : 'bg-[#141312] border-[#262320] text-[#52525b] line-through' %>">
+          DAW
+        </button>
+        <button type="button"
+                data-bus-source="dj"
+                data-workstation-target="masterBusSourceButton"
+                data-action="click->workstation#toggleMasterBusSource"
+                aria-pressed="<%= dj_on ? 'true' : 'false' %>"
+                title="DJ 6-Deck Master Out (Click to toggle routing when de-synced)"
+                class="h-5 px-1.5 rounded-xs border cursor-pointer transition-colors <%= dj_on ? 'bg-[#231911] border-[#5c3d1e] text-[#f5a623]' : 'bg-[#141312] border-[#262320] text-[#52525b] line-through' %>">
+          DJ
+        </button>
+        <button type="button"
+                data-bus-source="studio"
+                data-workstation-target="masterBusSourceButton"
+                data-action="click->workstation#toggleMasterBusSource"
+                aria-pressed="<%= studio_on ? 'true' : 'false' %>"
+                title="Studio Master Out (/studio) (Click to toggle routing when de-synced)"
+                class="h-5 px-1.5 rounded-xs border cursor-pointer transition-colors <%= studio_on ? 'bg-[#1a1626] border-[#4c3a7a] text-[#c4b5fd]' : 'bg-[#141312] border-[#262320] text-[#52525b] line-through' %>">
+          STUDIO
+        </button>
+      </div>
+    </div>
+
     <button type="button"
             data-workstation-target="meterModeButton"
             data-action="click->workstation#toggleMasterMeterMode"
             title="Switch Master Meter between Time-Domain Waveform and 128-Band FFT Spectrum"
             class="h-6 px-2 rounded bg-[#161514] border border-[#262320] hover:border-[#14b8a6] font-mono text-[9px] font-bold text-[#14b8a6] uppercase cursor-pointer transition-colors">
-      WAVE
+      <%= ui_state["master_meter_mode"] == "fft" ? "FFT" : "WAVE" %>
     </button>
 
     <div class="flex items-end gap-1 h-7 bg-[#09090b] px-1.5 py-1 rounded border border-[#221f1d]"

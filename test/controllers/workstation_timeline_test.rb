@@ -251,4 +251,99 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     assert_equal "1762809600000-0002-node_a", project.state_jsonb.dig("hlc", "bpm")
     assert_equal "1762809600000-0002-node_a", track.state_jsonb.dig("hlc", "input_routing_jsonb.clips")
   end
+
+  test "persists per-user cloud UI state independently across different users" do
+    user_b = User.create!(
+      username: "studio_collab_b",
+      email: "studio_collab_b@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+
+    # User A signs in, closes mixer drawer, turns automation OFF, de-syncs master audio
+    sign_in @user
+    get workstation_url
+    assert_response :success
+    project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
+
+    patch workstation_ui_state_url, params: {
+      project_uuid: project.uuid,
+      ui_state: {
+        mixer_open: false,
+        auto_lanes: false,
+        master_audio_sync: false,
+        master_audio_sources: { workstation: true, dj: false, studio: true },
+        updated_at_ms: 1762810000000
+      }
+    }, as: :json
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal false, body.dig("ui_state", "mixer_open")
+    assert_equal false, body.dig("ui_state", "auto_lanes")
+    assert_equal false, body.dig("ui_state", "master_audio_sync")
+
+    # Reload for User A -> renders mixer hidden, automation OFF, master audio de-synced
+    get workstation_url
+    assert_response :success
+    assert_select "#jaku_workstation[data-workstation-mixer-open-value='false']"
+    assert_select "#jaku_workstation[data-workstation-auto-lanes-value='false']"
+    assert_select "#jaku_workstation[data-workstation-master-audio-sync-value='false']"
+    assert_select "footer[data-zone='mixer-console'].hidden"
+    assert_select "button[data-workstation-target='autoLanesButton'][aria-pressed='false']"
+    assert_select "button[data-workstation-target='masterAudioSyncButton'][aria-pressed='false']"
+
+    # User B signs in -> still sees default mixer OPEN, automation ON, master audio SYNCED!
+    sign_out @user
+    sign_in user_b
+    get workstation_url
+    assert_response :success
+    assert_select "#jaku_workstation[data-workstation-mixer-open-value='true']"
+    assert_select "#jaku_workstation[data-workstation-auto-lanes-value='true']"
+    assert_select "#jaku_workstation[data-workstation-master-audio-sync-value='true']"
+    assert_select "footer[data-zone='mixer-console']:not(.hidden)"
+    assert_select "button[data-workstation-target='autoLanesButton'][aria-pressed='true']"
+    assert_select "button[data-workstation-target='masterAudioSyncButton'][aria-pressed='true']"
+  end
+
+  test "supports inline track rename persistence, manual decimal BPM, and master audio sync controls" do
+    sign_in @user
+    get workstation_url
+    assert_response :success
+    track = Track.order(:position, :id).first
+
+    # Inline track rename UI controls and manual BPM input exist
+    assert_select "#track_header_row_#{track.id} [data-mixer-target='trackNameLabel']"
+    assert_select "[data-zone='transport'] input[data-workstation-target='bpmInput']"
+    assert_select "[data-zone='master-meter'] button[data-workstation-target='masterAudioSyncButton']"
+    assert_select "[data-zone='dj-beatgrid'] button[data-workstation-target='masterAudioSyncButton']"
+
+    # Rename track via PATCH /workstation/mixer
+    patch workstation_mixer_url, params: {
+      mixer: {
+        track_id: track.id,
+        name: "01. Tabla Sub Bass"
+      }
+    }, as: :json
+    assert_response :success
+    track.reload
+    assert_equal "01. Tabla Sub Bass", track.name
+    assert_equal "01. Tabla Sub Bass", track.input_routing_jsonb["short_name"]
+
+    # Manual decimal BPM via PATCH /workstation/timeline
+    patch workstation_timeline_url, params: {
+      timeline: { bpm: 137.5 }
+    }, as: :json
+    assert_response :success
+
+    get workstation_url
+    assert_response :success
+    assert_select "#track_header_row_#{track.id}[data-track-name='01. Tabla Sub Bass']"
+    assert_select "[data-workstation-target='bpmDisplay']", text: "137.5"
+
+    # Studio page also exposes Master Audio Sync toggle
+    get studio_url
+    assert_response :success
+    assert_select "button[data-studio-target='masterAudioSyncButton']"
+  end
 end

@@ -1,6 +1,8 @@
 <%# Column 1: Left Sound Browser %>
 <% user_items = local_assigns.fetch(:user_sound_library_items, []) %>
-<aside class="w-64 border-r border-[#221f1d] bg-[#0e0d0c] flex flex-col p-2.5 shrink-0"
+<% ui_state = local_assigns[:ui_state] || {} %>
+<% sound_browser_open = ui_state.key?("sound_browser_open") ? ui_state["sound_browser_open"] : true %>
+<aside class="<%= sound_browser_open ? 'flex' : 'hidden' %> w-64 border-r border-[#221f1d] bg-[#0e0d0c] flex-col p-2.5 shrink-0"
        data-zone="sound-browser"
        data-workstation-target="soundBrowser"
        aria-label="Sound Libraries and Plugins Browser">

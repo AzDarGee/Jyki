@@ -238,7 +238,7 @@ class WorkstationController < ApplicationController
   end
 
   def update_mixer
-    mixer_params = params.expect(mixer: [ :track_id, :track_uuid, :gain_db, :pan, :muted, :soloed, :armed, :nr ])
+    mixer_params = params.expect(mixer: [ :track_id, :track_uuid, :name, :gain_db, :pan, :muted, :soloed, :armed, :nr ])
     track = Track.find_by(id: mixer_params[:track_id])
     if track.nil? && mixer_params[:track_uuid].present?
       track = Track.find_by(uuid: mixer_params[:track_uuid])
@@ -247,6 +247,15 @@ class WorkstationController < ApplicationController
     result = nil
     if track
       changes = {}
+      routing_patch = {}
+      if mixer_params.key?(:name)
+        clean_name = mixer_params[:name].to_s.strip.slice(0, 80)
+        if clean_name.present?
+          changes["name"] = clean_name
+          routing_patch["short_name"] = clean_name
+          routing_patch["mixer_name"] = clean_name
+        end
+      end
       changes["volume_db"] = mixer_params[:gain_db].to_f if mixer_params.key?(:gain_db)
       if mixer_params.key?(:pan)
         pan_val = mixer_params[:pan].to_f
@@ -257,8 +266,9 @@ class WorkstationController < ApplicationController
       changes["armed"] = ActiveModel::Type::Boolean.new.cast(mixer_params[:armed]) if mixer_params.key?(:armed)
 
       if mixer_params.key?(:nr)
-        changes["input_routing_jsonb"] = { "nr" => ActiveModel::Type::Boolean.new.cast(mixer_params[:nr]) }
+        routing_patch["nr"] = ActiveModel::Type::Boolean.new.cast(mixer_params[:nr])
       end
+      changes["input_routing_jsonb"] = routing_patch if routing_patch.any?
 
       raw_fx_chain = params.dig(:mixer, :fx_chain)
       if raw_fx_chain.is_a?(Array)
@@ -437,6 +447,31 @@ class WorkstationController < ApplicationController
     end
   end
 
+  def update_ui_state
+    project_uuid = params[:project_uuid].presence || ensure_workstation_project!.uuid
+    raw_state = params[:ui_state].is_a?(ActionController::Parameters) ? params[:ui_state] : ActionController::Parameters.new
+
+    if user_signed_in?
+      merged = current_user.merge_workstation_ui_preferences!(raw_state, project_uuid)
+      render json: {
+        status: "synced",
+        scope: "cloud",
+        user_id: current_user.id,
+        project_uuid: project_uuid,
+        ui_state: merged
+      }, status: :ok
+    else
+      sanitized = User.sanitize_ui_preferences(raw_state)
+      merged = User::DEFAULT_UI_PREFERENCES.deep_dup.merge(sanitized)
+      render json: {
+        status: "local_only",
+        scope: "guest",
+        project_uuid: project_uuid,
+        ui_state: merged
+      }, status: :ok
+    end
+  end
+
   def ai_analysis
     analysis_params = params.expect(ai: [ :prompt, :mode ])
     @analysis_result = {
@@ -468,19 +503,28 @@ class WorkstationController < ApplicationController
     def load_workstation_state
       project = ensure_workstation_project!
       @project = project
+      @user_ui_state =
+        if user_signed_in?
+          current_user.workstation_ui_preferences(project.uuid)
+        else
+          User::DEFAULT_UI_PREFERENCES.deep_dup
+        end
       @crdt_branches = CrdtBranch.default_branches
       @active_branch = @project.crdt_branch || @crdt_branches.first
       @studio_note = @project.settings_jsonb&.dig("studio_note") || {}
       stored_timeline = project.settings_jsonb&.dig("timeline") || {}
       @timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
+        "follow_playhead" => @user_ui_state["follow_playhead"],
         "time_signature_numerator" => (project.time_signature_numerator || 4).to_i,
         "time_signature_denominator" => (project.time_signature_denominator || 4).to_i
       )
 
       audio_cfg = project.settings_jsonb&.dig("audio") || {}
       sample_rate_khz = (project.sample_rate.to_f / 1000.0).round(1)
+      bpm_float = project.bpm.to_f.round(2)
+      formatted_bpm = (bpm_float == bpm_float.to_i) ? bpm_float.to_i : bpm_float
       @transport = {
-        bpm: project.bpm.to_f.round,
+        bpm: formatted_bpm,
         position: "1.1",
         time_signature: "#{@timeline_config['time_signature_numerator']}/#{@timeline_config['time_signature_denominator']}",
         sample_rate: "#{sample_rate_khz} kHz",

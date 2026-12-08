@@ -297,9 +297,146 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_in_delta 5.5, edited_marker["bar"].to_f, 0.01
     assert_equal "#38bdf8", edited_marker["color"]
 
-    # Check browser console for severe JS errors
-    logs = page.driver.browser.logs.get(:browser).select { |entry| entry.level == "SEVERE" }
+    # Check browser console for severe JS errors (ignoring optional unbuilt WASM binary 404)
+    logs = page.driver.browser.logs.get(:browser).select do |entry|
+      entry.level == "SEVERE" && !entry.message.include?("jyki_master_meter.wasm")
+    end
     assert_empty logs, "Expected zero severe browser console errors, got: #{logs.map(&:message).join('; ')}"
+  end
+
+  test "supports clip portion selection, Ableton stretch looping, per-user local+cloud UI state, inline track rename, Shift+select multi-track edit, manual BPM, and master audio sync toggle" do
+    user_b = User.create!(
+      username: "daw_system_collab_b",
+      email: "daw_system_collab_b@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+
+    sign_in @user
+    visit workstation_url
+    assert_selector "#jaku-daw-timeline-canvas[data-instance-count]"
+
+    canvas_rect = page.evaluate_script("(() => { const r = document.getElementById('jaku-daw-timeline-canvas').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()")
+
+    # 1A. Hover & drag across interior of Track 0 audio clip body (bar 1.0..3.0 -> x 0..136, drag bar 1.5..2.5 -> x 34..102)
+    page.execute_script(<<~JS, canvas_rect["left"] + 34, canvas_rect["left"] + 102, canvas_rect["top"] + 62)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: arguments[0], clientY: arguments[2] }));
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[2] }));
+    JS
+
+    sel_start = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionStart)")
+    sel_end = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipSelectionEnd)")
+    assert_operator sel_end - sel_start, :>=, 0.9, "Dragging across clip body should select a clip portion (got #{sel_start}..#{sel_end})"
+    assert_selector "#jaku-daw-clip-inspector [data-clip-inspector='crop']", visible: true
+    assert_match(/SEL /, find("#jaku-daw-clip-inspector [data-clip-inspector='range']").text)
+
+    # Isolate / Split the selected portion into its own editable clip
+    clips_before_isolate = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipCount)")
+    find("#jaku-daw-clip-inspector [data-clip-inspector='split']").click
+    clips_after_isolate = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipCount)")
+    assert_equal clips_before_isolate + 2, clips_after_isolate, "Isolating an interior clip portion should split into left, selected, and right clips"
+
+    # 1B. Ableton-style stretch looping: stretch Track 1 MIDI clip ("MIDI COUNTER LEAD", bar 5..8 -> right edge x = 7 * 68 = 476)
+    # at y = 152 (below automation nodes) past its 3-bar natural length to x = 748 (bar 12 -> 7 bars = 2.33x repeat!)
+    page.execute_script(<<~JS, canvas_rect["left"] + 473, canvas_rect["left"] + 748, canvas_rect["top"] + 152)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[2] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[1], clientY: arguments[2] }));
+    JS
+    assert_equal "true", page.evaluate_script("document.getElementById('jaku-daw-timeline-canvas').dataset.primaryClipLoopEnabled")
+    repeat_count = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.primaryClipRepeatCount)")
+    assert_operator repeat_count, :>, 2.0, "Stretching clip past natural length should enable Ableton looping (>2x repeat, got #{repeat_count})"
+
+    # 3. Inline track name editing
+    first_track_id = page.evaluate_script("Number(document.querySelector('[data-mixer-target=\"trackHeaderRow\"]').dataset.trackId)")
+    find("#track_header_row_#{first_track_id} [data-mixer-target='trackNameLabel']").double_click
+    rename_input = find("#track_header_row_#{first_track_id} input[data-inline-track-rename='true']")
+    rename_input.set("01. Deep Tabla 808")
+    rename_input.send_keys(:enter)
+    assert_equal "01. Deep Tabla 808", find("#track_header_row_#{first_track_id} [data-mixer-target='trackNameLabel']").text
+    assert_equal "01. Deep Tabla 808", find("#mixer_channel_card_#{first_track_id} [data-mixer-target='mixerTrackNameLabel']").text
+
+    # 4. SHIFT+select multiple tracks & edit simultaneously
+    track_ids = page.evaluate_script("Array.from(document.querySelectorAll('[data-mixer-target=\"trackHeaderRow\"]')).map(el => Number(el.dataset.trackId))")
+    assert_operator track_ids.length, :>=, 3
+    find("#track_header_row_#{track_ids[0]}").click
+    page.execute_script(<<~JS, track_ids[2])
+      const row = document.getElementById("track_header_row_" + arguments[0]);
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+    JS
+    assert_selector "[data-mixer-target='multiSelectBadge']", text: "3 SEL", visible: true
+    assert_equal "true", find("#track_header_row_#{track_ids[0]}")["data-selected"]
+    assert_equal "true", find("#track_header_row_#{track_ids[1]}")["data-selected"]
+    assert_equal "true", find("#track_header_row_#{track_ids[2]}")["data-selected"]
+
+    # Clicking Mute on track 0 mutes ALL 3 selected tracks simultaneously!
+    find("#track_header_row_#{track_ids[0]} button[data-flag='muted']").click
+    track_ids.first(3).each do |tid|
+      assert_equal "true", find("#track_header_row_#{tid} button[data-flag='muted']")["aria-pressed"]
+    end
+
+    # 5. Manual BPM entry (decimal tempo)
+    find("[data-workstation-target='bpmEditButton']").click
+    bpm_input = find("input[data-workstation-target='bpmInput']")
+    bpm_input.set("142.5")
+    bpm_input.send_keys(:enter)
+    assert_equal "142.5", find("[data-workstation-target='bpmDisplay']").text
+    assert_equal "142.5", page.evaluate_script("document.getElementById('jaku-daw-timeline-canvas').dataset.dawTimelineBpmValue")
+
+    # 6. Master Audio Sync / De-Sync toggle (Workstation <-> DJ Deck <-> Studio)
+    sync_btn = find("[data-zone='master-meter'] button[data-workstation-target='masterAudioSyncButton']")
+    assert_equal "true", sync_btn["aria-pressed"]
+    # When synced, manual BPM 142.5 propagated to DJ Beatgrid readout!
+    assert_match(/142\.50 BPM/, page.evaluate_script("document.querySelector('[data-dj-beatgrid-target=\"headerReadout\"]').textContent"))
+
+    # Toggle De-Sync OFF -> changing Workstation BPM to 118 must NOT overwrite DJ Beatgrid's 142.50 BPM
+    sync_btn.click
+    assert_equal "false", sync_btn["aria-pressed"]
+    assert_match(/Master Split/i, find("[data-zone='master-meter'] [data-workstation-target='masterAudioSyncLabel']").text)
+
+    find("[data-workstation-target='bpmEditButton']").click
+    bpm_input = find("input[data-workstation-target='bpmInput']")
+    bpm_input.set("118")
+    bpm_input.send_keys(:enter)
+    assert_equal "118", find("[data-workstation-target='bpmDisplay']").text
+    assert_match(/142\.50 BPM/, page.evaluate_script("document.querySelector('[data-dj-beatgrid-target=\"headerReadout\"]').textContent"))
+
+    # 2. Per-user local cache + cloud UI state isolation (User A closes Mixer & turns Auto OFF)
+    find("button[data-workstation-target='mixerToggleButton']").click
+    find("button[data-workstation-target='autoLanesButton']").click
+    assert_selector "footer[data-zone='mixer-console'].hidden", visible: :all
+    assert_equal "false", find("button[data-workstation-target='autoLanesButton']")["aria-pressed"]
+
+    sleep 0.6
+
+    # Reload as User A -> mixer stays closed, automation stays OFF, Master Split stays OFF, rename & BPM persisted!
+    visit workstation_url
+    assert_selector "footer[data-zone='mixer-console'].hidden", visible: :all
+    assert_equal "false", find("button[data-workstation-target='autoLanesButton']")["aria-pressed"]
+    assert_equal "false", find("[data-zone='master-meter'] button[data-workstation-target='masterAudioSyncButton']")["aria-pressed"]
+    assert_equal "01. Deep Tabla 808", find("#track_header_row_#{first_track_id} [data-mixer-target='trackNameLabel']").text
+    assert_equal "118", find("[data-workstation-target='bpmDisplay']").text
+
+    # Sign in as User B -> User B still sees Mixer OPEN, Automation ON, and Master Sync ON!
+    sign_out @user
+    sign_in user_b
+    visit workstation_url
+    assert_selector "footer[data-zone='mixer-console']", visible: true
+    assert_equal "true", find("button[data-workstation-target='autoLanesButton']")["aria-pressed"]
+    assert_equal "true", find("[data-zone='master-meter'] button[data-workstation-target='masterAudioSyncButton']")["aria-pressed"]
+
+    # Check browser console for severe JS errors (ignoring optional unbuilt WASM binary 404)
+    logs = page.driver.browser.logs.get(:browser).select do |entry|
+      entry.level == "SEVERE" && !entry.message.include?("jyki_master_meter.wasm")
+    end
+    assert_empty logs, "Expected zero severe browser console errors, got: #{logs.map(&:message).join('; ')}"
+  ensure
+    user_b&.destroy
   end
 
   private

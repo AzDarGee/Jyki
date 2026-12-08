@@ -22,6 +22,36 @@ class User < ApplicationRecord
 
   ROLES = [ "OWNER", "EDITOR", "PRODUCER", "COLLABORATOR", "VIEWER" ].freeze
 
+  DEFAULT_UI_PREFERENCES = {
+    "mixer_open" => true,
+    "auto_lanes" => true,
+    "sound_browser_open" => true,
+    "track_headers_open" => true,
+    "right_sidebar_open" => true,
+    "right_sidebar_tool" => "chat",
+    "mode" => "create",
+    "submode" => "song",
+    "library_tab" => "library",
+    "renderer" => "webgpu",
+    "zoom" => 100.0,
+    "follow_playhead" => true,
+    "master_meter_mode" => "wave",
+    "master_audio_sync" => true,
+    "master_audio_sources" => {
+      "workstation" => true,
+      "dj" => true,
+      "studio" => true
+    },
+    "updated_at_ms" => 0
+  }.freeze
+
+  VALID_RIGHT_SIDEBAR_TOOLS = [ "chat", "branches", "remote", "notes" ].freeze
+  VALID_MODES = [ "create", "dj" ].freeze
+  VALID_SUBMODES = [ "song", "ideas" ].freeze
+  VALID_LIBRARY_TABS = [ "library", "my_samples", "plugins" ].freeze
+  VALID_RENDERERS = [ "webgpu", "webgl2", "canvas2d" ].freeze
+  VALID_METER_MODES = [ "wave", "fft" ].freeze
+
   attr_accessor :login
 
   has_many :projects, dependent: :nullify, inverse_of: :user
@@ -157,6 +187,111 @@ class User < ApplicationRecord
     user.skip_confirmation! if user.respond_to?(:skip_confirmation!) && user.confirmed_at.blank?
     user.save if user.new_record? || user.changed?
     user
+  end
+
+  def self.sanitize_ui_preferences(raw_attrs)
+    return {} unless raw_attrs.respond_to?(:to_h) || raw_attrs.respond_to?(:to_unsafe_h)
+
+    src = (raw_attrs.respond_to?(:to_unsafe_h) ? raw_attrs.to_unsafe_h : raw_attrs.to_h).stringify_keys
+    bool_caster = ActiveModel::Type::Boolean.new
+    out = {}
+
+    %w[
+      mixer_open auto_lanes sound_browser_open track_headers_open
+      right_sidebar_open follow_playhead master_audio_sync
+    ].each do |key|
+      out[key] = bool_caster.cast(src[key]) if src.key?(key)
+    end
+
+    if src.key?("right_sidebar_tool") && VALID_RIGHT_SIDEBAR_TOOLS.include?(src["right_sidebar_tool"].to_s)
+      out["right_sidebar_tool"] = src["right_sidebar_tool"].to_s
+    end
+    if src.key?("mode") && VALID_MODES.include?(src["mode"].to_s)
+      out["mode"] = src["mode"].to_s
+    end
+    if src.key?("submode") && VALID_SUBMODES.include?(src["submode"].to_s)
+      out["submode"] = src["submode"].to_s
+    end
+    if src.key?("library_tab") && VALID_LIBRARY_TABS.include?(src["library_tab"].to_s)
+      out["library_tab"] = src["library_tab"].to_s
+    end
+    if src.key?("renderer") && VALID_RENDERERS.include?(src["renderer"].to_s)
+      out["renderer"] = src["renderer"].to_s
+    end
+    if src.key?("master_meter_mode") && VALID_METER_MODES.include?(src["master_meter_mode"].to_s)
+      out["master_meter_mode"] = src["master_meter_mode"].to_s
+    end
+    if src.key?("zoom")
+      zoom_num = src["zoom"].to_f
+      out["zoom"] = zoom_num.clamp(0.01, 1_000_000.0).round(2) if zoom_num.positive?
+    end
+    if src["master_audio_sources"].is_a?(Hash)
+      raw_sources = src["master_audio_sources"].stringify_keys
+      sources = {}
+      %w[workstation dj studio].each do |src_key|
+        sources[src_key] = bool_caster.cast(raw_sources[src_key]) if raw_sources.key?(src_key)
+      end
+      out["master_audio_sources"] = sources if sources.any?
+    end
+    if src.key?("updated_at_ms")
+      ts = src["updated_at_ms"].to_i
+      out["updated_at_ms"] = ts if ts.positive?
+    end
+
+    out
+  end
+
+  def workstation_ui_preferences(project_key = nil)
+    root = (ui_preferences_jsonb || {}).deep_stringify_keys
+    global_prefs = root["global"].is_a?(Hash) ? root["global"] : {}
+    project_prefs =
+      if project_key.present? && root["projects"].is_a?(Hash) && root["projects"][project_key.to_s].is_a?(Hash)
+        root["projects"][project_key.to_s]
+      else
+        {}
+      end
+
+    merged = DEFAULT_UI_PREFERENCES.deep_dup
+    merged.merge!(global_prefs.except("master_audio_sources"))
+    merged.merge!(project_prefs.except("master_audio_sources"))
+    merged["master_audio_sources"] = DEFAULT_UI_PREFERENCES["master_audio_sources"]
+      .merge(global_prefs["master_audio_sources"].is_a?(Hash) ? global_prefs["master_audio_sources"] : {})
+      .merge(project_prefs["master_audio_sources"].is_a?(Hash) ? project_prefs["master_audio_sources"] : {})
+    merged
+  end
+
+  def merge_workstation_ui_preferences!(raw_attrs, project_key = nil)
+    sanitized = self.class.sanitize_ui_preferences(raw_attrs)
+    return workstation_ui_preferences(project_key) if sanitized.empty?
+
+    sanitized["updated_at_ms"] ||= (Time.current.to_f * 1000).to_i
+
+    root = (ui_preferences_jsonb || {}).deep_stringify_keys
+    root["global"] = {} unless root["global"].is_a?(Hash)
+    root["projects"] = {} unless root["projects"].is_a?(Hash)
+
+    # Master audio sync preferences apply globally across Workstation, DJ Deck, and Studio
+    global_patch = sanitized.slice("master_audio_sync", "master_audio_sources", "master_meter_mode", "updated_at_ms")
+    if global_patch.key?("master_audio_sources")
+      existing_global_sources = root["global"]["master_audio_sources"].is_a?(Hash) ? root["global"]["master_audio_sources"] : {}
+      global_patch["master_audio_sources"] = existing_global_sources.merge(global_patch["master_audio_sources"])
+    end
+    root["global"].merge!(global_patch)
+
+    if project_key.present?
+      pkey = project_key.to_s
+      existing_proj = root["projects"][pkey].is_a?(Hash) ? root["projects"][pkey] : {}
+      if sanitized.key?("master_audio_sources")
+        existing_proj_sources = existing_proj["master_audio_sources"].is_a?(Hash) ? existing_proj["master_audio_sources"] : {}
+        sanitized = sanitized.merge("master_audio_sources" => existing_proj_sources.merge(sanitized["master_audio_sources"]))
+      end
+      root["projects"][pkey] = existing_proj.merge(sanitized)
+    else
+      root["global"].merge!(sanitized)
+    end
+
+    update!(ui_preferences_jsonb: root)
+    workstation_ui_preferences(project_key)
   end
 
   private

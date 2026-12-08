@@ -1,31 +1,35 @@
 <%# Workspace Control Sub-Bar %>
 <% timeline_cfg = local_assigns[:timeline_config] || {} %>
+<% ui_state = local_assigns[:ui_state] || {} %>
+<% auto_on = ui_state.key?("auto_lanes") ? ui_state["auto_lanes"] : true %>
+<% mixer_on = ui_state.key?("mixer_open") ? ui_state["mixer_open"] : true %>
+<% active_renderer = ui_state["renderer"].presence || "webgpu" %>
 <% snap_on = timeline_cfg.key?("snap_enabled") ? timeline_cfg["snap_enabled"] : true %>
 <% grid_step = (timeline_cfg["grid_step_bars"] || 0.25).to_f %>
 <% loop_on = timeline_cfg.key?("loop_enabled") ? timeline_cfg["loop_enabled"] : true %>
-<% follow_on = timeline_cfg.key?("follow_playhead") ? timeline_cfg["follow_playhead"] : true %>
+<% follow_on = ui_state.key?("follow_playhead") ? ui_state["follow_playhead"] : (timeline_cfg.key?("follow_playhead") ? timeline_cfg["follow_playhead"] : true) %>
 <% metro_on = timeline_cfg["metronome_enabled"] ? true : false %>
 <div class="min-h-9 py-1 px-2 border-b border-[#221f1d] bg-[#100f0e] flex flex-wrap items-center justify-between gap-1.5 shrink-0"
      data-zone="workspace-subbar">
   <%# Left Controls %>
   <div class="flex flex-wrap items-center gap-1">
-    <%# Auto Lanes ON %>
+    <%# Auto Lanes ON/OFF (Per-user local + cloud preference) %>
     <button type="button"
             data-action="click->workstation#toggleAutoLanes"
             data-workstation-target="autoLanesButton"
-            aria-pressed="true"
-            title="Toggle Automation Envelopes"
-            class="h-6 px-1.5 rounded bg-[#2b1911] border border-[#7c3f1c] text-[#f5a623] text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0">
-      <span data-workstation-target="autoLanesLabel">Auto ON</span>
+            aria-pressed="<%= auto_on ? 'true' : 'false' %>"
+            title="Toggle Automation Envelopes (saved per user)"
+            class="h-6 px-1.5 rounded text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0 <%= auto_on ? 'bg-[#2b1911] border border-[#7c3f1c] text-[#f5a623]' : 'bg-[#161514] border border-[#262320] text-[#8e8a83]' %>">
+      <span data-workstation-target="autoLanesLabel"><%= auto_on ? "Auto ON" : "Auto OFF" %></span>
     </button>
 
-    <%# 🎚 Mixer Console %>
+    <%# 🎚 Mixer Console (Per-user local + cloud preference) %>
     <button type="button"
             data-action="click->workstation#toggleMixerDrawer"
             data-workstation-target="mixerToggleButton"
-            aria-pressed="true"
-            title="Toggle Bottom Mixer Console"
-            class="h-6 px-1.5 rounded bg-[#1e1712] border border-[#5c3d1e] text-[#e5c185] hover:border-[#d97706] text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0">
+            aria-pressed="<%= mixer_on ? 'true' : 'false' %>"
+            title="Toggle Bottom Mixer Console (saved per user)"
+            class="h-6 px-1.5 rounded text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0 <%= mixer_on ? 'bg-[#1e1712] border border-[#5c3d1e] text-[#e5c185] hover:border-[#d97706]' : 'bg-[#161514] border border-[#262320] text-[#8e8a83] hover:text-[#e5e2dc]' %>">
       <span>🎚</span>
       <span>Mixer</span>
     </button>
@@ -36,29 +40,29 @@
          aria-label="Graphics Renderer Engine Switcher">
       <button type="button"
               role="radio"
-              aria-checked="true"
+              aria-checked="<%= active_renderer == 'webgpu' ? 'true' : 'false' %>"
               data-renderer="webgpu"
               data-workstation-target="rendererButton"
               data-action="click->workstation#switchRenderer"
-              class="h-5 px-1.5 rounded-xs font-mono text-[10px] font-semibold transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e]">
+              class="h-5 px-1.5 rounded-xs font-mono text-[10px] transition-all cursor-pointer <%= active_renderer == 'webgpu' ? 'font-semibold bg-[#231911] text-[#f5a623] border border-[#5c3d1e]' : 'text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent' %>">
         WebGPU
       </button>
       <button type="button"
               role="radio"
-              aria-checked="false"
+              aria-checked="<%= active_renderer == 'webgl2' ? 'true' : 'false' %>"
               data-renderer="webgl2"
               data-workstation-target="rendererButton"
               data-action="click->workstation#switchRenderer"
-              class="h-5 px-1.5 rounded-xs font-mono text-[10px] transition-all cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent">
+              class="h-5 px-1.5 rounded-xs font-mono text-[10px] transition-all cursor-pointer <%= active_renderer == 'webgl2' ? 'font-semibold bg-[#231911] text-[#f5a623] border border-[#5c3d1e]' : 'text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent' %>">
         WebGL2
       </button>
       <button type="button"
               role="radio"
-              aria-checked="false"
+              aria-checked="<%= active_renderer == 'canvas2d' ? 'true' : 'false' %>"
               data-renderer="canvas2d"
               data-workstation-target="rendererButton"
               data-action="click->workstation#switchRenderer"
-              class="h-5 px-1.5 rounded-xs font-mono text-[10px] transition-all cursor-pointer text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent">
+              class="h-5 px-1.5 rounded-xs font-mono text-[10px] transition-all cursor-pointer <%= active_renderer == 'canvas2d' ? 'font-semibold bg-[#231911] text-[#f5a623] border border-[#5c3d1e]' : 'text-[#8e8a83] hover:text-[#e5e2dc] border border-transparent' %>">
         Canvas2D
       </button>
     </div>

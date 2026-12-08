@@ -6,6 +6,9 @@ import { HybridLogicalClock } from "lib/crdt_clock"
 export default class extends Controller {
   static targets = [
     "trackHeaderRow",
+    "trackNameLabel",
+    "mixerTrackNameLabel",
+    "multiSelectBadge",
     "soloButton",
     "collapsedTrackPill",
     "collapsedSoloBadge",
@@ -35,7 +38,21 @@ export default class extends Controller {
     this.trackNodes = new Map()
     this.trackCrdtStates = new Map()
     this.mixerDebounceTimers = new Map()
+    this.lastTrackGains = new Map()
+    this.lastTrackPans = new Map()
+    this.selectedTrackIds = new Set(this.selectedTrackValue ? [ Number(this.selectedTrackValue) ] : [])
+    this.selectionAnchorTrackId = this.selectedTrackValue || null
     this.clientNodeId = this.element.dataset.crdtNodeId || null
+
+    this.headerGainSliderTargets.forEach((el) => {
+      const tid = Number(el.dataset.trackId)
+      if (tid) this.lastTrackGains.set(tid, Number(el.value))
+    })
+    this.stripPanSliderTargets.forEach((el) => {
+      const tid = Number(el.dataset.trackId)
+      if (tid) this.lastTrackPans.set(tid, Number(el.value))
+    })
+    this.element.dataset.selectedTrackIds = Array.from(this.selectedTrackIds).join(",")
 
     this.boundCrdtReady = (e) => {
       if (e.detail?.nodeId) this.clientNodeId = e.detail.nodeId
@@ -96,12 +113,25 @@ export default class extends Controller {
       this.mixerDebounceTimers.delete(key)
       const trackUuid = this.resolveTrackUuid(trackId)
       const crdtChanges = {}
+      if ("name" in attrs) {
+        crdtChanges.name = String(attrs.name)
+        crdtChanges.input_routing_jsonb = {
+          ...(crdtChanges.input_routing_jsonb || {}),
+          short_name: String(attrs.name),
+          mixer_name: String(attrs.name)
+        }
+      }
       if ("gain_db" in attrs) crdtChanges.volume_db = Number(attrs.gain_db)
       if ("pan" in attrs) crdtChanges.pan = Math.max(-1, Math.min(1, Number(attrs.pan) / 50))
       if ("muted" in attrs) crdtChanges.muted = Boolean(attrs.muted)
       if ("soloed" in attrs) crdtChanges.soloed = Boolean(attrs.soloed)
       if ("armed" in attrs) crdtChanges.armed = Boolean(attrs.armed)
-      if ("nr" in attrs) crdtChanges.input_routing_jsonb = { nr: Boolean(attrs.nr) }
+      if ("nr" in attrs) {
+        crdtChanges.input_routing_jsonb = {
+          ...(crdtChanges.input_routing_jsonb || {}),
+          nr: Boolean(attrs.nr)
+        }
+      }
       if ("fx_chain" in attrs) crdtChanges.fx_chain_jsonb = attrs.fx_chain
 
       let assignedHlc = null
@@ -177,16 +207,24 @@ export default class extends Controller {
       this.trackNodes.delete(trackId)
     }
 
-    if (this.selectedTrackValue === trackId) {
+    this.selectedTrackIds.delete(Number(trackId))
+    this.lastTrackGains.delete(Number(trackId))
+    this.lastTrackPans.delete(Number(trackId))
+
+    if (this.selectedTrackValue === trackId || this.selectedTrackIds.size === 0) {
       const remainingRow = this.trackHeaderRowTargets.find((r) => Number(r.dataset.trackId) !== trackId)
       if (remainingRow) {
         this.selectTrack({ currentTarget: remainingRow })
       } else {
         this.selectedTrackValue = 0
+        this.selectedTrackIds.clear()
+        this.syncTrackSelectionUI()
         if (this.hasInsertsTrackTitleTarget) {
           this.insertsTrackTitleTarget.textContent = "No Track Selected"
         }
       }
+    } else {
+      this.syncTrackSelectionUI()
     }
   }
 
@@ -235,7 +273,7 @@ export default class extends Controller {
         this.trackNodes.set(trackId, { gainNode, panNode, splitter, cueLeftGain, cueRightGain })
       } else {
         if (window.JykiMasterBus) {
-          window.JykiMasterBus.connectNode(panNode)
+          window.JykiMasterBus.connectNode(panNode, "workstation")
         } else {
           panNode.connect(this.audioCtx.destination)
         }
@@ -327,9 +365,11 @@ export default class extends Controller {
     return `${num > 0 ? "+" : ""}${num.toFixed(1)} dB`
   }
 
-  // Select track and sync Left Track Header + Bottom Channel Strip + Inserts Rack header.
+  // Select track (supports SHIFT+click contiguous range selection & Cmd/Ctrl+click toggle selection)
+  // and sync Left Track Header + Bottom Channel Strip + Inserts Rack header + Timeline lanes.
   // When the Tracks panel is collapsed (data-collapsed="true"), clicking a track row also toggles Solo mode!
   handleTrackRowClick(event) {
+    if (event.target.closest("input[data-inline-track-rename='true']")) return
     this.selectTrack(event)
 
     const panel = event.currentTarget.closest("[data-zone='track-headers']")
@@ -339,16 +379,63 @@ export default class extends Controller {
     }
   }
 
+  orderedTrackIds() {
+    const rows = this.trackHeaderRowTargets
+    if (rows.length > 0) {
+      return rows.map((r) => Number(r.dataset.trackId)).filter(Boolean)
+    }
+    return this.channelStripCardTargets.map((c) => Number(c.dataset.trackId)).filter(Boolean)
+  }
+
   selectTrack(event) {
+    if (event?.target?.closest && event.target.closest("input[data-inline-track-rename='true']")) return
     const trackId = Number(event.currentTarget.dataset.trackId)
     const trackName = event.currentTarget.dataset.trackName
     if (!trackId) return
 
-    this.selectedTrackValue = trackId
+    const ordered = this.orderedTrackIds()
+    if (event.shiftKey) {
+      const anchor = this.selectionAnchorTrackId || this.selectedTrackValue || trackId
+      const idxA = ordered.indexOf(Number(anchor))
+      const idxB = ordered.indexOf(trackId)
+      if (idxA >= 0 && idxB >= 0) {
+        const start = Math.min(idxA, idxB)
+        const end = Math.max(idxA, idxB)
+        this.selectedTrackIds = new Set(ordered.slice(start, end + 1))
+      } else {
+        this.selectedTrackIds.add(trackId)
+      }
+      this.selectedTrackValue = trackId
+    } else if (event.metaKey || event.ctrlKey) {
+      if (this.selectedTrackIds.has(trackId) && this.selectedTrackIds.size > 1) {
+        this.selectedTrackIds.delete(trackId)
+        if (this.selectedTrackValue === trackId) {
+          this.selectedTrackValue = this.selectedTrackIds.values().next().value
+        }
+      } else {
+        this.selectedTrackIds.add(trackId)
+        this.selectedTrackValue = trackId
+      }
+      this.selectionAnchorTrackId = this.selectedTrackValue
+    } else {
+      this.selectedTrackIds = new Set([ trackId ])
+      this.selectedTrackValue = trackId
+      this.selectionAnchorTrackId = trackId
+    }
+
+    this.syncTrackSelectionUI(trackName)
+  }
+
+  syncTrackSelectionUI(primaryTrackName = null) {
+    const ids = this.selectedTrackIds
+    const count = ids.size
 
     this.trackHeaderRowTargets.forEach((row) => {
-      const active = Number(row.dataset.trackId) === trackId
-      row.className = `h-[68px] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden ${
+      const tid = Number(row.dataset.trackId)
+      const active = ids.has(tid)
+      row.dataset.selected = active ? "true" : "false"
+      row.setAttribute("aria-selected", active ? "true" : "false")
+      row.className = `group h-[68px] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden ${
         active
           ? "bg-[#191613] border-l-2 border-l-[#d97706]"
           : "bg-[#121110] hover:bg-[#161513]"
@@ -356,29 +443,165 @@ export default class extends Controller {
     })
 
     this.channelStripCardTargets.forEach((card) => {
-      const active = Number(card.dataset.trackId) === trackId
+      const tid = Number(card.dataset.trackId)
+      const active = ids.has(tid)
+      card.dataset.selected = active ? "true" : "false"
+      card.setAttribute("aria-selected", active ? "true" : "false")
       card.className = `flex-1 min-w-[180px] max-w-[240px] bg-[#111315] border ${
-        active ? "border-[#5c3d1e]" : "border-[#22252a]"
+        active ? "border-[#d97706] shadow-[inset_0_0_0_1px_rgba(217,119,6,0.2)]" : "border-[#22252a]"
       } rounded p-3 flex flex-col justify-between transition-colors cursor-pointer`
     })
 
-    if (trackName && this.hasInsertsTrackTitleTarget) {
-      this.insertsTrackTitleTarget.textContent = trackName
+    if (this.hasMultiSelectBadgeTarget) {
+      this.multiSelectBadgeTarget.classList.toggle("hidden", count <= 1)
+      this.multiSelectBadgeTarget.textContent = `${count} SEL`
     }
 
-    window.dispatchEvent(new CustomEvent("mixer:track-selected", { detail: { trackId } }))
+    this.element.dataset.selectedTrackIds = Array.from(ids).join(",")
+
+    if (this.hasInsertsTrackTitleTarget) {
+      const row = this.trackHeaderRowTargets.find((r) => Number(r.dataset.trackId) === this.selectedTrackValue)
+      const resolvedName = primaryTrackName || row?.dataset?.trackName
+      if (resolvedName) {
+        this.insertsTrackTitleTarget.textContent = count > 1 ? `${resolvedName} (+${count - 1})` : resolvedName
+      }
+    }
+
+    window.dispatchEvent(new CustomEvent("mixer:track-selected", { detail: { trackId: this.selectedTrackValue } }))
+    window.dispatchEvent(
+      new CustomEvent("mixer:tracks-selected", {
+        detail: { trackId: this.selectedTrackValue, selectedTrackIds: Array.from(ids) }
+      })
+    )
   }
 
-  // Bidirectional Gain Fader Update + GainNode.setTargetAtTime smoothing
+  // Inline Track Name Editing (Double-click name or click ✎ icon)
+  startInlineTrackRename(event) {
+    event?.stopPropagation?.()
+    const trigger = event.currentTarget
+    const trackId = Number(trigger.dataset.trackId || trigger.closest("[data-track-id]")?.dataset?.trackId)
+    if (!trackId) return
+
+    const row = document.getElementById(`track_header_row_${trackId}`)
+    const card = document.getElementById(`mixer_channel_card_${trackId}`)
+    const currentName = row?.dataset?.trackName || card?.dataset?.trackName || trigger.textContent.trim()
+
+    // Determine which label element to replace inline
+    let labelEl = trigger.matches("[data-mixer-target='trackNameLabel'], [data-mixer-target='mixerTrackNameLabel']")
+      ? trigger
+      : row?.querySelector("[data-mixer-target='trackNameLabel']")
+    if (!labelEl || labelEl.parentElement?.querySelector("input[data-inline-track-rename='true']")) return
+
+    const input = document.createElement("input")
+    input.type = "text"
+    input.value = currentName
+    input.maxLength = 80
+    input.setAttribute("data-inline-track-rename", "true")
+    input.setAttribute("data-track-id", String(trackId))
+    input.setAttribute("aria-label", `Rename track ${currentName}`)
+    input.className = "w-full min-w-[72px] h-5 px-1.5 rounded bg-[#0c0b0a] border border-[#d97706] text-[11px] font-semibold text-[#f5a623] focus:outline-none"
+
+    labelEl.classList.add("hidden")
+    labelEl.insertAdjacentElement("afterend", input)
+
+    let finalized = false
+    const cleanup = () => {
+      if (finalized) return
+      finalized = true
+      input.remove()
+      labelEl.classList.remove("hidden")
+    }
+
+    const commit = () => {
+      if (finalized) return
+      const nextName = input.value.trim().slice(0, 80)
+      cleanup()
+      if (nextName && nextName !== currentName) {
+        this.applyTrackNameToDom(trackId, nextName, { remote: false })
+      }
+    }
+
+    input.addEventListener("click", (e) => e.stopPropagation())
+    input.addEventListener("mousedown", (e) => e.stopPropagation())
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation()
+      if (e.key === "Enter") {
+        e.preventDefault()
+        commit()
+      } else if (e.key === "Escape") {
+        e.preventDefault()
+        cleanup()
+      }
+    })
+    input.addEventListener("blur", commit)
+
+    input.focus()
+    input.select()
+  }
+
+  applyTrackNameToDom(trackId, nextName, { remote = false } = {}) {
+    const clean = String(nextName || "").trim().slice(0, 80)
+    if (!trackId || !clean) return
+
+    const row = document.getElementById(`track_header_row_${trackId}`)
+    if (row) {
+      row.dataset.trackName = clean
+      row.title = `${clean} (Shift+Click to multi-select tracks · Double-click name to rename · Drop sample here)`
+      const label = row.querySelector("[data-mixer-target='trackNameLabel']")
+      if (label) {
+        label.textContent = clean
+        label.title = `Double-click to rename ${clean}`
+      }
+    }
+
+    const card = document.getElementById(`mixer_channel_card_${trackId}`)
+    if (card) {
+      card.dataset.trackName = clean
+      const cardLabel = card.querySelector("[data-mixer-target='mixerTrackNameLabel']")
+      if (cardLabel) {
+        cardLabel.textContent = clean
+        cardLabel.title = `Double-click to rename ${clean}`
+      }
+    }
+
+    if (Number(this.selectedTrackValue) === Number(trackId) && this.hasInsertsTrackTitleTarget) {
+      const count = this.selectedTrackIds.size
+      this.insertsTrackTitleTarget.textContent = count > 1 ? `${clean} (+${count - 1})` : clean
+    }
+
+    window.dispatchEvent(new CustomEvent("mixer:track-renamed", { detail: { trackId: Number(trackId), name: clean } }))
+
+    if (!remote) {
+      this.persistMixerState(Number(trackId), { name: clean }, 0)
+    }
+  }
+
+  // Bidirectional Gain Fader Update + Multi-Track Linked Relative Editing + GainNode.setTargetAtTime smoothing
   updateTrackGain(event) {
     const slider = event.currentTarget
     const trackId = Number(slider.dataset.trackId)
     const dbValue = Number(slider.value)
+    const prevDb = this.lastTrackGains.has(trackId) ? this.lastTrackGains.get(trackId) : dbValue
+    const deltaDb = dbValue - prevDb
 
     this.applyGainToTrack(trackId, dbValue)
+
+    if (this.selectedTrackIds.size > 1 && this.selectedTrackIds.has(trackId) && Math.abs(deltaDb) > 0.0001) {
+      this.selectedTrackIds.forEach((otherId) => {
+        if (otherId === trackId) return
+        const otherSlider = this.headerGainSliderTargets.find((el) => Number(el.dataset.trackId) === otherId) ||
+          this.stripGainSliderTargets.find((el) => Number(el.dataset.trackId) === otherId)
+        const baseDb = this.lastTrackGains.has(otherId)
+          ? this.lastTrackGains.get(otherId)
+          : (otherSlider ? Number(otherSlider.value) : 0)
+        const nextOtherDb = Number(Math.max(-24, Math.min(6, baseDb + deltaDb)).toFixed(1))
+        this.applyGainToTrack(otherId, nextOtherDb)
+      })
+    }
   }
 
   applyGainToTrack(trackId, dbValue, { remote = false } = {}) {
+    this.lastTrackGains.set(Number(trackId), Number(dbValue))
     // 1. Update Web Audio GainNode smoothly with 15ms timeConstant (zero zipper noise)
     const nodes = this.ensureAudioNode(trackId)
     if (nodes && this.audioCtx) {
@@ -412,15 +635,31 @@ export default class extends Controller {
     window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, gainDb: dbValue } }))
   }
 
-  // Pan Slider Update + StereoPannerNode.pan.setTargetAtTime smoothing
+  // Pan Slider Update + Multi-Track Linked Relative Editing + StereoPannerNode.pan.setTargetAtTime smoothing
   updateTrackPan(event) {
     const slider = event.currentTarget
     const trackId = Number(slider.dataset.trackId)
     const panVal = Number(slider.value)
+    const prevPan = this.lastTrackPans.has(trackId) ? this.lastTrackPans.get(trackId) : panVal
+    const deltaPan = panVal - prevPan
+
     this.applyPanToTrack(trackId, panVal)
+
+    if (this.selectedTrackIds.size > 1 && this.selectedTrackIds.has(trackId) && deltaPan !== 0) {
+      this.selectedTrackIds.forEach((otherId) => {
+        if (otherId === trackId) return
+        const otherSlider = this.stripPanSliderTargets.find((el) => Number(el.dataset.trackId) === otherId)
+        const basePan = this.lastTrackPans.has(otherId)
+          ? this.lastTrackPans.get(otherId)
+          : (otherSlider ? Number(otherSlider.value) : 0)
+        const nextOtherPan = Math.round(Math.max(-50, Math.min(50, basePan + deltaPan)))
+        this.applyPanToTrack(otherId, nextOtherPan)
+      })
+    }
   }
 
   applyPanToTrack(trackId, panVal, { remote = false } = {}) {
+    this.lastTrackPans.set(Number(trackId), Number(panVal))
     const nodes = this.ensureAudioNode(trackId)
     if (nodes && this.audioCtx) {
       const normPan = Math.max(-1, Math.min(1, panVal / 50))
@@ -446,25 +685,34 @@ export default class extends Controller {
     window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, pan: panVal } }))
   }
 
-  // Double-Click Fader Reset to 0.0 dB
+  // Double-Click Fader Reset to 0.0 dB (applies to all selected tracks when multi-selected!)
   resetFader(event) {
     const trackId = Number(event.currentTarget.dataset.trackId)
-    this.applyGainToTrack(trackId, 0.0)
+    const targets = (this.selectedTrackIds.size > 1 && this.selectedTrackIds.has(trackId))
+      ? Array.from(this.selectedTrackIds)
+      : [ trackId ]
+    targets.forEach((tid) => this.applyGainToTrack(tid, 0.0))
   }
 
-  // Double-Click Pan Reset to 0
+  // Double-Click Pan Reset to 0 (applies to all selected tracks when multi-selected!)
   resetPan(event) {
     const trackId = Number(event.currentTarget.dataset.trackId)
-    this.applyPanToTrack(trackId, 0)
+    const targets = (this.selectedTrackIds.size > 1 && this.selectedTrackIds.has(trackId))
+      ? Array.from(this.selectedTrackIds)
+      : [ trackId ]
+    targets.forEach((tid) => this.applyPanToTrack(tid, 0))
   }
 
-  // Toggle M / S / R / NR flags on Track Header
+  // Toggle M / S / R / NR flags on Track Header (applies to ALL selected tracks when multi-selected!)
   toggleTrackFlag(event) {
     const btn = event.currentTarget
     const flag = btn.dataset.flag
     const trackId = Number(btn.dataset.trackId)
     const active = btn.getAttribute("aria-pressed") !== "true"
-    this.applyTrackFlagUI(trackId, flag, active, { remote: false })
+    const targets = (this.selectedTrackIds.size > 1 && this.selectedTrackIds.has(trackId))
+      ? Array.from(this.selectedTrackIds)
+      : [ trackId ]
+    targets.forEach((tid) => this.applyTrackFlagUI(tid, flag, active, { remote: false }))
   }
 
   applyTrackFlagUI(trackId, flag, active, { remote = false } = {}) {
@@ -699,7 +947,9 @@ export default class extends Controller {
       if (!HybridLogicalClock.shouldApplyField(st.state_jsonb, field, hlc)) return
       HybridLogicalClock.recordFieldWatermark(st, field, hlc, actor)
 
-      if (field === "volume_db") {
+      if (field === "name" && typeof value === "string") {
+        this.applyTrackNameToDom(trackId, value, { remote: true })
+      } else if (field === "volume_db") {
         this.applyGainToTrack(trackId, Number(value), { remote: true })
       } else if (field === "pan") {
         const num = Number(value)

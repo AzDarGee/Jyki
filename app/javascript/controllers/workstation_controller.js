@@ -20,7 +20,7 @@ export default class extends Controller {
     "soundBrowser", "librarySearch", "libraryTabButton", "libraryList", "libraryCard",
     "soundUploadForm", "soundUploadInput", "soundEmptyState",
     "playButton", "stopButton", "recordButton",
-    "bpmDisplay", "positionDisplay", "timecodeDisplay", "timeSignatureButton",
+    "bpmDisplay", "bpmInput", "bpmEditButton", "positionDisplay", "timecodeDisplay", "timeSignatureButton",
     "sampleRateButton", "sampleRateLabel", "bitDepthButton", "bitDepthLabel",
     "lowLatencyButton", "lowLatencyLabel", "crdtBadge", "crdtLabel",
     "exportButton", "exportLabel",
@@ -37,11 +37,13 @@ export default class extends Controller {
     "aiLabPanel", "aiRailButton", "aiModeButton", "aiPromptInput", "aiRunButton", "aiRunLabel", "aiResponseBox",
     "micStatusLabel", "micTranscribeButton", "micButtonLabel",
     "mixerDrawer",
-    "masterMeterCanvas", "meterModeButton","meterBarL", "meterBarR", "lufsReadout"
+    "masterMeterCanvas", "meterModeButton", "meterBarL", "meterBarR", "lufsReadout",
+    "masterAudioSyncButton", "masterAudioSyncLabel", "masterBusSourceButton"
   ]
 
   static values = {
     theme: { type: String, default: "midnight" },
+    userId: { type: Number, default: 0 },
     projectUuid: { type: String, default: "" },
     projectId: { type: Number, default: 0 },
     mode: { type: String, default: "create" },
@@ -52,10 +54,14 @@ export default class extends Controller {
     bpm: { type: Number, default: 128 },
     autoLanes: { type: Boolean, default: true },
     mixerOpen: { type: Boolean, default: true },
+    soundBrowserOpen: { type: Boolean, default: true },
     trackHeadersOpen: { type: Boolean, default: true },
     aiLabOpen: { type: Boolean, default: true },
     renderer: { type: String, default: "webgpu" },
-    zoom: { type: Number, default: 100 }
+    zoom: { type: Number, default: 100 },
+    masterAudioSync: { type: Boolean, default: true },
+    masterMeterMode: { type: String, default: "wave" },
+    uiState: { type: Object, default: {} }
   }
 
   connect() {
@@ -103,6 +109,10 @@ export default class extends Controller {
     this.boundTimelineScrolled = this.onTimelineScrolled.bind(this)
     this.boundTimelineZoomChanged = this.onTimelineZoomChanged.bind(this)
     this.boundTimelineHistoryChanged = this.onTimelineHistoryChanged.bind(this)
+    this.boundRightSidebarChanged = this.onRightSidebarStateChanged.bind(this)
+    this.boundStorageSync = this.onStorageUiStateSync.bind(this)
+    this.uiStatePersistTimer = null
+    this.bpmEditing = false
     this.element.addEventListener("crdt:ready", this.boundCrdtReady)
     this.element.addEventListener("crdt:pinged", this.boundCrdtPinged)
     this.element.addEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
@@ -113,6 +123,8 @@ export default class extends Controller {
     this.element.addEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.addEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
     this.element.addEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
+    this.element.addEventListener("right-sidebar:state-changed", this.boundRightSidebarChanged)
+    window.addEventListener("storage", this.boundStorageSync)
 
     this.applyTheme(this.themes[this.themeIndex].id, { persist: false, broadcast: false })
     if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoomToSliderValue(this.zoomValue))
@@ -120,9 +132,12 @@ export default class extends Controller {
 
     this.masterBus = getJykiMasterBus()
     this.meterWasm = null
-    this.masterMeterMode = "wave"
+    this.masterMeterMode = this.masterMeterModeValue || "wave"
     this.fftPeakHold = new Float32Array(128)
+    this.emptyFftBars = new Float32Array(128)
     this.lastMeterTickMs = performance.now()
+    this.unsubscribeMasterBus = this.masterBus.subscribe((evt) => this.onMasterBusEvent(evt))
+    this.reconcileUserUiState()
     this.initMasterMeterWasm()
     this.startMasterMeterLoop()
   }
@@ -138,8 +153,206 @@ export default class extends Controller {
     this.element.removeEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.removeEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
     this.element.removeEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
+    this.element.removeEventListener("right-sidebar:state-changed", this.boundRightSidebarChanged)
+    window.removeEventListener("storage", this.boundStorageSync)
+    if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
+    if (this.uiStatePersistTimer) clearTimeout(this.uiStatePersistTimer)
     this.stopWorkstationAudioPreview()
     if (this.meterRafId) cancelAnimationFrame(this.meterRafId)
+  }
+
+  // --- PER-USER LOCAL CACHE + CLOUD UI STATE PERSISTENCE ---
+
+  uiStateStorageKey() {
+    const uid = this.userIdValue || 0
+    const proj = this.projectUuidValue || "default"
+    return `jyki:ui_state:u${uid}:${proj}`
+  }
+
+  readLocalUiState() {
+    try {
+      const raw = window.localStorage.getItem(this.uiStateStorageKey())
+      return raw ? JSON.parse(raw) : null
+    } catch (_e) {
+      return null
+    }
+  }
+
+  writeLocalUiState(state) {
+    try {
+      window.localStorage.setItem(this.uiStateStorageKey(), JSON.stringify(state))
+    } catch (_e) {
+      // Ignore storage quota / privacy mode restrictions
+    }
+  }
+
+  reconcileUserUiState() {
+    const cloudState = (this.hasUiStateValue && this.uiStateValue && typeof this.uiStateValue === "object")
+      ? { ...this.uiStateValue }
+      : {}
+    const localState = this.readLocalUiState()
+    const cloudTs = Number(cloudState.updated_at_ms || 0)
+    const localTs = Number(localState?.updated_at_ms || 0)
+
+    if (localState && localTs > cloudTs) {
+      this.currentUiState = { ...cloudState, ...localState }
+      this.applyHydratedUiState(this.currentUiState)
+      if (this.userIdValue > 0) {
+        this.scheduleCloudUiStatePersist(this.currentUiState)
+      }
+    } else {
+      this.currentUiState = {
+        mixer_open: this.mixerOpenValue,
+        auto_lanes: this.autoLanesValue,
+        sound_browser_open: this.soundBrowserOpenValue,
+        track_headers_open: this.trackHeadersOpenValue,
+        right_sidebar_open: this.aiLabOpenValue,
+        renderer: this.rendererValue,
+        zoom: this.zoomValue,
+        master_audio_sync: this.masterAudioSyncValue,
+        master_meter_mode: this.masterMeterMode,
+        ...cloudState
+      }
+      this.applyHydratedUiState(this.currentUiState)
+      this.writeLocalUiState(this.currentUiState)
+    }
+  }
+
+  applyHydratedUiState(state) {
+    if (!state || typeof state !== "object") return
+
+    if (typeof state.mode === "string" && (state.mode === "create" || state.mode === "dj")) {
+      if (state.mode !== this.modeValue) {
+        this.switchMode(state.mode, { persist: false })
+      }
+    }
+    if (typeof state.mixer_open === "boolean") {
+      this.mixerOpenValue = state.mixer_open
+      this.syncMixerDrawerUi()
+    }
+    if (typeof state.auto_lanes === "boolean") {
+      this.autoLanesValue = state.auto_lanes
+      this.syncAutoLanesUi()
+    }
+    if (typeof state.sound_browser_open === "boolean" && this.hasSoundBrowserTarget) {
+      this.soundBrowserOpenValue = state.sound_browser_open
+      this.soundBrowserTarget.classList.toggle("hidden", !state.sound_browser_open)
+      this.soundBrowserTarget.classList.toggle("flex", state.sound_browser_open)
+    }
+    if (typeof state.track_headers_open === "boolean" && state.track_headers_open !== this.trackHeadersOpenValue) {
+      this.trackHeadersOpenValue = state.track_headers_open
+      this.syncTrackHeadersUi()
+    }
+    if (typeof state.renderer === "string" && [ "webgpu", "webgl2", "canvas2d" ].includes(state.renderer)) {
+      this.applyRendererSelection(state.renderer, { persist: false })
+    }
+    if (typeof state.zoom === "number" && state.zoom > 0) {
+      this.applyZoom(state.zoom, { persist: false })
+    }
+    if (typeof state.follow_playhead === "boolean" && this.hasFollowToggleButtonTarget) {
+      this.applyFollowPlayheadUi(state.follow_playhead)
+    }
+    if (typeof state.master_meter_mode === "string" && (state.master_meter_mode === "wave" || state.master_meter_mode === "fft")) {
+      this.masterMeterMode = state.master_meter_mode
+      this.syncMasterMeterModeButtons()
+    }
+    if (typeof state.master_audio_sync === "boolean") {
+      this.masterAudioSyncValue = state.master_audio_sync
+      this.masterBus?.setSyncEnabled(state.master_audio_sync, { broadcast: false, notify: false })
+    }
+    if (state.master_audio_sources && typeof state.master_audio_sources === "object") {
+      [ "workstation", "dj", "studio" ].forEach((src) => {
+        if (typeof state.master_audio_sources[src] === "boolean") {
+          this.masterBus.sourcesEnabled[src] = state.master_audio_sources[src]
+        }
+      })
+      this.masterBus?.applyBusGains()
+    }
+    this.syncMasterAudioUi()
+
+    if (typeof state.right_sidebar_open === "boolean" || typeof state.right_sidebar_tool === "string") {
+      this.element.dispatchEvent(
+        new CustomEvent("workstation:apply-ui-state", {
+          detail: {
+            right_sidebar_open: state.right_sidebar_open,
+            right_sidebar_tool: state.right_sidebar_tool
+          }
+        })
+      )
+    }
+  }
+
+  saveUserUiState(patch, { flushCloud = true } = {}) {
+    const ts = Date.now()
+    this.currentUiState = {
+      ...(this.currentUiState || {}),
+      ...patch,
+      updated_at_ms: ts
+    }
+    this.writeLocalUiState(this.currentUiState)
+    if (flushCloud) {
+      this.scheduleCloudUiStatePersist({ ...patch, updated_at_ms: ts })
+    }
+  }
+
+  scheduleCloudUiStatePersist(patch) {
+    this.pendingCloudUiPatch = { ...(this.pendingCloudUiPatch || {}), ...patch }
+    if (this.uiStatePersistTimer) clearTimeout(this.uiStatePersistTimer)
+    this.uiStatePersistTimer = setTimeout(() => {
+      const payload = this.pendingCloudUiPatch
+      this.pendingCloudUiPatch = null
+      this.uiStatePersistTimer = null
+      this.flushCloudUiState(payload)
+    }, 180)
+  }
+
+  async flushCloudUiState(patch) {
+    if (!patch || Object.keys(patch).length === 0) return
+    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
+    try {
+      await fetch("/workstation/ui_state", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-CSRF-Token": csrfToken || ""
+        },
+        body: JSON.stringify({
+          project_uuid: this.projectUuidValue,
+          ui_state: patch
+        })
+      })
+    } catch (_e) {
+      // Offline resilient: localStorage cache remains authoritative until next sync
+    }
+  }
+
+  onStorageUiStateSync(event) {
+    if (event.key !== this.uiStateStorageKey() || !event.newValue) return
+    try {
+      const parsed = JSON.parse(event.newValue)
+      if (parsed && Number(parsed.updated_at_ms || 0) > Number(this.currentUiState?.updated_at_ms || 0)) {
+        this.currentUiState = parsed
+        this.applyHydratedUiState(parsed)
+      }
+    } catch (_e) {
+      // Ignore malformed JSON
+    }
+  }
+
+  onRightSidebarStateChanged(event) {
+    const { isDockedOpen, activeTool } = event.detail || {}
+    const patch = {}
+    if (typeof isDockedOpen === "boolean") {
+      this.aiLabOpenValue = isDockedOpen
+      patch.right_sidebar_open = isDockedOpen
+    }
+    if (typeof activeTool === "string" && activeTool) {
+      patch.right_sidebar_tool = activeTool
+    }
+    if (Object.keys(patch).length > 0) {
+      this.saveUserUiState(patch)
+    }
   }
 
   emitCrdtChange(entityType, entityMeta, action, changes, { sendViaCable = true } = {}) {
@@ -339,7 +552,7 @@ export default class extends Controller {
   }
 
   // ZONE A: Top-Level Mode Switcher (Create <-> DJ) without URL mutation
-  switchMode(event, { remote = false } = {}) {
+  switchMode(event, { remote = false, persist = true } = {}) {
     const selectedMode = typeof event === "string" ? event : event?.currentTarget?.dataset?.mode
     if (!selectedMode) return
     this.modeValue = selectedMode
@@ -373,11 +586,15 @@ export default class extends Controller {
         }
         if (this.hasMixerDrawerTarget) {
           this.mixerDrawerTarget.classList.toggle("hidden", !this.mixerOpenValue)
+          this.mixerDrawerTarget.classList.toggle("flex", this.mixerOpenValue)
         }
         requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))
       }
     }
 
+    if (persist && !remote) {
+      this.saveUserUiState({ mode: selectedMode })
+    }
     this.ensureRootUrlLocked()
   }
 
@@ -420,7 +637,7 @@ export default class extends Controller {
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = String(this.playingValue)
     }
-    if (this.hasDjWorkspaceTarget) {
+    if (this.hasDjWorkspaceTarget && this.masterAudioSyncValue) {
       this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = String(this.playingValue)
     }
 
@@ -432,6 +649,7 @@ export default class extends Controller {
     }
 
     if (!remote) {
+      this.masterBus?.broadcastTransport(this.playingValue, { origin: "workstation" })
       this.emitCrdtTelemetry({
         immediate: true,
         transport: { playing: this.playingValue, recording: this.recordingValue }
@@ -450,10 +668,11 @@ export default class extends Controller {
       this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = "false"
       this.timelineCanvasTarget.dispatchEvent(new CustomEvent("daw-timeline:reset-playhead"))
     }
-    if (this.hasDjWorkspaceTarget) {
+    if (this.hasDjWorkspaceTarget && this.masterAudioSyncValue) {
       this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = "false"
     }
     if (!remote) {
+      this.masterBus?.broadcastTransport(false, { origin: "workstation" })
       this.emitCrdtTelemetry({
         immediate: true,
         transport: { playing: false, recording: false, playhead_bar: 1.0 }
@@ -482,7 +701,7 @@ export default class extends Controller {
       gain.gain.setValueAtTime(beat === 0 ? 0.35 : 0.14, now)
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18)
       osc.connect(gain)
-      this.masterBus.connectNode(gain)
+      this.masterBus.connectNode(gain, "workstation")
       osc.start(now)
       osc.stop(now + 0.19)
 
@@ -497,7 +716,7 @@ export default class extends Controller {
         padGain.gain.setValueAtTime(0.08, now)
         padGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42)
         padOsc.connect(padGain).connect(pan)
-        this.masterBus.connectNode(pan)
+        this.masterBus.connectNode(pan, "workstation")
         padOsc.start(now)
         padOsc.stop(now + 0.45)
       }
@@ -553,7 +772,7 @@ export default class extends Controller {
 
   nudgeBpm() {
     const presets = [120, 124, 128, 132, 140, 174]
-    const idx = presets.indexOf(this.bpmValue)
+    const idx = presets.indexOf(Math.round(this.bpmValue))
     this.setBpmValue(presets[(idx + 1) % presets.length])
   }
 
@@ -563,15 +782,163 @@ export default class extends Controller {
     this.setBpmValue(Math.max(40, Math.min(240, this.bpmValue + delta)))
   }
 
-  setBpmValue(nextBpm, { remote = false } = {}) {
-    this.bpmValue = nextBpm
-    if (this.hasBpmDisplayTarget) this.bpmDisplayTarget.textContent = String(this.bpmValue)
+  openBpmEditor(event) {
+    event?.stopPropagation?.()
+    if (!this.hasBpmInputTarget || !this.hasBpmDisplayTarget) return
+    this.bpmEditing = true
+    this.bpmDisplayTarget.classList.add("hidden")
+    if (this.hasBpmEditButtonTarget) this.bpmEditButtonTarget.classList.add("hidden")
+    this.bpmInputTarget.value = this.formatBpmLabel(this.bpmValue)
+    this.bpmInputTarget.classList.remove("hidden")
+    this.bpmInputTarget.focus()
+    this.bpmInputTarget.select()
+  }
+
+  handleBpmInputKeydown(event) {
+    event.stopPropagation()
+    if (event.key === "Enter") {
+      event.preventDefault()
+      this.commitBpmInput()
+    } else if (event.key === "Escape") {
+      event.preventDefault()
+      this.cancelBpmEditor()
+    }
+  }
+
+  commitBpmInput() {
+    if (!this.bpmEditing || !this.hasBpmInputTarget) return
+    const parsed = parseFloat(this.bpmInputTarget.value)
+    this.closeBpmEditorUi()
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.max(40, Math.min(240, Number(parsed.toFixed(2))))
+      this.setBpmValue(clamped)
+    }
+  }
+
+  cancelBpmEditor() {
+    if (!this.bpmEditing) return
+    this.closeBpmEditorUi()
+  }
+
+  closeBpmEditorUi() {
+    this.bpmEditing = false
+    if (this.hasBpmInputTarget) this.bpmInputTarget.classList.add("hidden")
+    if (this.hasBpmDisplayTarget) this.bpmDisplayTarget.classList.remove("hidden")
+    if (this.hasBpmEditButtonTarget) this.bpmEditButtonTarget.classList.remove("hidden")
+  }
+
+  formatBpmLabel(bpm) {
+    const rounded = Math.round(Number(bpm || 128) * 100) / 100
+    return Math.abs(rounded - Math.round(rounded)) < 0.005 ? String(Math.round(rounded)) : String(rounded)
+  }
+
+  setBpmValue(nextBpm, { remote = false, fromMasterBus = false } = {}) {
+    const numeric = Number(nextBpm)
+    if (!Number.isFinite(numeric)) return
+    const clamped = Math.max(40, Math.min(240, Math.round(numeric * 100) / 100))
+    this.bpmValue = clamped
+    const label = this.formatBpmLabel(clamped)
+    if (this.hasBpmDisplayTarget) this.bpmDisplayTarget.textContent = label
+    if (this.hasBpmInputTarget && !this.bpmEditing) this.bpmInputTarget.value = label
     if (this.hasTimelineCanvasTarget) {
       if (remote) this.timelineCanvasTarget.dataset.dawTimelineRemoteBpm = "true"
-      this.timelineCanvasTarget.dataset.dawTimelineBpmValue = String(this.bpmValue)
+      this.timelineCanvasTarget.dataset.dawTimelineBpmValue = String(clamped)
+    }
+    if (!fromMasterBus) {
+      this.masterBus?.broadcastClock(clamped, { origin: "workstation" })
     }
     if (!remote) {
-      this.emitCrdtChange("Project", null, "update", { bpm: this.bpmValue })
+      this.emitCrdtChange("Project", null, "update", { bpm: clamped })
+    }
+  }
+
+  // --- MASTER AUDIO SYNC / DE-SYNC (Workstation <-> DJ Deck Master Out <-> Studio Master Out) ---
+
+  toggleMasterAudioSync() {
+    this.masterAudioSyncValue = !this.masterAudioSyncValue
+    this.masterBus?.setSyncEnabled(this.masterAudioSyncValue, { broadcast: true, notify: true })
+    this.syncMasterAudioUi()
+    this.saveUserUiState({
+      master_audio_sync: this.masterAudioSyncValue,
+      master_audio_sources: this.masterBus ? { ...this.masterBus.sourcesEnabled } : { workstation: true, dj: true, studio: true }
+    })
+  }
+
+  toggleMasterBusSource(event) {
+    const src = event.currentTarget.dataset.busSource
+    if (!src || !this.masterBus) return
+    const current = this.masterBus.sourcesEnabled[src] !== false
+    this.masterBus.setSourceEnabled(src, !current, { broadcast: true, notify: true })
+    this.masterAudioSyncValue = this.masterBus.syncEnabled
+    this.syncMasterAudioUi()
+    this.saveUserUiState({
+      master_audio_sync: this.masterAudioSyncValue,
+      master_audio_sources: { ...this.masterBus.sourcesEnabled }
+    })
+  }
+
+  syncMasterAudioUi() {
+    const synced = Boolean(this.masterAudioSyncValue)
+    const sources = this.masterBus?.sourcesEnabled || { workstation: true, dj: true, studio: true }
+
+    this.masterAudioSyncButtonTargets.forEach((btn) => {
+      const isDjBtn = Boolean(btn.closest("[data-zone='dj-beatgrid']"))
+      btn.setAttribute("aria-pressed", String(synced))
+      const iconSpan = btn.querySelector("span:first-child")
+      if (iconSpan) iconSpan.textContent = synced ? "🔗" : "⛓"
+      if (isDjBtn) {
+        btn.className = synced
+          ? "px-2.5 py-1 text-xs font-mono rounded border cursor-pointer transition-colors flex items-center gap-1 border-[#14b8a6]/70 bg-[#0f2422] text-[#2dd4bf]"
+          : "px-2.5 py-1 text-xs font-mono rounded border cursor-pointer transition-colors flex items-center gap-1 border-[#7c3f1c] bg-[#231911] text-[#f59e0b]"
+      } else {
+        btn.className = synced
+          ? "h-6 px-2 rounded font-mono text-[9px] font-bold uppercase flex items-center gap-1 cursor-pointer transition-colors bg-[#0f2422] border border-[#14b8a6]/70 text-[#2dd4bf]"
+          : "h-6 px-2 rounded font-mono text-[9px] font-bold uppercase flex items-center gap-1 cursor-pointer transition-colors bg-[#231911] border border-[#7c3f1c] text-[#f59e0b]"
+      }
+    })
+
+    this.masterAudioSyncLabelTargets.forEach((el) => {
+      el.textContent = synced ? "Master Sync ON" : "Master Split"
+    })
+
+    const activeStyles = {
+      workstation: "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#122624] border-[#1f5c54] text-[#2dd4bf]",
+      dj: "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#231911] border-[#5c3d1e] text-[#f5a623]",
+      studio: "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#1a1626] border-[#4c3a7a] text-[#c4b5fd]"
+    }
+    const offStyle = "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#141312] border-[#262320] text-[#52525b] line-through"
+
+    this.masterBusSourceButtonTargets.forEach((btn) => {
+      const src = btn.dataset.busSource
+      const enabled = synced || sources[src] !== false
+      btn.setAttribute("aria-pressed", String(enabled))
+      btn.className = enabled ? (activeStyles[src] || activeStyles.workstation) : offStyle
+    })
+  }
+
+  onMasterBusEvent(evt) {
+    if (!evt) return
+    if (evt.type === "sync-state") {
+      this.masterAudioSyncValue = Boolean(evt.syncEnabled)
+      this.syncMasterAudioUi()
+      if (evt.remote) {
+        this.saveUserUiState({
+          master_audio_sync: this.masterAudioSyncValue,
+          master_audio_sources: { ...(evt.sourcesEnabled || {}) }
+        }, { flushCloud: false })
+      }
+      return
+    }
+    if (!this.masterAudioSyncValue) return
+
+    if (evt.type === "master-clock" && evt.origin !== "workstation" && typeof evt.bpm === "number") {
+      if (Math.abs(evt.bpm - this.bpmValue) > 0.01) {
+        this.setBpmValue(evt.bpm, { remote: false, fromMasterBus: true })
+      }
+    } else if (evt.type === "master-transport" && evt.origin !== "workstation" && typeof evt.playing === "boolean") {
+      if (evt.playing !== this.playingValue) {
+        this.togglePlay(null, { remote: true })
+      }
     }
   }
 
@@ -644,7 +1011,11 @@ export default class extends Controller {
   // ZONE D Column 1: Sound Browser Tabs, Filtering & Drag-and-Drop
   toggleSoundBrowser() {
     if (!this.hasSoundBrowserTarget) return
-    this.soundBrowserTarget.classList.toggle("hidden")
+    this.soundBrowserOpenValue = !this.soundBrowserOpenValue
+    this.soundBrowserTarget.classList.toggle("hidden", !this.soundBrowserOpenValue)
+    this.soundBrowserTarget.classList.toggle("flex", this.soundBrowserOpenValue)
+    this.saveUserUiState({ sound_browser_open: this.soundBrowserOpenValue })
+    window.dispatchEvent(new Event("resize"))
   }
 
   switchLibraryTab(event) {
@@ -931,6 +1302,12 @@ export default class extends Controller {
   toggleFollowPlayhead() {
     if (!this.hasFollowToggleButtonTarget) return
     const next = this.followToggleButtonTarget.getAttribute("aria-pressed") !== "true"
+    this.applyFollowPlayheadUi(next)
+    this.saveUserUiState({ follow_playhead: next })
+  }
+
+  applyFollowPlayheadUi(next) {
+    if (!this.hasFollowToggleButtonTarget) return
     this.followToggleButtonTarget.setAttribute("aria-pressed", String(next))
     this.followToggleButtonTarget.className = next
       ? "h-6 px-1.5 rounded font-mono text-[10px] flex items-center gap-1 cursor-pointer transition-colors bg-[#1a1815] border border-[#3d352e] text-[#e5e2dc]"
@@ -957,6 +1334,7 @@ export default class extends Controller {
     this.zoomValue = clamped
     if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoomToSliderValue(clamped))
     if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = formatZoomLabel(clamped)
+    this.saveUserUiState({ zoom: clamped })
   }
 
   onTimelineHistoryChanged(event) {
@@ -965,9 +1343,14 @@ export default class extends Controller {
     if (this.hasRedoButtonTarget) this.redoButtonTarget.disabled = !canRedo
   }
 
-  // Workspace Sub-Bar Controls
-  toggleAutoLanes(_event, { remote = false, forceValue = null } = {}) {
+  // Workspace Sub-Bar Controls (Per-User Local Cache + Cloud State — NEVER overwrites other users!)
+  toggleAutoLanes(_event, { forceValue = null } = {}) {
     this.autoLanesValue = forceValue !== null ? Boolean(forceValue) : !this.autoLanesValue
+    this.syncAutoLanesUi()
+    this.saveUserUiState({ auto_lanes: this.autoLanesValue })
+  }
+
+  syncAutoLanesUi() {
     if (this.hasAutoLanesButtonTarget && this.hasAutoLanesLabelTarget) {
       this.autoLanesButtonTarget.setAttribute("aria-pressed", String(this.autoLanesValue))
       this.autoLanesLabelTarget.textContent = this.autoLanesValue ? "Auto ON" : "Auto OFF"
@@ -978,25 +1361,35 @@ export default class extends Controller {
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelineAutoLanesValue = String(this.autoLanesValue)
     }
-    if (!remote) {
-      this.emitCrdtChange("Project", null, "update", { settings_jsonb: { timeline: { auto_lanes: this.autoLanesValue } } })
-    }
   }
 
   toggleMixerDrawer() {
     this.mixerOpenValue = !this.mixerOpenValue
+    this.syncMixerDrawerUi()
+    this.saveUserUiState({ mixer_open: this.mixerOpenValue })
+    window.dispatchEvent(new Event("resize"))
+  }
+
+  syncMixerDrawerUi() {
     if (this.hasMixerDrawerTarget) {
       this.mixerDrawerTarget.classList.toggle("hidden", !this.mixerOpenValue)
+      this.mixerDrawerTarget.classList.toggle("flex", this.mixerOpenValue)
     }
     if (this.hasMixerToggleButtonTarget) {
       this.mixerToggleButtonTarget.setAttribute("aria-pressed", String(this.mixerOpenValue))
+      this.mixerToggleButtonTarget.className = this.mixerOpenValue
+        ? "h-6 px-1.5 rounded bg-[#1e1712] border border-[#5c3d1e] text-[#e5c185] hover:border-[#d97706] text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+        : "h-6 px-1.5 rounded bg-[#161514] border border-[#262320] text-[#8e8a83] hover:text-[#e5e2dc] text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0"
     }
-    window.dispatchEvent(new Event("resize"))
   }
 
   switchRenderer(event) {
     const mode = event.currentTarget.dataset.renderer
     if (!mode) return
+    this.applyRendererSelection(mode, { persist: true })
+  }
+
+  applyRendererSelection(mode, { persist = true } = {}) {
     this.rendererValue = mode
 
     this.rendererButtonTargets.forEach((btn) => {
@@ -1009,6 +1402,9 @@ export default class extends Controller {
 
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelineRendererValue = mode
+    }
+    if (persist) {
+      this.saveUserUiState({ renderer: mode })
     }
   }
 
@@ -1034,7 +1430,7 @@ export default class extends Controller {
     this.applyZoom(next < 10 ? Number(next.toFixed(2)) : Math.round(next))
   }
 
-  applyZoom(val) {
+  applyZoom(val, { persist = true } = {}) {
     const clamped = clampZoom(val)
     this.zoomValue = clamped
     if (this.hasZoomSliderTarget) this.zoomSliderTarget.value = String(zoomToSliderValue(clamped))
@@ -1042,11 +1438,27 @@ export default class extends Controller {
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelineZoomValue = String(clamped)
     }
+    if (persist) {
+      this.saveUserUiState({ zoom: clamped })
+    }
   }
 
   toggleTrackHeaders() {
     if (!this.hasTrackHeadersColumnTarget) return
     this.trackHeadersOpenValue = !this.trackHeadersOpenValue
+    this.syncTrackHeadersUi()
+    this.saveUserUiState({ track_headers_open: this.trackHeadersOpenValue })
+
+    // Dispatch resize immediately and at the end of the 300ms slide transition
+    window.dispatchEvent(new Event("resize"))
+    setTimeout(() => {
+      window.dispatchEvent(new Event("resize"))
+    }, 310)
+    this.ensureRootUrlLocked()
+  }
+
+  syncTrackHeadersUi() {
+    if (!this.hasTrackHeadersColumnTarget) return
     const isOpen = this.trackHeadersOpenValue
 
     this.trackHeadersColumnTarget.dataset.collapsed = isOpen ? "false" : "true"
@@ -1105,13 +1517,6 @@ export default class extends Controller {
     }
 
     this.syncTrackRowsCollapseState(isOpen)
-
-    // Dispatch resize immediately and at the end of the 300ms slide transition
-    window.dispatchEvent(new Event("resize"))
-    setTimeout(() => {
-      window.dispatchEvent(new Event("resize"))
-    }, 310)
-    this.ensureRootUrlLocked()
   }
 
   toggleCollapsedTrackMenu(event) {
@@ -1429,9 +1834,7 @@ export default class extends Controller {
               this.toggleLowLatency(null, { remote: true, forceValue: accepted.audio.low_latency })
             }
           }
-          if (accepted.timeline && typeof accepted.timeline.auto_lanes === "boolean") {
-            this.toggleAutoLanes(null, { remote: true, forceValue: accepted.timeline.auto_lanes })
-          }
+          // Note: auto_lanes & mixer_open are per-user local/cloud UI state and intentionally NOT overwritten by remote peers
           return
         }
 
@@ -1441,7 +1844,7 @@ export default class extends Controller {
         if (field === "theme_name" && value) {
           this.applyTheme(value, { persist: true, broadcast: false })
         } else if (field === "bpm" && value) {
-          this.setBpmValue(Math.round(Number(value)), { remote: true })
+          this.setBpmValue(Number(value), { remote: true })
         } else if (field === "sample_rate" && value && this.hasSampleRateLabelTarget) {
           this.sampleRateLabelTarget.textContent = `${(Number(value) / 1000).toFixed(1)} kHz`
         } else if ((field === "time_signature_numerator" || field === "time_signature_denominator") && this.hasTimeSignatureButtonTarget) {
@@ -1495,7 +1898,10 @@ export default class extends Controller {
       row.innerHTML = `
         <div data-workstation-target="expandedTrackContent" class="${isCollapsed ? "hidden" : "flex"} flex-col justify-between h-full w-full transition-all duration-200">
           <div class="flex items-center justify-between gap-1">
-            <span class="text-[11px] font-semibold text-[#f4f4f0] truncate max-w-[96px]" title="${this.escapeHtml(name)}">${this.escapeHtml(shortName)}</span>
+            <div class="flex items-center gap-1 min-w-0 flex-1">
+              <span data-mixer-target="trackNameLabel" data-track-id="${trackId}" data-action="dblclick->mixer#startInlineTrackRename:stop" class="text-[11px] font-semibold text-[#f4f4f0] truncate max-w-[92px] hover:text-[#f5a623] cursor-text" title="Double-click to rename ${this.escapeHtml(name)}">${this.escapeHtml(shortName)}</span>
+              <button type="button" data-track-id="${trackId}" data-action="click->mixer#startInlineTrackRename:stop" title="Rename track" class="opacity-0 group-hover:opacity-100 w-3.5 h-3.5 rounded-xs text-[9px] text-[#8e8a83] hover:text-[#f5a623] flex items-center justify-center cursor-pointer transition-opacity shrink-0">✎</button>
+            </div>
             <div class="flex items-center gap-1 shrink-0">
               <button type="button" data-track-id="${trackId}" data-flag="muted" data-action="click->mixer#toggleTrackFlag:stop" aria-pressed="${Boolean(serialized.muted)}" class="w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]">M</button>
               <button type="button" data-track-id="${trackId}" data-flag="soloed" data-mixer-target="soloButton" data-action="click->mixer#toggleTrackFlag:stop" aria-pressed="${Boolean(serialized.soloed)}" class="w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]">S</button>
@@ -1529,7 +1935,7 @@ export default class extends Controller {
       card.setAttribute("data-action", "click->mixer#selectTrack")
       card.innerHTML = `
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-[#f4f4f0] truncate" title="${this.escapeHtml(name)}">${this.escapeHtml(mixerName)}</span>
+          <span data-mixer-target="mixerTrackNameLabel" data-track-id="${trackId}" data-action="dblclick->mixer#startInlineTrackRename:stop" class="text-xs font-semibold text-[#f4f4f0] truncate hover:text-[#f5a623] cursor-text" title="Double-click to rename ${this.escapeHtml(name)}">${this.escapeHtml(mixerName)}</span>
           <div class="flex items-center gap-1 shrink-0">
             <span class="px-1.5 py-0.5 rounded bg-[#231911] border border-[#5c3d1e] font-mono text-[9px] font-semibold text-[#f59e0b] uppercase">${badgeMap[kind] || "AUDIO"}</span>
             <button type="button" data-track-id="${trackId}" data-action="click->workstation#deleteTrack:stop" title="Delete Track" class="w-4 h-4 rounded-xs font-mono text-[10px] font-bold flex items-center justify-center text-[#8e8a83] hover:text-[#ef4444] hover:bg-[#2a1212] cursor-pointer transition-colors">×</button>
@@ -1697,8 +2103,12 @@ export default class extends Controller {
     this.masterMeterMode = this.masterMeterMode === "wave" ? "fft" : "wave"
     const isFft = this.masterMeterMode === "fft"
     this.meterWasm?.meter_set_mode?.(isFft ? 1 : 0)
+    this.syncMasterMeterModeButtons()
+    this.saveUserUiState({ master_meter_mode: this.masterMeterMode })
+  }
 
-    // Updates BOTH the _top_bar.html.erb pill and _master_meter.html.erb button!
+  syncMasterMeterModeButtons() {
+    const isFft = this.masterMeterMode === "fft"
     if (this.hasMeterModeButtonTarget) {
       this.meterModeButtonTargets.forEach((btn) => {
         const hasIcon = btn.querySelector("span") !== null
@@ -1708,7 +2118,6 @@ export default class extends Controller {
         } else {
           btn.textContent = isFft ? "FFT" : "WAVE"
         }
-        btn.setAttribute("aria-pressed", isFft ? "true" : "false")
       })
     }
   }
@@ -1773,8 +2182,12 @@ export default class extends Controller {
         hasSignal = peakLevel > 0.0015
         barPctL = peakL > 1e-4 ? Math.max(2, Math.min(100, ((20 * Math.log10(peakL) + 54) / 54) * 100)) : 2
         barPctR = peakR > 1e-4 ? Math.max(2, Math.min(100, ((20 * Math.log10(peakR) + 54) / 54) * 100)) : 2
-        scopeWave = left
-        scopeLen = left.length
+        if (isFftMode) {
+          fftBars = this.masterBus?.readFftBands(128) || this.emptyFftBars
+        } else {
+          scopeWave = left
+          scopeLen = left.length
+        }
       }
 
       // Smooth bounded visual gain for WAVE mode so normal mixing levels (-18..-10 dBFS)
@@ -1804,8 +2217,9 @@ export default class extends Controller {
           const idleColor   = styles.getPropertyValue("--saanskara-border-bronze").trim() || "#5c3d1e"
           const midY = h / 2
 
-          if (isFftMode && fftBars && fftBars.length > 0) {
-            const count = fftBars.length
+          if (isFftMode) {
+            const activeFftBars = (fftBars && fftBars.length > 0) ? fftBars : this.emptyFftBars
+            const count = activeFftBars.length
             if (!this.fftPeakHold || this.fftPeakHold.length !== count) {
               this.fftPeakHold = new Float32Array(count)
             }
@@ -1846,7 +2260,7 @@ export default class extends Controller {
               ctx.beginPath()
               ctx.moveTo(0, h)
               for (let i = 0; i < count; i++) {
-                const val = Math.max(0, Math.min(1, fftBars[i]))
+                const val = Math.max(0, Math.min(1, activeFftBars[i]))
                 const cx = (i + 0.5) * stepW
                 const cy = h - Math.max(1 * dpr, val * usableH)
                 ctx.lineTo(cx, cy)
@@ -1863,7 +2277,7 @@ export default class extends Controller {
             // Crisp 128-band logarithmic bars + smooth peak-hold caps
             const capH = Math.max(1, Math.round(1.25 * dpr))
             for (let i = 0; i < count; i++) {
-              const val = Math.max(0, Math.min(1, fftBars[i]))
+              const val = Math.max(0, Math.min(1, activeFftBars[i]))
               if (val > this.fftPeakHold[i]) {
                 this.fftPeakHold[i] = val
               } else {

@@ -2,6 +2,20 @@
   current_handle = current_user&.username.presence || "saanskara"
   current_role = (current_user&.role.presence || "OWNER").upcase
   initial_theme = @project&.theme_name.presence || "midnight"
+  ui_state = @user_ui_state || User::DEFAULT_UI_PREFERENCES
+  initial_auto_lanes = ui_state.key?("auto_lanes") ? ui_state["auto_lanes"] : true
+  initial_mixer_open = ui_state.key?("mixer_open") ? ui_state["mixer_open"] : true
+  initial_sound_browser_open = ui_state.key?("sound_browser_open") ? ui_state["sound_browser_open"] : true
+  initial_track_headers_open = ui_state.key?("track_headers_open") ? ui_state["track_headers_open"] : true
+  initial_right_sidebar_open = ui_state.key?("right_sidebar_open") ? ui_state["right_sidebar_open"] : true
+  initial_right_sidebar_tool = ui_state["right_sidebar_tool"].presence || "chat"
+  initial_renderer = ui_state["renderer"].presence || "webgpu"
+  initial_zoom = (ui_state["zoom"] || 100).to_f
+  initial_master_audio_sync = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+  initial_master_meter_mode = ui_state["master_meter_mode"].presence || "wave"
+  initial_mode = ui_state["mode"].presence || (@project&.workspace_mode == "dj_6deck" ? "dj" : "create")
+  initial_submode = ui_state["submode"].presence || "song"
+  initial_library_tab = ui_state["library_tab"].presence || "library"
 %>
 <%= turbo_frame_tag "jaku_workstation",
       class: "jaku-workstation-shell h-screen w-screen overflow-hidden select-none flex flex-col bg-[#0b0a09] text-[#e5e2dc]",
@@ -9,19 +23,25 @@
         controller: "workstation mixer auth-drawer right-sidebar crdt-sync",
         theme: initial_theme,
         workstation_theme_value: initial_theme,
+        workstation_user_id_value: current_user&.id || 0,
         workstation_project_uuid_value: @project&.uuid,
         workstation_project_id_value: @project&.id,
-        workstation_mode_value: @project&.workspace_mode == "dj_6deck" ? "dj" : "create",
-        workstation_submode_value: "song",
-        workstation_library_tab_value: "library",
+        workstation_mode_value: initial_mode,
+        workstation_submode_value: initial_submode,
+        workstation_library_tab_value: initial_library_tab,
         workstation_playing_value: false,
         workstation_recording_value: false,
         workstation_bpm_value: @transport[:bpm],
-        workstation_auto_lanes_value: true,
-        workstation_mixer_open_value: true,
-        workstation_ai_lab_open_value: true,
-        workstation_renderer_value: "webgpu",
-        workstation_zoom_value: 100,
+        workstation_auto_lanes_value: initial_auto_lanes,
+        workstation_mixer_open_value: initial_mixer_open,
+        workstation_sound_browser_open_value: initial_sound_browser_open,
+        workstation_track_headers_open_value: initial_track_headers_open,
+        workstation_ai_lab_open_value: initial_right_sidebar_open,
+        workstation_renderer_value: initial_renderer,
+        workstation_zoom_value: initial_zoom,
+        workstation_master_audio_sync_value: initial_master_audio_sync,
+        workstation_master_meter_mode_value: initial_master_meter_mode,
+        workstation_ui_state_value: ui_state.to_json,
         mixer_selected_track_value: @tracks.first&.dig(:id) || 1,
         crdt_sync_project_uuid_value: @project&.uuid,
         crdt_sync_project_id_value: @project&.id,
@@ -33,10 +53,10 @@
       } do %>
 
   <%# ZONE A: Top Global Header Bar %>
-  <%= render "workstation/top_bar" %>
+  <%= render "workstation/top_bar", ui_state: ui_state %>
 
   <%# ZONE B: Master Meter / Global Spectrogram Strip %>
-  <%= render "workstation/master_meter", transport: @transport %>
+  <%= render "workstation/master_meter", transport: @transport, ui_state: ui_state %>
 
   <%# ZONE C: Primary Transport & Sub-Mode Toolbar %>
   <%= render "workstation/transport_bar", transport: @transport %>
@@ -45,26 +65,27 @@
   <div id="jaku_stage_body" class="flex-1 flex overflow-hidden relative" data-zone="center-workstation">
 
     <%# CREATE WORKSPACE (Active by default) %>
-    <div class="flex-1 flex overflow-hidden" data-workstation-target="createWorkspace">
+    <div class="<%= initial_mode == 'dj' ? 'hidden' : 'flex' %> flex-1 overflow-hidden" data-workstation-target="createWorkspace">
 
       <%# Column 1: Left Sound Browser %>
       <%= render "workstation/sound_browser",
             library_items: @library_items,
-            user_sound_library_items: @user_sound_library_items if user_signed_in? %>
+            user_sound_library_items: @user_sound_library_items,
+            ui_state: ui_state if user_signed_in? %>
 
       <%# Column 2 & 3 Wrapper: Center Stage Header + Track Headers + Multi-Backend DAW Timeline %>
       <div class="flex-1 flex flex-col overflow-hidden bg-[#0c0b0a]">
 
         <%# Workspace Control Sub-Bar %>
-        <%= render "workstation/workspace_subbar", timeline_config: @timeline_config %>
+        <%= render "workstation/workspace_subbar", timeline_config: @timeline_config, ui_state: ui_state %>
 
         <%# SONG MODE: Track Headers + Multi-Backend Timeline Canvas (Default active) %>
         <div class="flex-1 flex overflow-hidden" data-workstation-target="songView">
           <%# Sub-Column 2A: Track Headers List %>
-          <%= render "workstation/track_list", tracks: @tracks %>
+          <%= render "workstation/track_list", tracks: @tracks, ui_state: ui_state %>
 
           <%# Sub-Column 2B: Multi-Backend DAW Timeline Canvas %>
-          <%= render "workstation/timeline_canvas", tracks: @tracks, transport: @transport, timeline_config: @timeline_config %>
+          <%= render "workstation/timeline_canvas", tracks: @tracks, transport: @transport, timeline_config: @timeline_config, ui_state: ui_state %>
         </div>
 
         <%# IDEAS MODE: Session / Clip Launcher Matrix (Toggled via Ideas pill in Zone C) %>
@@ -73,11 +94,12 @@
     </div>
 
     <%# DJ 6-DECK PHASE-LOCKED WORKSPACE (Toggled via DJ pill in Zone A without URL change) %>
-    <%= render "workstation/dj_view", decks: @decks, transport: @transport %>
+    <%= render "workstation/dj_view", decks: @decks, transport: @transport, ui_state: ui_state %>
 
     <%# Dockable Right-Side Utility Sidebar (#jyki_right_sidebar) + Far-Right Vertical Icon Rail %>
     <%= render "workstation/sidebar/right_sidebar",
-          active_tool: "chat",
+          active_tool: initial_right_sidebar_tool,
+          dock_open: initial_right_sidebar_open,
           chat_messages: @chat_messages,
           crdt_branches: @crdt_branches,
           studio_note: @studio_note,
@@ -85,7 +107,7 @@
   </div>
 
   <%# ZONE E: Bottom Mixer Console & Smooth Gain Automation Drawer %>
-  <%= render "workstation/mixer_console", tracks: @tracks, inserts: @inserts %>
+  <%= render "workstation/mixer_console", tracks: @tracks, inserts: @inserts, ui_state: ui_state %>
 
   <%# Right-Side Slide-Over "Studio Auth" Drawer & Backdrop %>
   <%= render "shared/studio_auth_drawer", current_producer: current_user %>

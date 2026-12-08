@@ -6,7 +6,8 @@ import {
   parseMidiArrayBuffer,
   evaluateAutomationAtBar,
   barToSeconds,
-  secondsToBars
+  secondsToBars,
+  computeAbletonLoopLayout
 } from "lib/timeline_geometry"
 
 export class TimelineAudioEngine {
@@ -39,7 +40,7 @@ export class TimelineAudioEngine {
         this.masterGain = this.audioCtx.createGain()
         this.masterGain.gain.value = 0.85
         if (typeof window !== "undefined" && window.JykiMasterBus) {
-          window.JykiMasterBus.connectNode(this.masterGain)
+          window.JykiMasterBus.connectNode(this.masterGain, "workstation")
         } else {
           this.masterGain.connect(this.audioCtx.destination)
         }
@@ -312,12 +313,14 @@ export class TimelineAudioEngine {
     const buffer = clip.audioBuffer
     if (!buffer) return
 
+    const loopLayout = computeAbletonLoopLayout(clip)
+    const shouldLoop = loopLayout.isLooping && buffer.duration > 0.05
     const offsetBars = (playheadBar - clip.startBar) + (clip.sourceOffsetBars || 0)
     let offsetSec = barToSeconds(1.0 + offsetBars, bpm, beatsPerBar)
     const remainingBars = Math.max(0.01, (clip.startBar + clip.lengthBars) - playheadBar)
     const remainingSec = barToSeconds(1.0 + remainingBars, bpm, beatsPerBar)
 
-    if (clip.loopEnabled && buffer.duration > 0.05) {
+    if (shouldLoop) {
       offsetSec = offsetSec % buffer.duration
     } else if (offsetSec >= buffer.duration) {
       return
@@ -325,7 +328,7 @@ export class TimelineAudioEngine {
 
     const source = ctx.createBufferSource()
     source.buffer = buffer
-    source.loop = Boolean(clip.loopEnabled)
+    source.loop = shouldLoop
     if (source.loop) {
       source.loopStart = 0
       source.loopEnd = buffer.duration
@@ -366,12 +369,13 @@ export class TimelineAudioEngine {
     const relEndBeats = (windowEndBar - clip.startBar) * beatsPerBar + offsetBeats
     if (relEndBeats <= relStartBeats) return
 
-    const naturalBeats = Math.max(beatsPerBar * 0.25, (clip.naturalLengthBars || clip.lengthBars) * beatsPerBar)
+    const loopLayout = computeAbletonLoopLayout(clip)
+    const naturalBeats = Math.max(beatsPerBar * 0.25, loopLayout.naturalBars * beatsPerBar)
     const secPerBeat = 60.0 / Math.max(40, bpm)
     const now = ctx.currentTime
 
-    const startCycle = clip.loopEnabled ? Math.floor(Math.max(0, relStartBeats) / naturalBeats) : 0
-    const endCycle = clip.loopEnabled ? Math.floor(Math.max(0, relEndBeats) / naturalBeats) : 0
+    const startCycle = loopLayout.isLooping ? Math.floor(Math.max(0, relStartBeats) / naturalBeats) : 0
+    const endCycle = loopLayout.isLooping ? Math.floor(Math.max(0, relEndBeats) / naturalBeats) : 0
 
     for (let cycle = startCycle; cycle <= endCycle; cycle++) {
       const cycleBase = cycle * naturalBeats

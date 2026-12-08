@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import { HybridLogicalClock } from "lib/crdt_clock"
+import { getJykiMasterBus } from "lib/master_audio_bus"
 
 export default class extends Controller {
   static targets = [
@@ -14,6 +15,7 @@ export default class extends Controller {
     "playButton",
     "loopButton",
     "synthButton",
+    "masterAudioSyncButton",
     "modeButton",
     "themeButton",
     "dawWorkspace",
@@ -35,7 +37,9 @@ export default class extends Controller {
   ]
 
   static values = {
-    project: Object
+    project: Object,
+    userId: { type: Number, default: 0 },
+    masterAudioSync: { type: Boolean, default: true }
   }
 
   connect() {
@@ -70,6 +74,10 @@ export default class extends Controller {
     this.audioCtx = null
     this.masterMerger = null
     this.selectedSinkId = ""
+    this.masterBus = getJykiMasterBus()
+    this.masterBus.setSyncEnabled(this.masterAudioSyncValue, { broadcast: false, notify: false })
+    this.unsubscribeMasterBus = this.masterBus.subscribe((evt) => this.onMasterBusEvent(evt))
+    this.syncMasterAudioSyncButtonUi()
     this.dragState = null
     this.debounceTimers = {}
     this.remotePeers = new Map()
@@ -107,6 +115,7 @@ export default class extends Controller {
   }
 
   disconnect() {
+    if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
     if (this.rafId) cancelAnimationFrame(this.rafId)
     if (this.boundResize) window.removeEventListener("resize", this.boundResize)
     if (this.boundCrdtReady) this.element.removeEventListener("crdt:ready", this.boundCrdtReady)
@@ -268,7 +277,9 @@ export default class extends Controller {
     if (!this.audioCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext
       if (!AudioCtx) return null
-      this.audioCtx = new AudioCtx({ latencyHint: "interactive", sampleRate: 48000 })
+      this.audioCtx = this.masterBus
+        ? this.masterBus.ensureContext()
+        : new AudioCtx({ latencyHint: "interactive", sampleRate: 48000 })
       this.configureDestinationRouting(this.audioCtx)
       if (this.selectedSinkId && typeof this.audioCtx.setSinkId === "function") {
         this.audioCtx.setSinkId(this.selectedSinkId).catch(() => {})
@@ -276,6 +287,64 @@ export default class extends Controller {
     }
     this.updateHardwareTelemetry()
     return this.audioCtx
+  }
+
+  toggleMasterAudioSync() {
+    this.masterAudioSyncValue = !this.masterAudioSyncValue
+    this.masterBus?.setSyncEnabled(this.masterAudioSyncValue, { broadcast: true, notify: true })
+    this.syncMasterAudioSyncButtonUi()
+    this.persistStudioMasterSyncPreference(this.masterAudioSyncValue)
+  }
+
+  syncMasterAudioSyncButtonUi() {
+    if (!this.hasMasterAudioSyncButtonTarget) return
+    const synced = Boolean(this.masterAudioSyncValue)
+    this.masterAudioSyncButtonTarget.setAttribute("aria-pressed", synced ? "true" : "false")
+    this.masterAudioSyncButtonTarget.textContent = synced ? "🔗 Master Sync ON" : "⛓ Master Split"
+  }
+
+  async persistStudioMasterSyncPreference(synced) {
+    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
+    try {
+      await fetch("/workstation/ui_state", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-CSRF-Token": csrfToken || ""
+        },
+        body: JSON.stringify({
+          project_uuid: this.project?.uuid,
+          ui_state: { master_audio_sync: Boolean(synced), updated_at_ms: Date.now() }
+        })
+      })
+    } catch (_e) {
+      // Ignore offline errors
+    }
+  }
+
+  onMasterBusEvent(evt) {
+    if (!evt) return
+    if (evt.type === "sync-state") {
+      this.masterAudioSyncValue = Boolean(evt.syncEnabled)
+      this.syncMasterAudioSyncButtonUi()
+      return
+    }
+    if (!this.masterAudioSyncValue) return
+
+    if (evt.type === "master-clock" && evt.origin !== "studio" && typeof evt.bpm === "number") {
+      if (Math.abs(evt.bpm - Number(this.project.bpm || 124)) > 0.01) {
+        this.project.bpm = evt.bpm
+        if (this.hasBpmInputTarget) this.bpmInputTarget.value = evt.bpm.toFixed(1)
+        if (this.hasBpmDisplayTarget) this.bpmDisplayTarget.textContent = evt.bpm.toFixed(1)
+      }
+    } else if (evt.type === "master-volume" && evt.origin !== "studio" && typeof evt.masterGainDb === "number") {
+      this.project.master_volume_db = evt.masterGainDb
+      if (this.hasMasterVolumeInputTarget) this.masterVolumeInputTarget.value = String(evt.masterGainDb)
+      if (this.hasMasterVolumeDisplayTarget) {
+        this.masterVolumeDisplayTarget.textContent = `${evt.masterGainDb >= 0 ? "+" : ""}${evt.masterGainDb.toFixed(1)} dB`
+      }
+    }
   }
 
   configureDestinationRouting(audioCtx) {
@@ -395,6 +464,8 @@ export default class extends Controller {
       this.bpmInputTarget.value = raw.toFixed(1)
     }
 
+    this.masterBus?.broadcastClock(raw, { origin: "studio" })
+
     this.debounce("project_bpm", 180, () => {
       this.persistProject({ bpm: raw })
     })
@@ -417,6 +488,7 @@ export default class extends Controller {
       this.masterVolumeDisplayTarget.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`
     }
 
+    this.masterBus?.setMasterGainDb(db, { origin: "studio", broadcast: true })
     this.emitLocalTelemetry({ live_master_volume: db })
 
     this.debounce("master_vol", 180, () => {
@@ -515,6 +587,8 @@ export default class extends Controller {
         splitter.connect(this.masterMerger, 0, 2)
         splitter.connect(this.masterMerger, 1, 3)
       }
+    } else if (this.masterBus) {
+      this.masterBus.connectNode(sourceNode, "studio")
     } else {
       sourceNode.connect(this.audioCtx.destination)
     }

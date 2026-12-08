@@ -70,12 +70,29 @@
 
     <%# Monospace Status Pill: BPM 128 | 4/4 | POS 1.1 · 00:00.00 | 48.0 kHz ⌄ / 24-bit ⌄ %>
     <div class="h-7 px-3 rounded bg-[#0c0b0a] border border-[#262320] flex items-center gap-2.5 font-mono text-[11px]">
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1">
         <span class="text-[#8e8a83]">BPM</span>
         <span data-workstation-target="bpmDisplay"
-              data-action="click->workstation#nudgeBpm wheel->workstation#adjustBpmWheel"
-              title="Click to cycle tempo preset or scroll wheel for ±1 BPM"
-              class="text-[#f4f4f0] font-semibold cursor-pointer hover:text-[#f59e0b]"><%= transport[:bpm] %></span>
+              data-action="click->workstation#nudgeBpm dblclick->workstation#openBpmEditor wheel->workstation#adjustBpmWheel"
+              title="Click to cycle preset · Double-click or click edit icon to type manual BPM · Wheel ±1"
+              class="text-[#f4f4f0] font-semibold cursor-pointer hover:text-[#f59e0b] min-w-[26px] text-center"><%= transport[:bpm] %></span>
+        <input type="number"
+               min="40"
+               max="240"
+               step="0.1"
+               value="<%= transport[:bpm] %>"
+               aria-label="Manual BPM Input"
+               data-workstation-target="bpmInput"
+               data-action="keydown->workstation#handleBpmInputKeydown blur->workstation#commitBpmInput"
+               class="hidden w-14 h-5 px-1 rounded bg-[#161514] border border-[#d97706] text-[#f5a623] font-mono text-[11px] font-semibold text-center focus:outline-none" />
+        <button type="button"
+                data-workstation-target="bpmEditButton"
+                data-action="click->workstation#openBpmEditor"
+                title="Type custom BPM manually (40–240)"
+                aria-label="Set BPM manually"
+                class="w-4 h-4 rounded-xs text-[9px] text-[#8e8a83] hover:text-[#f59e0b] hover:bg-[#1c1917] flex items-center justify-center cursor-pointer transition-colors">
+          ✎
+        </button>
       </div>
       <span class="text-[#262320]">|</span>
       <button type="button"

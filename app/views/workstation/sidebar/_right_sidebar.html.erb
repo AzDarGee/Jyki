@@ -1,6 +1,7 @@
 <%# Dockable Right-Side Utility Sidebar (#jyki_right_sidebar) + Far-Right Vertical Icon Rail %>
 <%
   active_tool = local_assigns[:active_tool] || "chat"
+  dock_open = local_assigns.key?(:dock_open) ? local_assigns[:dock_open] : true
   chat_messages = local_assigns[:chat_messages] || StudioChatMessage.default_messages_for("project_room")
   crdt_branches = local_assigns[:crdt_branches] || CrdtBranch.default_branches
   studio_note = local_assigns[:studio_note] || {}
@@ -11,7 +12,7 @@
 <aside id="jyki_right_sidebar"
        data-right-sidebar-target="dockPanel"
        aria-label="Workstation Dockable Utility Sidebar"
-       class="w-80 bg-[#0d0d0f] border-l border-[#24211e] flex flex-col justify-between text-[#e5e2dc] select-none shrink-0 transition-all duration-150">
+       class="<%= dock_open ? 'flex' : 'hidden' %> w-80 bg-[#0d0d0f] border-l border-[#24211e] flex-col justify-between text-[#e5e2dc] select-none shrink-0 transition-all duration-150">
 
   <%# Panel 1: 💬 Chat / DM %>
   <div data-right-sidebar-target="toolPanel"

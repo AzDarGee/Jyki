@@ -344,3 +344,135 @@ test("hitTestTimeline detects marker inline delete button when marker is hovered
   assert.equal(geom.hitTestTimeline(rect.flagX + 8, 17, state).kind, "marker")
   assert.equal(geom.hitTestTimeline(rect.deleteX + 6, 17, state).kind, "marker-delete")
 })
+
+test("hitTestTimeline distinguishes clip header vs clip range-select body and active clipSelection handles", () => {
+  const tracks = [
+    {
+      id: 1,
+      kind: "audio",
+      clips: [
+        { id: "c1", title: "Vocal", startBar: 2.0, lengthBars: 4.0, naturalLengthBars: 2.0 }
+      ],
+      automation: []
+    }
+  ]
+  const clipSelection = { clipId: "c1", trackId: 1, trackIndex: 0, startBar: 3.0, endBar: 4.5 }
+  const state = {
+    rulerHeight: 28,
+    laneHeight: 68,
+    zoom: 100,
+    scrollX: 0,
+    scrollY: 0,
+    tracks,
+    autoLanes: false,
+    selectedClipIds: new Set([ "c1" ]),
+    clipSelection
+  }
+
+  // Header strip is y = 31..46 (clipTop=31, headerH=15)
+  const headerHit = geom.hitTestTimeline(150, 38, state)
+  assert.equal(headerHit.kind, "clip-body")
+  assert.equal(headerHit.subZone, "header")
+
+  // Lower body is y >= 46 -> range selection zone
+  const bodyHit = geom.hitTestTimeline(150, 62, state)
+  assert.equal(bodyHit.kind, "clip-body")
+  assert.equal(bodyHit.subZone, "range")
+
+  // Left and right boundary handles of clipSelection (bar 3.0 = x 136, bar 4.5 = x 238)
+  assert.equal(geom.hitTestTimeline(136, 62, state).kind, "clip-range-start")
+  assert.equal(geom.hitTestTimeline(238, 62, state).kind, "clip-range-end")
+})
+
+test("computeAbletonLoopLayout calculates repeat cycles and loop seam offsets when clip is stretched past natural length", () => {
+  const layout = geom.computeAbletonLoopLayout({
+    lengthBars: 7.0,
+    naturalLengthBars: 2.0,
+    sourceOffsetBars: 0.5,
+    loopEnabled: true
+  })
+  assert.equal(layout.isLooping, true)
+  assert.equal(layout.naturalBars, 2.0)
+  assert.equal(layout.repeatCount, 3.5)
+  // First seam at 2.0 - 0.5 = 1.5, then 3.5, 5.5
+  assert.deepEqual(layout.seamOffsets, [ 1.5, 3.5, 5.5 ])
+
+  // Auto-detects looping even if loopEnabled flag wasn't set yet when stretched past naturalLengthBars
+  const autoLayout = geom.computeAbletonLoopLayout({
+    lengthBars: 5.0,
+    naturalLengthBars: 2.0,
+    sourceOffsetBars: 0,
+    loopEnabled: false
+  })
+  assert.equal(autoLayout.isLooping, true)
+  assert.deepEqual(autoLayout.seamOffsets, [ 2.0, 4.0 ])
+})
+
+test("buildTimelineScene renders clipSelection highlight, hover range guide, multi-selected tracks, and Ableton loop notches", () => {
+  const scene = new sceneMod.TimelineScene(1024)
+  const theme = sceneMod.resolveThemeTokens(null)
+  const state = {
+    width: 900,
+    height: 300,
+    zoom: 100,
+    scrollX: 0,
+    scrollY: 0,
+    beatsPerBar: 4,
+    totalBars: 16,
+    tracks: [
+      {
+        id: 1,
+        name: "01. Loop Audio",
+        kind: "audio",
+        waveStyle: "sub808",
+        clips: [
+          {
+            id: "c1",
+            title: "Stretched Loop",
+            kind: "audio",
+            startBar: 1.0,
+            lengthBars: 6.0,
+            naturalLengthBars: 2.0,
+            sourceOffsetBars: 0,
+            loopEnabled: true,
+            tint: "#14b8a6",
+            bg: "rgba(18, 45, 43, 0.58)",
+            border: "#1f5c54"
+          }
+        ],
+        automation: []
+      },
+      {
+        id: 2,
+        name: "02. MIDI Loop",
+        kind: "midi",
+        clips: [
+          {
+            id: "c2",
+            title: "MIDI Pattern",
+            kind: "midi",
+            startBar: 1.0,
+            lengthBars: 6.0,
+            naturalLengthBars: 2.0,
+            loopEnabled: true,
+            tint: "#f59e0b",
+            bg: "rgba(48, 30, 20, 0.58)",
+            border: "#6b3e23"
+          }
+        ],
+        automation: []
+      }
+    ],
+    selectedTrackId: 1,
+    selectedTrackIds: new Set([ 1, 2 ]),
+    selectedClipIds: new Set([ "c1" ]),
+    hoveredClipId: "c1",
+    hoveredClipRange: { clipId: "c1", trackIndex: 0, bar: 2.5 },
+    clipSelection: { clipId: "c1", trackId: 1, trackIndex: 0, startBar: 2.0, endBar: 3.5 }
+  }
+
+  sceneMod.buildTimelineScene(scene, state, theme)
+  assert.ok(scene.instanceCount > 100)
+  assert.ok(scene.texts.some((t) => t.text.includes("↻ 3×")), "Stretched clip should show loop repeat count")
+  assert.ok(scene.texts.some((t) => t.text.includes("1.50b")), "Selected clip portion should render duration badge")
+})

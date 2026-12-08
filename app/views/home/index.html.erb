@@ -5,12 +5,16 @@
   chat_messages = @chat_messages.presence || StudioChatMessage.default_messages_for("project_room")
   current_handle = current_user&.username.presence || "saanskara"
   current_role = (current_user&.role.presence || "OWNER").upcase
+  ui_state = @user_ui_state || User::DEFAULT_UI_PREFERENCES
+  master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
 %>
 <div class="daw-pwa-shell w-full h-screen h-dvh min-h-screen min-h-dvh overflow-y-auto overflow-x-hidden flex flex-col pb-16 sm:pb-12 pb-[calc(env(safe-area-inset-bottom,0px)+4rem)]"
      id="saanskara-daw"
      data-controller="studio crdt-sync"
      data-theme="<%= @project.theme_name %>"
      data-studio-project-value="<%= @studio_payload_json %>"
+     data-studio-user-id-value="<%= current_user&.id || 0 %>"
+     data-studio-master-audio-sync-value="<%= master_sync_on %>"
      data-crdt-sync-project-uuid-value="<%= @project.uuid %>"
      data-crdt-sync-project-id-value="<%= @project.id %>"
      data-crdt-sync-current-username-value="<%= current_handle %>"
@@ -84,6 +88,14 @@
                 data-studio-target="synthButton"
                 data-action="click->studio#toggleSynth">
           🔈 Synth Mute
+        </button>
+        <button type="button"
+                class="theme-pill-btn text-center justify-center"
+                aria-pressed="<%= master_sync_on ? 'true' : 'false' %>"
+                data-studio-target="masterAudioSyncButton"
+                data-action="click->studio#toggleMasterAudioSync"
+                title="Sync or De-Sync Studio Master Out with Workstation & DJ Deck Master Out">
+          <%= master_sync_on ? "🔗 Master Sync ON" : "⛓ Master Split" %>
         </button>
       </div>
 

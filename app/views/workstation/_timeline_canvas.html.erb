@@ -1,6 +1,10 @@
 <%# Sub-Column 2B: The Multi-Backend DAW Timeline Canvas (WebGPU WGSL / WebGL2 GLSL3 / Canvas2D) %>
 <% timeline_cfg = local_assigns[:timeline_config] || {} %>
 <% transport_cfg = local_assigns[:transport] || { bpm: 128 } %>
+<% ui_state = local_assigns[:ui_state] || {} %>
+<% initial_renderer = ui_state["renderer"].presence || "webgpu" %>
+<% initial_zoom = (ui_state["zoom"] || 100).to_f %>
+<% initial_auto_lanes = ui_state.key?("auto_lanes") ? ui_state["auto_lanes"] : true %>
 <div class="flex-1 relative bg-[#0c0b0a] overflow-hidden flex flex-col"
      data-zone="timeline"
      data-action="dragover->workstation#allowTimelineDrop dragleave->workstation#leaveTimelineDrop drop->workstation#dropLibraryItemOnTimeline">
@@ -35,14 +39,14 @@
     <canvas id="jaku-daw-timeline-canvas"
             data-controller="daw-timeline"
             data-workstation-target="timelineCanvas"
-            data-daw-timeline-renderer-value="webgpu"
-            data-daw-timeline-zoom-value="100"
-            data-daw-timeline-auto-lanes-value="true"
+            data-daw-timeline-renderer-value="<%= initial_renderer %>"
+            data-daw-timeline-zoom-value="<%= initial_zoom %>"
+            data-daw-timeline-auto-lanes-value="<%= initial_auto_lanes %>"
             data-daw-timeline-playing-value="false"
             data-daw-timeline-bpm-value="<%= transport_cfg[:bpm] || 128 %>"
             data-daw-timeline-tracks-value="<%= tracks.to_json %>"
             data-daw-timeline-config-value="<%= timeline_cfg.to_json %>"
-            data-action="mousedown->daw-timeline#onPointerDown mousemove->daw-timeline#onPointerMove dblclick->daw-timeline#onDoubleClick contextmenu->daw-timeline#onContextMenu mouseup@window->daw-timeline#onPointerUp mousemove@window->daw-timeline#onWindowPointerMove wheel->daw-timeline#onWheel"
+            data-action="mousedown->daw-timeline#onPointerDown mousemove->daw-timeline#onPointerMove mouseleave->daw-timeline#onPointerLeave dblclick->daw-timeline#onDoubleClick contextmenu->daw-timeline#onContextMenu mouseup@window->daw-timeline#onPointerUp mousemove@window->daw-timeline#onWindowPointerMove wheel->daw-timeline#onWheel"
             class="relative z-[2] w-full h-full block cursor-crosshair"></canvas>
   </div>
 
@@ -85,9 +89,15 @@
     </button>
     <button type="button"
             data-clip-inspector="split"
-            title="Split Clip at Playhead Cursor (E)"
+            title="Split Clip (or Selected Portion) (E)"
             class="h-5 px-1.5 rounded bg-[#1a1918] border border-[#2b2825] text-[#e5e2dc] hover:border-[#d97706] hover:text-[#f5a623] cursor-pointer transition-colors">
       ✂ Split
+    </button>
+    <button type="button"
+            data-clip-inspector="crop"
+            title="Crop Clip to Selected Portion"
+            class="hidden h-5 px-1.5 rounded bg-[#0f2422] border border-[#14b8a6]/60 text-[#2dd4bf] hover:bg-[#133330] cursor-pointer transition-colors">
+      ⬚ Crop
     </button>
     <button type="button"
             data-clip-inspector="duplicate"

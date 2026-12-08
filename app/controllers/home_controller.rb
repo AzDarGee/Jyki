@@ -19,6 +19,7 @@ class HomeController < ApplicationController
     @chat_messages = StudioChatMessage.default_messages_for("project_room") if @chat_messages.empty?
     @studio_payload = StudioBootstrapper.serialize_project(@project)
     @studio_payload_json = @studio_payload.to_json
+    @user_ui_state = user_signed_in? ? current_user.workstation_ui_preferences(@project.uuid) : User::DEFAULT_UI_PREFERENCES.deep_dup
 
     respond_to do |format|
       format.html

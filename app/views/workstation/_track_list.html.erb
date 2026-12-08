@@ -1,25 +1,36 @@
 <%# Sub-Column 2A: Collapsible Track Headers Panel with Sliding Animation (w-60 Expanded <-> w-14 Compact Strip) %>
-<aside class="w-60 border-r border-[#26221e] bg-[#121110] flex flex-col justify-between shrink-0 overflow-hidden transition-all duration-300 ease-in-out"
+<%
+  ui_state = local_assigns[:ui_state] || {}
+  headers_open = ui_state.key?("track_headers_open") ? ui_state["track_headers_open"] : true
+%>
+<aside class="<%= headers_open ? 'w-60' : 'w-14' %> border-r border-[#26221e] bg-[#121110] flex flex-col justify-between shrink-0 overflow-hidden transition-all duration-300 ease-in-out"
        data-zone="track-headers"
-       data-collapsed="false"
+       data-collapsed="<%= headers_open ? 'false' : 'true' %>"
        data-workstation-target="trackHeadersColumn"
        aria-label="Track Headers List">
   <%# Top Header + Track Rows %>
   <div class="flex-1 flex flex-col overflow-hidden">
-    <%# Header Bar: TRACKS (4) with collapse/expand sidebar icon |◁ / ▷| %>
-    <div class="h-7 px-2.5 border-b border-[#221f1d] bg-[#141312] flex items-center justify-between shrink-0">
-      <span data-workstation-target="trackHeadersTitleLabel"
-            class="font-mono text-[10px] font-semibold tracking-wider text-[#8e8a83] uppercase truncate transition-opacity duration-200">
-        TRACKS (<span id="tracks_count_badge" data-workstation-target="trackCount"><%= tracks.size %></span>)
-      </span>
+    <%# Header Bar: TRACKS (4) + Multi-Select Badge + collapse/expand sidebar icon |◁ / ▷| %>
+    <div class="h-7 px-2.5 border-b border-[#221f1d] bg-[#141312] flex items-center justify-between gap-1 shrink-0">
+      <div data-workstation-target="trackHeadersTitleLabel"
+           class="<%= headers_open ? 'flex' : 'hidden' %> items-center gap-1.5 min-w-0 transition-opacity duration-200">
+        <span class="font-mono text-[10px] font-semibold tracking-wider text-[#8e8a83] uppercase truncate">
+          TRACKS (<span id="tracks_count_badge" data-workstation-target="trackCount"><%= tracks.size %></span>)
+        </span>
+        <span data-mixer-target="multiSelectBadge"
+              title="Multiple tracks selected (Shift+Click to select range; faders & flags edit together)"
+              class="hidden px-1 py-0.2 rounded bg-[#2b1911] border border-[#d97706]/70 font-mono text-[8px] font-bold text-[#f5a623] uppercase shrink-0">
+          2 SEL
+        </span>
+      </div>
       <button type="button"
               data-action="click->workstation#toggleTrackHeaders"
               data-workstation-target="trackHeadersToggleBtn"
               title="Collapse / Expand Track Headers (Click a collapsed track to Solo)"
               aria-label="Collapse or Expand Track Headers"
-              aria-expanded="true"
+              aria-expanded="<%= headers_open ? 'true' : 'false' %>"
               class="w-6 h-5 rounded flex items-center justify-center text-[10px] font-mono text-[#8e8a83] hover:text-[#f59e0b] hover:bg-[#1f1c19] cursor-pointer transition-colors shrink-0">
-        <span data-workstation-target="trackHeadersToggleIcon">|◁</span>
+        <span data-workstation-target="trackHeadersToggleIcon"><%= headers_open ? "|◁" : "▷|" %></span>
       </button>
     </div>
 
@@ -29,7 +40,7 @@
          data-action="scroll->workstation#onTrackHeadersScroll"
          class="flex-1 overflow-y-auto divide-y divide-[#221f1d]">
       <% tracks.each do |track| %>
-        <%= render "workstation/track_header_row", track: track %>
+        <%= render "workstation/track_header_row", track: track, collapsed: !headers_open %>
       <% end %>
     </div>
   </div>

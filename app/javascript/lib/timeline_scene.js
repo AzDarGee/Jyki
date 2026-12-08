@@ -10,7 +10,8 @@ import {
   barToX,
   formatBarBeat,
   computeBarGridStride,
-  getMarkerFlagRect
+  getMarkerFlagRect,
+  computeAbletonLoopLayout
 } from "lib/timeline_geometry"
 
 export const SHAPE_RECT = 0.0
@@ -227,8 +228,11 @@ export function buildTimelineScene(scene, state, theme) {
     totalBars = 32,
     tracks = [],
     selectedTrackId = null,
+    selectedTrackIds = null,
     selectedClipIds = new Set(),
     hoveredClipId = null,
+    hoveredClipRange = null,
+    clipSelection = null,
     selectedMarkerId = null,
     hoveredMarkerId = null,
     hoveredMarkerDeleteId = null,
@@ -280,17 +284,21 @@ export function buildTimelineScene(scene, state, theme) {
     const visBottom = Math.min(height, rawBottom)
     const visH = visBottom - visTop
 
-    const isSelectedTrack = selectedTrackId !== null && Number(track.id) === Number(selectedTrackId)
+    const isSelectedTrack = (selectedTrackIds instanceof Set && selectedTrackIds.has(Number(track.id))) ||
+      (selectedTrackId !== null && Number(track.id) === Number(selectedTrackId))
     const isDropTrack = dropPreview && dropPreview.trackIndex === idx
 
-    // Subtle alternating lane shading + active track tint
+    // Subtle alternating lane shading + active/multi-selected track tint
     const laneColor = isDropTrack
       ? withAlpha(cTeal, theme.isLight ? 0.14 : 0.11)
       : isSelectedTrack
-        ? withAlpha(cAmber, theme.isLight ? 0.08 : 0.05)
+        ? withAlpha(cAmber, theme.isLight ? 0.10 : 0.065)
         : (idx % 2 === 1 ? cLaneTint : withAlpha(cLaneTint, cLaneTint[3] * 0.45))
 
     scene.pushRect(0, visTop, width, visH, laneColor)
+    if (isSelectedTrack && selectedTrackIds instanceof Set && selectedTrackIds.size > 1) {
+      scene.pushRect(0, visTop, 2.5, visH, withAlpha(cAmber, 0.85))
+    }
 
     if (rawBottom >= rulerHeight && rawBottom <= height) {
       scene.pushRect(0, Math.floor(rawBottom) - 1, width, 1, cLaneBorder)
@@ -392,9 +400,12 @@ export function buildTimelineScene(scene, state, theme) {
           theme,
           isSelected: selectedClipIds instanceof Set && selectedClipIds.has(clip.id),
           isHovered: hoveredClipId === clip.id,
+          hoveredClipRange,
+          clipSelection,
           trackMuted,
           animPhase,
           cAmber,
+          cTeal,
           cBorderCard,
           cObsidian
         })
@@ -556,7 +567,7 @@ function emitClip(scene, ctx) {
   const {
     track, clip, laneTop, laneHeight, rulerHeight, width, height,
     zoom, scrollX, ppb, beatsPerBar, theme, isSelected, isHovered,
-    trackMuted, animPhase, cAmber, cBorderCard, cObsidian
+    hoveredClipRange, clipSelection, trackMuted, animPhase, cAmber, cTeal, cBorderCard, cObsidian
   } = ctx
 
   const x = barToX(clip.startBar, zoom, scrollX)
@@ -609,9 +620,22 @@ function emitClip(scene, ctx) {
   const borderWidth = isSelected ? 1.5 : 1.0
   scene.pushStrokeRect(visX, visTop, visW, visBottom - visTop, borderColor, borderWidth)
 
+  const loopLayout = computeAbletonLoopLayout(clip)
+
   // Clip title text (only if header is visible below ruler)
   if (y + headerH / 2 > rulerHeight + 4 && rawW > 18) {
-    const titlePrefix = muted ? "[M] " : (clip.loopEnabled ? "↻ " : "")
+    let loopBadge = ""
+    if (loopLayout.isLooping) {
+      if (loopLayout.repeatCount > 1.01) {
+        const repLabel = Math.abs(loopLayout.repeatCount - Math.round(loopLayout.repeatCount)) < 0.05
+          ? String(Math.round(loopLayout.repeatCount))
+          : loopLayout.repeatCount.toFixed(1)
+        loopBadge = `↻ ${repLabel}× `
+      } else {
+        loopBadge = "↻ "
+      }
+    }
+    const titlePrefix = muted ? "[M] " : loopBadge
     const gainSuffix = Math.abs(clip.gainDb || 0) >= 0.1 ? ` ${clip.gainDb > 0 ? "+" : ""}${Number(clip.gainDb).toFixed(1)}dB` : ""
     scene.pushText(`${titlePrefix}${clip.title}${gainSuffix}`, x + 5, y + headerH / 2 + 0.5, theme.isLight ? "#0f172a" : theme.textSecondary, {
       font: "600 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
@@ -633,23 +657,80 @@ function emitClip(scene, ctx) {
 
     if (clipKind === "midi") {
       emitMidiContent(scene, {
-        clip, x, rawW, contentTop, contentH, visX, visRight, visContentTop, visContentBottom,
+        clip, loopLayout, x, rawW, contentTop, contentH, visX, visRight, visContentTop, visContentBottom,
         ppb, beatsPerBar, muted
       })
     } else {
       emitWaveformContent(scene, {
-        track, clip, x, rawW, midY, contentH, visX, visRight, visContentTop, visContentBottom,
+        track, clip, loopLayout, x, rawW, midY, contentH, visX, visRight, visContentTop, visContentBottom,
         ppb, tintColor, theme, animPhase
       })
     }
 
-    // Loop cycle seam notches if clip extends beyond naturalLengthBars
-    if (clip.loopEnabled && clip.naturalLengthBars && clip.naturalLengthBars > 0.1 && clip.lengthBars > clip.naturalLengthBars + 0.02) {
-      const seamColor = withAlpha(cAmber, 0.55)
-      for (let off = clip.naturalLengthBars; off < clip.lengthBars - 0.02; off += clip.naturalLengthBars) {
-        const sx = x + off * ppb
+    // Ableton-style loop cycle seam notches whenever clip loops past naturalLengthBars
+    if (loopLayout.isLooping && loopLayout.seamOffsets.length > 0) {
+      const seamColor = withAlpha(cAmber, 0.65)
+      const notchColor = withAlpha(cAmber, 0.92)
+      for (let i = 0; i < loopLayout.seamOffsets.length; i++) {
+        const sx = x + loopLayout.seamOffsets[i] * ppb
         if (sx > visX + 2 && sx < visRight - 2) {
-          scene.pushRect(Math.floor(sx), visContentTop, 1, visContentBottom - visContentTop, seamColor)
+          const ix = Math.floor(sx)
+          scene.pushRect(ix, visContentTop, 1, visContentBottom - visContentTop, seamColor)
+          // Top & bottom Ableton-style triangular loop indent notches
+          if (visContentTop + 5 < visContentBottom) {
+            scene.pushTriangle(ix - 3, visContentTop, ix + 4, visContentTop, ix + 0.5, visContentTop + 4, notchColor)
+            scene.pushTriangle(ix - 3, visContentBottom, ix + 4, visContentBottom, ix + 0.5, visContentBottom - 4, notchColor)
+          }
+        }
+      }
+    }
+
+    // Hover Range-Select Hairline inside clip body (audio or MIDI)
+    if (hoveredClipRange && hoveredClipRange.clipId === clip.id) {
+      const hx = barToX(hoveredClipRange.bar, zoom, scrollX)
+      if (hx >= visX + 1 && hx <= visRight - 1) {
+        const guideColor = withAlpha(cTeal || cAmber, 0.8)
+        scene.pushRect(Math.floor(hx), visContentTop, 1, visContentBottom - visContentTop, guideColor)
+        if (visContentBottom - visContentTop >= 8) {
+          scene.pushRect(Math.floor(hx) - 2, visContentTop, 5, 2, guideColor)
+          scene.pushRect(Math.floor(hx) - 2, visContentBottom - 2, 5, 2, guideColor)
+        }
+      }
+    }
+
+    // Active Selected Clip Portion Highlight (draggable portion to split/crop/delete/dup/mute)
+    if (clipSelection && clipSelection.clipId === clip.id) {
+      const clipEnd = clip.startBar + clip.lengthBars
+      const selStart = Math.max(clip.startBar, Math.min(clipEnd, clipSelection.startBar))
+      const selEnd = Math.max(selStart, Math.min(clipEnd, clipSelection.endBar))
+      if (selEnd > selStart + 0.01) {
+        const sx1 = Math.max(visX, barToX(selStart, zoom, scrollX))
+        const sx2 = Math.min(visRight, barToX(selEnd, zoom, scrollX))
+        const sw = sx2 - sx1
+        if (sw > 1) {
+          scene.pushRect(sx1, visContentTop, sw, visContentBottom - visContentTop, withAlpha(cAmber, 0.28))
+          scene.pushRect(sx1, visContentTop, sw, 1.5, withAlpha(cAmber, 0.95))
+          scene.pushRect(sx1, visContentBottom - 1.5, sw, 1.5, withAlpha(cAmber, 0.95))
+          // Left & right draggable boundary handles
+          scene.pushRect(Math.floor(sx1), visContentTop, 2, visContentBottom - visContentTop, cAmber)
+          scene.pushRect(Math.floor(sx2) - 2, visContentTop, 2, visContentBottom - visContentTop, cAmber)
+          const midSelY = (visContentTop + visContentBottom) * 0.5
+          scene.pushCircle(sx1 + 1, midSelY, 3, cObsidian)
+          scene.pushCircle(sx1 + 1, midSelY, 2, cAmber)
+          scene.pushCircle(sx2 - 1, midSelY, 3, cObsidian)
+          scene.pushCircle(sx2 - 1, midSelY, 2, cAmber)
+
+          const durBars = selEnd - selStart
+          const selText = `${durBars.toFixed(2)}b`
+          if (sw >= 30 && visContentBottom - visContentTop >= 14) {
+            const bw = Math.min(sw - 6, selText.length * 6 + 8)
+            const bx = sx1 + (sw - bw) * 0.5
+            const by = visContentBottom - 14
+            scene.pushRect(bx, by, bw, 12, withAlpha(cObsidian, 0.88), 2)
+            scene.pushText(selText, bx + 4, by + 6, theme.accentAmber, {
+              font: "600 8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+            })
+          }
         }
       }
     }
@@ -692,7 +773,7 @@ function emitClip(scene, ctx) {
 
 function emitWaveformContent(scene, ctx) {
   const {
-    track, clip, x, rawW, midY, contentH, visX, visRight, visContentTop, visContentBottom,
+    track, clip, loopLayout, x, rawW, midY, contentH, visX, visRight, visContentTop, visContentBottom,
     ppb, tintColor, theme, animPhase
   } = ctx
 
@@ -709,19 +790,20 @@ function emitWaveformContent(scene, ctx) {
 
   const peaks = clip.peaks
   const hasRealPeaks = peaks && peaks.length > 0
-  const naturalBars = Math.max(0.25, clip.naturalLengthBars || clip.lengthBars || 2.0)
+  const naturalBars = loopLayout?.naturalBars || Math.max(0.25, clip.naturalLengthBars || clip.lengthBars || 2.0)
+  const isLooping = loopLayout ? loopLayout.isLooping : Boolean(clip.loopEnabled)
   const sourceOffsetBars = Math.max(0, clip.sourceOffsetBars || 0)
   const style = clip.waveStyle || track.waveStyle || "sub808"
 
   for (let dx = startDx; dx < endDx; dx += step) {
     const px = x + dx
     let ampNorm = 0.25
+    let sampleBar = sourceOffsetBars + dx / ppb
+    if (isLooping && naturalBars > 0.05) {
+      sampleBar = sampleBar % naturalBars
+    }
 
     if (hasRealPeaks) {
-      let sampleBar = sourceOffsetBars + dx / ppb
-      if (clip.loopEnabled) {
-        sampleBar = sampleBar % naturalBars
-      }
       if (sampleBar > naturalBars) {
         ampNorm = 0.02
       } else {
@@ -730,7 +812,7 @@ function emitWaveformContent(scene, ctx) {
         ampNorm = Math.max(0.04, peaks[binIdx])
       }
     } else {
-      const sampleX = dx + sourceOffsetBars * ppb
+      const sampleX = sampleBar * 68
       if (style === "sub808") {
         const beatEnv = Math.abs(Math.sin(sampleX * 0.095))
         const carrier = Math.abs(Math.cos(sampleX * 0.42 + animPhase * 0.2))
@@ -757,7 +839,7 @@ function emitWaveformContent(scene, ctx) {
 
 function emitMidiContent(scene, ctx) {
   const {
-    clip, x, rawW, contentTop, contentH, visX, visRight, visContentTop, visContentBottom,
+    clip, loopLayout, x, rawW, contentTop, contentH, visX, visRight, visContentTop, visContentBottom,
     ppb, beatsPerBar, muted
   } = ctx
 
@@ -765,6 +847,8 @@ function emitMidiContent(scene, ctx) {
   const noteOrange = [ 0.984, 0.573, 0.235, alpha ]
   const noteAmber = [ 0.961, 0.651, 0.137, alpha ]
   const noteCap = [ 0.992, 0.902, 0.541, alpha ]
+  const isLooping = loopLayout ? loopLayout.isLooping : Boolean(clip.loopEnabled)
+  const naturalBars = loopLayout?.naturalBars || Math.max(0.25, clip.naturalLengthBars || clip.lengthBars || 2.0)
 
   if (Array.isArray(clip.midiNotes) && clip.midiNotes.length > 0) {
     const minP = clip.midiMinPitch ?? 48
@@ -772,13 +856,13 @@ function emitMidiContent(scene, ctx) {
     const range = maxP - minP
     const beatPx = ppb / beatsPerBar
     const offsetBeats = (clip.sourceOffsetBars || 0) * beatsPerBar
-    const naturalBeats = Math.max(beatsPerBar * 0.25, (clip.naturalLengthBars || clip.lengthBars) * beatsPerBar)
+    const naturalBeats = Math.max(beatsPerBar * 0.25, naturalBars * beatsPerBar)
     const clipBeats = clip.lengthBars * beatsPerBar
-    const totalRepeats = clip.loopEnabled ? Math.ceil((offsetBeats + clipBeats) / naturalBeats) : 1
+    const totalRepeats = isLooping ? Math.ceil((offsetBeats + clipBeats) / naturalBeats) : 1
     const visStartBeat = Math.max(0, (visX - x) / beatPx)
     const visEndBeat = Math.min(clipBeats, (visRight - x) / beatPx)
-    const firstRep = clip.loopEnabled ? Math.max(0, Math.floor((visStartBeat + offsetBeats) / naturalBeats) - 1) : 0
-    const lastRep = clip.loopEnabled ? Math.min(totalRepeats - 1, Math.ceil((visEndBeat + offsetBeats) / naturalBeats)) : 0
+    const firstRep = isLooping ? Math.max(0, Math.floor((visStartBeat + offsetBeats) / naturalBeats) - 1) : 0
+    const lastRep = isLooping ? Math.min(totalRepeats - 1, Math.ceil((visEndBeat + offsetBeats) / naturalBeats)) : 0
 
     for (let rep = firstRep; rep <= lastRep; rep++) {
       const repOffsetBeats = rep * naturalBeats
@@ -811,19 +895,21 @@ function emitMidiContent(scene, ctx) {
     return
   }
 
-  // Deterministic stepped arpeggio MIDI notes fallback
+  // Deterministic stepped arpeggio MIDI notes fallback (loops cleanly modulo naturalBars when stretched!)
   const noteWidth = 9
   const gap = 4
   const stepX = noteWidth + gap
   const patternOffsets = [ 0.72, 0.54, 0.34, 0.18, 0.38, 0.58, 0.74, 0.46, 0.26, 0.48, 0.68, 0.32 ]
-  let idx = 0
+  const sourceOffsetBars = Math.max(0, clip.sourceOffsetBars || 0)
   for (let dx = 4; dx < rawW - noteWidth - 2; dx += stepX) {
     const nx = x + dx
-    if (nx + noteWidth < visX || nx > visRight) {
-      idx++
-      continue
+    if (nx + noteWidth < visX || nx > visRight) continue
+    let sampleBar = sourceOffsetBars + dx / ppb
+    if (isLooping && naturalBars > 0.05) {
+      sampleBar = sampleBar % naturalBars
     }
-    const normY = patternOffsets[idx % patternOffsets.length]
+    const idx = Math.floor((sampleBar * 68) / stepX)
+    const normY = patternOffsets[((idx % patternOffsets.length) + patternOffsets.length) % patternOffsets.length]
     const ny = contentTop + normY * Math.max(4, contentH - 7)
     if (ny + 4.5 >= visContentTop && ny <= visContentBottom) {
       const y1 = Math.max(visContentTop, ny)
@@ -837,7 +923,6 @@ function emitMidiContent(scene, ctx) {
         }
       }
     }
-    idx++
   }
 }
 

@@ -1,23 +1,39 @@
 <%# Single Track Header Row (height h-[68px] synchronized with timeline lane height) %>
 <% is_collapsed = local_assigns.fetch(:collapsed, false) %>
 <div id="track_header_row_<%= track[:id] %>"
-     class="h-[68px] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden <%= track[:selected] ? 'bg-[#191613] border-l-2 border-l-[#d97706]' : 'bg-[#121110] hover:bg-[#161513]' %>"
+     class="group h-[68px] px-2.5 py-2 flex flex-col justify-between transition-colors cursor-pointer relative overflow-hidden <%= track[:selected] ? 'bg-[#191613] border-l-2 border-l-[#d97706]' : 'bg-[#121110] hover:bg-[#161513]' %>"
      data-mixer-target="trackHeaderRow"
      data-track-id="<%= track[:id] %>"
      data-track-uuid="<%= track[:uuid] %>"
      data-track-name="<%= track[:name] %>"
+     data-selected="<%= track[:selected] ? 'true' : 'false' %>"
+     aria-selected="<%= track[:selected] ? 'true' : 'false' %>"
      data-soloed="<%= track[:soloed] ? 'true' : 'false' %>"
-     title="<%= track[:name] %> (Click when collapsed to toggle Solo; drop sample here to place at playhead)"
+     title="<%= track[:name] %> (Shift+Click to multi-select tracks · Double-click name to rename · Drop sample here)"
      data-action="click->mixer#handleTrackRowClick dragover->workstation#allowTrackHeaderDrop drop->workstation#dropLibraryItemOnTrackHeader">
 
   <%# Expanded Track Header View (Visible when panel is w-60) %>
   <div data-workstation-target="expandedTrackContent"
        class="<%= is_collapsed ? 'hidden' : 'flex' %> flex-col justify-between h-full w-full transition-all duration-200">
-    <%# Top Line: Track Name + M | S | R | NR | Delete Buttons %>
+    <%# Top Line: Inline-Editable Track Name + M | S | R | NR | Delete Buttons %>
     <div class="flex items-center justify-between gap-1">
-      <span class="text-[11px] font-semibold text-[#f4f4f0] truncate max-w-[96px]" title="<%= track[:name] %>">
-        <%= track[:short_name] || track[:name] %>
-      </span>
+      <div class="flex items-center gap-1 min-w-0 flex-1">
+        <span data-mixer-target="trackNameLabel"
+              data-track-id="<%= track[:id] %>"
+              data-action="dblclick->mixer#startInlineTrackRename:stop"
+              class="text-[11px] font-semibold text-[#f4f4f0] truncate max-w-[92px] hover:text-[#f5a623] cursor-text"
+              title="Double-click to rename <%= track[:name] %>">
+          <%= track[:short_name] || track[:name] %>
+        </span>
+        <button type="button"
+                data-track-id="<%= track[:id] %>"
+                data-action="click->mixer#startInlineTrackRename:stop"
+                title="Rename track"
+                aria-label="Rename <%= track[:name] %>"
+                class="opacity-0 group-hover:opacity-100 focus:opacity-100 w-3.5 h-3.5 rounded-xs text-[9px] text-[#8e8a83] hover:text-[#f5a623] flex items-center justify-center cursor-pointer transition-opacity shrink-0">
+          ✎
+        </button>
+      </div>
 
       <div class="flex items-center gap-1 shrink-0">
         <%# Mute (M) %>

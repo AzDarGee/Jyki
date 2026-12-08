@@ -20,6 +20,7 @@ Rails.application.routes.draw do
     delete "tracks/:id", action: :destroy_track, as: :workstation_track
     patch "mixer", action: :update_mixer, as: :workstation_mixer
     patch "timeline", action: :update_timeline, as: :workstation_timeline
+    patch "ui_state", action: :update_ui_state, as: :workstation_ui_state
     post "ai_analysis", action: :ai_analysis, as: :workstation_ai_analysis
   end
 
@@ -62,5 +63,5 @@ Rails.application.routes.draw do
   # root "home#index"
   root "workstation#index"
 
-  resource :spanda_simulator, only: [:show, :create]
+  resource :spanda_simulator, only: [ :show, :create ]
 end

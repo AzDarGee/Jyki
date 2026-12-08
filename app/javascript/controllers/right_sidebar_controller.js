@@ -35,15 +35,24 @@ export default class extends Controller {
   }
 
   connect() {
+    if (this.hasDockPanelTarget) {
+      this.isDockedOpen = !this.dockPanelTarget.classList.contains("hidden")
+    }
+    const visiblePanel = this.toolPanelTargets.find((p) => !p.classList.contains("hidden"))
+    if (visiblePanel?.dataset?.panelName) {
+      this.activeTool = visiblePanel.dataset.panelName
+    }
     this.boundCrdtReady = () => this.syncHiddenNodeInputs()
     this.boundRemoteDelta = (e) => this.onRemoteCrdtDelta(e.detail)
     this.boundBranchSwitched = (e) => this.onRemoteBranchSwitched(e.detail)
     this.boundChatMessage = (e) => this.onRemoteChatMessage(e.detail)
+    this.boundApplyUiState = (e) => this.onApplyUiState(e.detail)
 
     this.element.addEventListener("crdt:ready", this.boundCrdtReady)
     this.element.addEventListener("crdt:remote-delta", this.boundRemoteDelta)
     this.element.addEventListener("crdt:branch-switched", this.boundBranchSwitched)
     this.element.addEventListener("crdt:chat-message", this.boundChatMessage)
+    this.element.addEventListener("workstation:apply-ui-state", this.boundApplyUiState)
     this.syncHiddenNodeInputs()
   }
 
@@ -52,7 +61,29 @@ export default class extends Controller {
     this.element.removeEventListener("crdt:remote-delta", this.boundRemoteDelta)
     this.element.removeEventListener("crdt:branch-switched", this.boundBranchSwitched)
     this.element.removeEventListener("crdt:chat-message", this.boundChatMessage)
+    this.element.removeEventListener("workstation:apply-ui-state", this.boundApplyUiState)
     if (this.noteDebounceTimer) clearTimeout(this.noteDebounceTimer)
+  }
+
+  onApplyUiState(detail) {
+    if (!detail) return
+    if (typeof detail.right_sidebar_open === "boolean" && detail.right_sidebar_open !== this.isDockedOpen) {
+      this.isDockedOpen = detail.right_sidebar_open
+      this.applyDockState()
+    }
+    if (typeof detail.right_sidebar_tool === "string" && detail.right_sidebar_tool && detail.right_sidebar_tool !== this.activeTool) {
+      this.activeTool = detail.right_sidebar_tool
+      this.applyActiveTool(this.activeTool)
+    }
+  }
+
+  emitSidebarStateChanged() {
+    this.element.dispatchEvent(
+      new CustomEvent("right-sidebar:state-changed", {
+        bubbles: true,
+        detail: { isDockedOpen: this.isDockedOpen, activeTool: this.activeTool }
+      })
+    )
   }
 
   syncHiddenNodeInputs() {
@@ -199,6 +230,7 @@ export default class extends Controller {
   toggleDock() {
     this.isDockedOpen = !this.isDockedOpen
     this.applyDockState()
+    this.emitSidebarStateChanged()
     this.ensureRootUrlLocked()
   }
 
@@ -217,6 +249,7 @@ export default class extends Controller {
       this.applyActiveTool(selectedTool)
     }
 
+    this.emitSidebarStateChanged()
     this.ensureRootUrlLocked()
   }
 

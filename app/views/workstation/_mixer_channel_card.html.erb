@@ -5,10 +5,16 @@
      data-track-id="<%= track[:id] %>"
      data-track-uuid="<%= track[:uuid] %>"
      data-track-name="<%= track[:name] %>"
+     data-selected="<%= track[:selected] ? 'true' : 'false' %>"
+     aria-selected="<%= track[:selected] ? 'true' : 'false' %>"
      data-action="click->mixer#selectTrack">
   <%# Top Header: Track Name + AUDIO/MIDI/BUS Badge + Delete Button %>
   <div class="flex items-center justify-between gap-2">
-    <span class="text-xs font-semibold text-[#f4f4f0] truncate" title="<%= track[:name] %>">
+    <span data-mixer-target="mixerTrackNameLabel"
+          data-track-id="<%= track[:id] %>"
+          data-action="dblclick->mixer#startInlineTrackRename:stop"
+          class="text-xs font-semibold text-[#f4f4f0] truncate hover:text-[#f5a623] cursor-text"
+          title="Double-click to rename <%= track[:name] %>">
       <%= track[:mixer_name] || track[:name] %>
     </span>
     <div class="flex items-center gap-1 shrink-0">

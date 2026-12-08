@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import { HybridLogicalClock } from "lib/crdt_clock"
+import { getJykiMasterBus } from "lib/master_audio_bus"
 
 // Hardware-accelerated 6-Lane Phase-Locked Parallel Beatgrid Renderer
 // Renders Decks A–F in parallel swimlanes with beat-grid ticks, downbeat transient spikes,
@@ -40,6 +41,9 @@ export default class extends Controller {
 
   connect() {
     this.isReady = true
+    this.masterBus = getJykiMasterBus()
+    this.djAudioTimerId = null
+    this.unsubscribeMasterBus = this.masterBus.subscribe((evt) => this.onMasterBusEvent(evt))
     this.crdtHost = this.element.closest("[data-controller*='crdt-sync']")
     this.boundResize = this.resizeAndRender.bind(this)
     this.boundThemeChanged = this.renderFrame.bind(this)
@@ -85,8 +89,63 @@ export default class extends Controller {
       this.crdtHost.removeEventListener("crdt:remote-delta", this.boundCrdtDelta)
       this.crdtHost.removeEventListener("crdt:remote-telemetry", this.boundCrdtTelemetry)
     }
+    if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
+    this.stopDjMasterAudio()
     if (this.resizeObserver) this.resizeObserver.disconnect()
     if (this.rafId) cancelAnimationFrame(this.rafId)
+  }
+
+  onMasterBusEvent(evt) {
+    if (!evt || !this.masterBus?.syncEnabled) return
+    if (evt.type === "master-clock" && evt.origin !== "dj" && typeof evt.bpm === "number") {
+      const targetBpm = Math.max(40, Math.min(240, evt.bpm))
+      if (Math.abs(targetBpm - this.masterBpmValue) > 0.01) {
+        this.masterBpmValue = targetBpm
+        this.lanes.forEach((lane) => {
+          if (lane.master || lane.synced) {
+            lane.bpm = lane.halftime ? targetBpm / 2.0 : targetBpm
+            lane.targetBpm = lane.bpm
+          }
+        })
+        this.updateHeaderReadout()
+        this.renderFrame()
+      }
+    }
+  }
+
+  startDjMasterAudio() {
+    const ctx = this.masterBus?.ensureContext()
+    if (!ctx) return
+    this.stopDjMasterAudio()
+
+    let step = 0
+    const tick = () => {
+      const anyPlaying = this.playingValue || this.lanes.some((l) => l.playing)
+      if (!this.isReady || !anyPlaying) return
+      const now = ctx.currentTime
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = step % 4 === 0 ? "sine" : "triangle"
+      osc.frequency.setValueAtTime(step % 4 === 0 ? 110 : 185, now)
+      osc.frequency.exponentialRampToValueAtTime(48, now + 0.11)
+      gain.gain.setValueAtTime(step % 4 === 0 ? 0.18 : 0.08, now)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13)
+      osc.connect(gain)
+      this.masterBus.connectNode(gain, "dj")
+      osc.start(now)
+      osc.stop(now + 0.14)
+      step++
+      const msPerBeat = 60000.0 / Math.max(40, this.masterBpmValue || 128)
+      this.djAudioTimerId = setTimeout(tick, msPerBeat)
+    }
+    tick()
+  }
+
+  stopDjMasterAudio() {
+    if (this.djAudioTimerId) {
+      clearTimeout(this.djAudioTimerId)
+      this.djAudioTimerId = null
+    }
   }
 
   emitDjCrdtPatch(djPatch) {
@@ -123,6 +182,11 @@ export default class extends Controller {
   playingValueChanged() {
     if (!this.isReady) return
     this.lastTime = performance.now()
+    if (this.playingValue) {
+      this.startDjMasterAudio()
+    } else {
+      this.stopDjMasterAudio()
+    }
     this.renderFrame()
   }
 
@@ -194,6 +258,9 @@ export default class extends Controller {
       if (lane.master) {
         this.masterBpmValue = lane.halftime ? bpm * 2 : bpm
         this.updateHeaderReadout()
+        if (!remote) {
+          this.masterBus?.broadcastClock(this.masterBpmValue, { origin: "dj" })
+        }
       }
     }
     if (typeof playing === "boolean") lane.playing = playing
@@ -236,6 +303,7 @@ export default class extends Controller {
     this.renderFrame()
 
     if (!remote) {
+      this.masterBus?.broadcastClock(this.masterBpmValue, { origin: "dj" })
       this.emitDjCrdtPatch({ master_deck: letter, master_bpm: this.masterBpmValue })
     }
   }

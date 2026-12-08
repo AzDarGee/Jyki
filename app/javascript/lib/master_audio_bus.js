@@ -1,5 +1,8 @@
 // app/javascript/lib/master_audio_bus.js
-// Unified Stereo Master Bus — Automatically taps ANY WebAudio output going to speakers!
+// Unified Stereo Master Bus — Manages Workstation DAW, DJ Deck Master Out, and Studio Master Out
+// with live Sync / De-Sync routing and cross-tab BroadcastChannel synchronization.
+
+const VALID_SOURCES = [ "workstation", "dj", "studio" ]
 
 class JykiMasterAudioBus {
     constructor() {
@@ -10,7 +13,178 @@ class JykiMasterAudioBus {
         this.taps = new Map()
         this.floatBufL = new Float32Array(2048)
         this.floatBufR = new Float32Array(2048)
+        this.freqBufL = new Float32Array(1024)
+        this.freqBufR = new Float32Array(1024)
+        this.fftBands = new Float32Array(128)
+        this.syncEnabled = true
+        this.sourcesEnabled = { workstation: true, dj: true, studio: true }
+        this.masterGainDb = 0.0
+        this.listeners = new Set()
+        this.instanceId = `bus_${Math.random().toString(36).slice(2, 10)}`
+        this.channel = null
+
         this.installGlobalTap()
+        this.setupBroadcastChannel()
+    }
+
+    setupBroadcastChannel() {
+        if (typeof BroadcastChannel === "undefined") return
+        try {
+            this.channel = new BroadcastChannel("jyki-master-audio-sync")
+            this.channel.onmessage = (event) => {
+                const msg = event?.data
+                if (!msg || msg.sender === this.instanceId) return
+                this.handleBroadcastMessage(msg)
+            }
+        } catch (_e) {
+            this.channel = null
+        }
+    }
+
+    handleBroadcastMessage(msg) {
+        if (msg.type === "sync-state") {
+            if (typeof msg.syncEnabled === "boolean") {
+                this.syncEnabled = msg.syncEnabled
+            }
+            if (msg.sourcesEnabled && typeof msg.sourcesEnabled === "object") {
+                VALID_SOURCES.forEach((src) => {
+                    if (typeof msg.sourcesEnabled[src] === "boolean") {
+                        this.sourcesEnabled[src] = msg.sourcesEnabled[src]
+                    }
+                })
+            }
+            this.applyBusGains()
+            this.notifyListeners({ type: "sync-state", ...this.getState(), remote: true })
+            return
+        }
+
+        if (!this.syncEnabled) return
+
+        if (msg.type === "master-clock" || msg.type === "master-volume" || msg.type === "master-transport") {
+            if (typeof msg.masterGainDb === "number") {
+                this.masterGainDb = msg.masterGainDb
+                this.applyBusGains()
+            }
+            this.notifyListeners({ ...msg, remote: true })
+        }
+    }
+
+    postBroadcast(payload) {
+        if (!this.channel) return
+        try {
+            this.channel.postMessage({ ...payload, sender: this.instanceId })
+        } catch (_e) {
+            // Ignore closed channel
+        }
+    }
+
+    subscribe(listener) {
+        if (typeof listener !== "function") return () => {}
+        this.listeners.add(listener)
+        return () => this.listeners.delete(listener)
+    }
+
+    notifyListeners(event) {
+        this.listeners.forEach((fn) => {
+            try {
+                fn(event)
+            } catch (_e) {
+                // Keep listeners isolated
+            }
+        })
+    }
+
+    getState() {
+        return {
+            syncEnabled: this.syncEnabled,
+            sourcesEnabled: { ...this.sourcesEnabled },
+            masterGainDb: this.masterGainDb
+        }
+    }
+
+    setSyncEnabled(enabled, { broadcast = true, notify = true } = {}) {
+        const next = Boolean(enabled)
+        this.syncEnabled = next
+        if (next) {
+            // Re-syncing links all three master outputs back together
+            VALID_SOURCES.forEach((src) => {
+                this.sourcesEnabled[src] = true
+            })
+        }
+        this.applyBusGains()
+        if (broadcast) {
+            this.postBroadcast({
+                type: "sync-state",
+                syncEnabled: this.syncEnabled,
+                sourcesEnabled: { ...this.sourcesEnabled }
+            })
+        }
+        if (notify) {
+            this.notifyListeners({ type: "sync-state", ...this.getState(), remote: false })
+        }
+    }
+
+    setSourceEnabled(sourceName, enabled, { broadcast = true, notify = true } = {}) {
+        if (!VALID_SOURCES.includes(sourceName)) return
+        const next = Boolean(enabled)
+        this.sourcesEnabled[sourceName] = next
+        if (!next && this.syncEnabled) {
+            // Turning off an individual master output automatically switches to split/de-synced mode
+            this.syncEnabled = false
+        }
+        this.applyBusGains()
+        if (broadcast) {
+            this.postBroadcast({
+                type: "sync-state",
+                syncEnabled: this.syncEnabled,
+                sourcesEnabled: { ...this.sourcesEnabled }
+            })
+        }
+        if (notify) {
+            this.notifyListeners({ type: "sync-state", ...this.getState(), remote: false })
+        }
+    }
+
+    setMasterGainDb(db, { origin = "workstation", broadcast = true } = {}) {
+        const clamped = Math.max(-24, Math.min(6, Number(db) || 0))
+        this.masterGainDb = clamped
+        this.applyBusGains()
+        if (this.syncEnabled && broadcast) {
+            this.postBroadcast({ type: "master-volume", origin, masterGainDb: clamped })
+            this.notifyListeners({ type: "master-volume", origin, masterGainDb: clamped, remote: false })
+        }
+    }
+
+    broadcastClock(bpm, { origin = "workstation" } = {}) {
+        if (!this.syncEnabled) return
+        const safeBpm = Math.max(40, Math.min(240, Number(bpm) || 128))
+        this.postBroadcast({ type: "master-clock", origin, bpm: safeBpm })
+        this.notifyListeners({ type: "master-clock", origin, bpm: safeBpm, remote: false })
+    }
+
+    broadcastTransport(playing, { origin = "workstation" } = {}) {
+        if (!this.syncEnabled) return
+        this.postBroadcast({ type: "master-transport", origin, playing: Boolean(playing) })
+        this.notifyListeners({ type: "master-transport", origin, playing: Boolean(playing), remote: false })
+    }
+
+    applyBusGains() {
+        const masterLinear = this.masterGainDb <= -23.5 ? 0.0 : Math.pow(10, this.masterGainDb / 20)
+        for (const [ ctx, tap ] of this.taps.entries()) {
+            if (ctx.state === "closed") continue
+            const now = ctx.currentTime
+            if (tap.masterInput) {
+                tap.masterInput.gain.setTargetAtTime(this.syncEnabled ? masterLinear : 1.0, now, 0.015)
+            }
+            if (tap.sourceGains) {
+                VALID_SOURCES.forEach((src) => {
+                    const node = tap.sourceGains[src]
+                    if (!node) return
+                    const targetGain = this.syncEnabled ? 1.0 : (this.sourcesEnabled[src] ? 1.0 : 0.0)
+                    node.gain.setTargetAtTime(targetGain, now, 0.015)
+                })
+            }
+        }
     }
 
     // Automatically intercept any AudioNode.connect(ctx.destination) so ALL audio feeds the Master Meter!
@@ -26,7 +200,13 @@ class JykiMasterAudioBus {
                 const targetCtx = destination.context
                 const tap = bus.getTapForContext(targetCtx)
                 if (tap && this !== tap.masterInput) {
-                    return origConnect.call(this, tap.masterInput, ...rest)
+                    const sourceKey = this.__jykiBusSource && tap.sourceGains?.[this.__jykiBusSource]
+                        ? this.__jykiBusSource
+                        : "workstation"
+                    const targetNode = tap.sourceGains?.[sourceKey] || tap.masterInput
+                    if (this !== targetNode) {
+                        return origConnect.call(this, targetNode, ...rest)
+                    }
                 }
             }
             return origConnect.call(this, destination, ...rest)
@@ -82,6 +262,15 @@ class JykiMasterAudioBus {
         masterInput.channelCountMode = "explicit"
         masterInput.channelInterpretation = "speakers"
 
+        const sourceGains = {}
+        VALID_SOURCES.forEach((src) => {
+            const g = ctx.createGain()
+            g.gain.value = this.syncEnabled ? 1.0 : (this.sourcesEnabled[src] ? 1.0 : 0.0)
+            g.__jykiBypassTap = true
+            g.connect(masterInput)
+            sourceGains[src] = g
+        })
+
         const splitter = ctx.createChannelSplitter(2)
         const analyserL = ctx.createAnalyser()
         const analyserR = ctx.createAnalyser()
@@ -99,6 +288,7 @@ class JykiMasterAudioBus {
 
         return {
             masterInput,
+            sourceGains,
             analyserL,
             analyserR,
             bufL: new Float32Array(2048),
@@ -106,12 +296,15 @@ class JykiMasterAudioBus {
         }
     }
 
-    connectNode(node) {
+    connectNode(node, sourceName = "workstation") {
         if (!node || !node.context) return
+        const resolvedSource = VALID_SOURCES.includes(sourceName) ? sourceName : "workstation"
+        node.__jykiBusSource = resolvedSource
         const ctx = this.ensureContext(node.context)
         const tap = this.getTapForContext(ctx)
-        if (tap && node.context === ctx) {
-            node.connect(tap.masterInput)
+        const targetNode = tap?.sourceGains?.[resolvedSource] || tap?.masterInput
+        if (targetNode && node.context === ctx) {
+            node.connect(targetNode)
         } else if (node.context.destination) {
             node.connect(node.context.destination)
         }
@@ -160,6 +353,57 @@ class JykiMasterAudioBus {
             right: this.floatBufR,
             sampleRate
         }
+    }
+
+    readFftBands(bandCount = 128) {
+        if (!this.fftBands || this.fftBands.length !== bandCount) {
+            this.fftBands = new Float32Array(bandCount)
+        }
+        this.fftBands.fill(0)
+
+        let activeCtx = null
+        let activeTap = null
+        for (const [ ctx, tap ] of this.taps.entries()) {
+            if (ctx.state === "closed") {
+                this.taps.delete(ctx)
+                continue
+            }
+            if (ctx.state === "running") {
+                activeCtx = ctx
+                activeTap = tap
+                break
+            }
+        }
+        if (!activeTap) return this.fftBands
+
+        const binCount = activeTap.analyserL.frequencyBinCount
+        if (this.freqBufL.length !== binCount) {
+            this.freqBufL = new Float32Array(binCount)
+            this.freqBufR = new Float32Array(binCount)
+        }
+        activeTap.analyserL.getFloatFrequencyData(this.freqBufL)
+        activeTap.analyserR.getFloatFrequencyData(this.freqBufR)
+
+        const sampleRate = activeCtx.sampleRate || 48000
+        const nyquist = sampleRate * 0.5
+        const minHz = 20
+        const maxHz = Math.min(20000, sampleRate * 0.45)
+        const logRatio = Math.log(maxHz / minHz)
+
+        for (let i = 0; i < bandCount; i++) {
+            const f0 = minHz * Math.exp((i / bandCount) * logRatio)
+            const f1 = minHz * Math.exp(((i + 1) / bandCount) * logRatio)
+            const b0 = Math.max(0, Math.min(binCount - 1, Math.floor((f0 / nyquist) * binCount)))
+            const b1 = Math.max(b0, Math.min(binCount - 1, Math.ceil((f1 / nyquist) * binCount)))
+            let maxDb = -100
+            for (let b = b0; b <= b1; b++) {
+                const db = Math.max(this.freqBufL[b], this.freqBufR[b])
+                if (db > maxDb) maxDb = db
+            }
+            // Map -72 dB..0 dB to 0..1
+            this.fftBands[i] = Math.max(0, Math.min(1, (maxDb + 72) / 72))
+        }
+        return this.fftBands
     }
 }
 

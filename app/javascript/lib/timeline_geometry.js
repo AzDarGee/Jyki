@@ -435,6 +435,36 @@ export function parseMidiArrayBuffer(arrayBuffer, beatsPerBar = 4) {
 }
 
 // Deterministic Hit-Testing across Ruler, Loop Brace, Markers, Automation & Clips
+export function computeAbletonLoopLayout(clip) {
+  const lengthBars = Math.max(0.0625, Number(clip?.lengthBars) || 2.0)
+  const rawNatural = Number(clip?.naturalLengthBars)
+  const naturalBars = Number.isFinite(rawNatural) && rawNatural > 0.05 ? rawNatural : lengthBars
+  const sourceOffsetBars = Math.max(0, Number(clip?.sourceOffsetBars) || 0)
+  const stretchedPastLength = lengthBars > naturalBars + 0.01
+  const isLooping = Boolean(clip?.loopEnabled) || stretchedPastLength
+  const repeatCount = Number((lengthBars / naturalBars).toFixed(4))
+  const seamOffsets = []
+
+  if (isLooping && naturalBars > 0.05) {
+    const rem = sourceOffsetBars % naturalBars
+    let firstSeam = rem > 0.001 ? (naturalBars - rem) : naturalBars
+    if (firstSeam <= 0.001) firstSeam = naturalBars
+    const maxSeams = 256
+    for (let off = firstSeam, count = 0; off < lengthBars - 0.01 && count < maxSeams; off += naturalBars, count++) {
+      seamOffsets.push(Number(off.toFixed(4)))
+    }
+  }
+
+  return {
+    isLooping,
+    stretchedPastLength,
+    naturalBars,
+    sourceOffsetBars,
+    repeatCount,
+    seamOffsets
+  }
+}
+
 export function hitTestTimeline(x, y, state) {
   const {
     rulerHeight = 28,
@@ -449,7 +479,8 @@ export function hitTestTimeline(x, y, state) {
     markers = [],
     selectedClipIds = new Set(),
     hoveredMarkerId = null,
-    selectedMarkerId = null
+    selectedMarkerId = null,
+    clipSelection = null
   } = state
 
   // 1. Ruler Interactions: Loop Brace handles -> Markers -> Ruler Scrub
@@ -547,7 +578,29 @@ export function hitTestTimeline(x, y, state) {
             return { kind: "clip-trim-right", trackIndex, clipIndex: cIdx, track, clip }
           }
 
-          return { kind: "clip-body", trackIndex, clipIndex: cIdx, track, clip }
+          const headerH = 15
+          const inRangeZone = y >= clipTop + headerH
+
+          // Active clip portion selection edge handles (draggable to refine selected clip range)
+          if (inRangeZone && clipSelection && clipSelection.clipId === clip.id && clipSelection.endBar > clipSelection.startBar + 0.01) {
+            const selX1 = barToX(clipSelection.startBar, zoom, scrollX)
+            const selX2 = barToX(clipSelection.endBar, zoom, scrollX)
+            if (Math.abs(x - selX1) <= 6) {
+              return { kind: "clip-range-start", trackIndex, clipIndex: cIdx, track, clip }
+            }
+            if (Math.abs(x - selX2) <= 6) {
+              return { kind: "clip-range-end", trackIndex, clipIndex: cIdx, track, clip }
+            }
+          }
+
+          return {
+            kind: "clip-body",
+            subZone: inRangeZone ? "range" : "header",
+            trackIndex,
+            clipIndex: cIdx,
+            track,
+            clip
+          }
         }
       }
     }
