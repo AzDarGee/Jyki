@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    branches: [ main]
   push:
     branches: [ main ]
 
@@ -152,3 +153,16 @@ jobs:
           name: screenshots
           path: ${{ github.workspace }}/tmp/screenshots
           if-no-files-found: ignore
+
+  all-checks-passed:
+    if: always()
+    needs: [ scan_ruby, lint, test, system-test, scan_js ] # list all your ci.yml job IDs here
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all jobs succeeded
+        run: |
+          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" || "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+            echo "❌ One or more CI jobs failed."
+            exit 1
+          fi
+          echo "✅ All CI checks passed!"
