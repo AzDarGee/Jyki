@@ -24,8 +24,8 @@ grass_bin = [ "#{cargo_bin_dir}/grass", "/usr/local/bin/grass", `which grass 2>/
 unless grass_bin
   FileUtils.mkdir_p(cargo_bin_dir)
   if !`which cargo 2>/dev/null`.strip.empty?
-    puts "🦀 [Saanskara CSS] `grass` not found! Building native binary via `cargo install grass_cli`..."
-    system("cargo", "install", "grass_cli", exception: true)
+    puts "🦀 [Saanskara CSS] `grass` not found! Building native binary via `cargo install grass`..."
+    system("cargo", "install", "grass", exception: true)
   else
     host_os = RbConfig::CONFIG["host_os"]
     host_cpu = RbConfig::CONFIG["host_cpu"]

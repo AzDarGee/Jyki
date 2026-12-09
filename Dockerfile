@@ -2,7 +2,7 @@
 # check=error=true
 
 # Global ARGs used in FROM lines MUST be declared before the very first FROM!
-ARG RUBY_VERSION=4.0.9
+ARG RUBY_VERSION=4.1.0-preview1
 
 # ============================================================================
 # STAGE 1: Pure C99 Clay + NanoVG WebAssembly Builder (Auto-builds ALL .c synths!)
