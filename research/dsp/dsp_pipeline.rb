@@ -34,18 +34,18 @@ module SaanskaraDSP
       c_file = File.expand_path(".dsp_engine_tmp.c", __dir__ || Dir.pwd)
       File.write(c_file, c_source)
 
-      cc = ENV['CC'] ||
-           [ '/opt/homebrew/opt/llvm/bin/clang', '/usr/local/opt/llvm/bin/clang' ].find { |p| File.executable?(p) } ||
-           RbConfig::CONFIG['CC'] ||
-           'cc'
-      c_std = system("#{cc} -std=c23 -x c - -o /dev/null", in: IO::NULL, out: IO::NULL, err: IO::NULL) ? '-std=c23' : '-std=c2x'
-      shared_flag = os =~ /darwin|mac os/i ? '-dynamiclib' : '-shared'
+      cc = ENV["CC"] ||
+           [ "/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bin/clang" ].find { |p| File.executable?(p) } ||
+           RbConfig::CONFIG["CC"] ||
+           "cc"
+      c_std = system(cc, "-std=c23", "-x", "c", "-", "-o", "/dev/null", in: IO::NULL, out: IO::NULL, err: IO::NULL) ? "-std=c23" : "-std=c2x"
+      shared_flag = os =~ /darwin|mac os/i ? "-dynamiclib" : "-shared"
 
-      cmd = "#{cc} #{c_std} -O3 -ffast-math -Wall -Wextra #{shared_flag} -fPIC #{c_file} -lm -o #{lib_path}"
+      cmd = [ cc, c_std, "-O3", "-ffast-math", "-Wall", "-Wextra", shared_flag, "-fPIC", c_file, "-lm", "-o", lib_path ]
       print "⚡ [Saanskara DSP] Compiling native C23 kernel (#{ File.basename(lib_path) })... "
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-      unless system(cmd)
+      unless system(*cmd)
         File.delete(c_file) rescue nil
         abort "\n❌ C Compilation failed! Ensure '#{cc}' (gcc/clang) is installed."
       end
