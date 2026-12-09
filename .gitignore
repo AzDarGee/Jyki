@@ -47,3 +47,5 @@ research/*.dylib
 /ext/spanda_engine/target/*
 /ext/master_meter/target/*
 /ext/ts_stripper/target/*
+
+bin/jyki_ts_strip
