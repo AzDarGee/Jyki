@@ -577,6 +577,14 @@ export default class extends Controller {
     if (!this.playingValue) {
       this.audioEngine.stopAllPlayback()
     } else {
+      if (this.isReady && this.activeRecording === null) {
+        this.playheadBar = this.editCursorBar
+        this.prevPlayheadBar = this.editCursorBar
+        this.ensureHorizonForBar(this.playheadBar)
+        if (this.followPlayhead) this.ensurePlayheadVisible()
+        this.emitPlayheadPosition()
+        this.renderFrame()
+      }
       this.audioEngine.ensureContext()
     }
   }
@@ -987,10 +995,15 @@ export default class extends Controller {
     this.renderFrame()
   }
 
-  // Independent Edit / Click Cursor — NEVER moves or jitters the running Playhead!
+  // Edit / Click Cursor — moves Playhead along with it when stopped,
+  // but NEVER moves or jitters the running Playhead while audio is playing!
   setEditCursorBar(nextBar, { autoScroll = false } = {}) {
     const clamped = Math.max(1.0, Number(nextBar) || 1.0)
     this.editCursorBar = Number(clamped.toFixed(4))
+    const isAudioPlaying = this.playingValue || this.activeRecording !== null
+    if (!isAudioPlaying) {
+      this.playheadBar = this.editCursorBar
+    }
     this.ensureHorizonForBar(this.editCursorBar)
     if (autoScroll) {
       const { width } = this.viewportSize()
@@ -1000,6 +1013,9 @@ export default class extends Controller {
       else if (cx < 0) this.setScrollX(Math.max(0, this.scrollX + cx - margin))
     }
     this.emitCursorPosition()
+    if (!isAudioPlaying) {
+      this.emitPlayheadPosition()
+    }
     this.renderFrame()
   }
 

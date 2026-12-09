@@ -107,7 +107,7 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
       actual_edit_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.editCursorBar)")
       assert_in_delta expected_bar, actual_edit_bar, 0.03, "Clicking (#{offset_x}, #{offset_y}) in #{renderer_mode} should place edit cursor at bar #{expected_bar}"
       actual_playhead_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
-      assert_in_delta 1.0, actual_playhead_bar, 0.01, "Clicking timeline should keep Playhead separate at bar 1.0 in #{renderer_mode}"
+      assert_in_delta expected_bar, actual_playhead_bar, 0.03, "Clicking timeline while stopped should also move Playhead to bar #{expected_bar} in #{renderer_mode}"
     end
     find("[data-renderer='webgpu']").click
 
@@ -125,7 +125,7 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_operator edit_cursor_bar, :>, 4.5, "Edit cursor should scrub freely past bar 4.5 (got #{edit_cursor_bar})"
     assert_operator edit_cursor_bar, :<, 5.5, "Edit cursor should land around bar 5.04 (got #{edit_cursor_bar})"
     assert_not_equal "1.1", find("[data-workstation-target='editCursorDisplay']").text
-    assert_in_delta 1.0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)"), 0.01
+    assert_in_delta edit_cursor_bar, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)"), 0.01
 
     # Dragging on empty lane draws marquee and selects clips without needing Shift
     marquee_start_x = canvas_rect["left"] + 505 # right of Track 1 clips
@@ -604,6 +604,16 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
       assert_operator post_ph, :>=, pre_ph, "Playhead must continue smoothly forward without jitter (pre=#{pre_ph}, post=#{post_ph})"
       assert_operator (post_ph - pre_ph), :<, 1.0, "Playhead must NOT jump to clicked bar #{edit_bar} (pre=#{pre_ph}, post=#{post_ph})"
     end
+
+    # Pause -> playhead stays paused; Replay -> playhead jumps to edit cursor (5.0) and resumes from there
+    find("[data-workstation-target='playButton']").click
+    paused_ph = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+    assert_operator paused_ph, :<, 4.0, "Paused playhead should remain where it paused before replay (got #{paused_ph})"
+
+    find("[data-workstation-target='playButton']").click
+    sleep 0.2
+    resumed_ph = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+    assert_operator resumed_ph, :>, 5.02, "Replaying after pause should jump playhead to edit cursor (5.0) and resume playback from there (got #{resumed_ph})"
 
     # Pause & test explicit Jump Playhead to Edit Cursor via CUR transport button
     find("[data-workstation-target='playButton']").click
