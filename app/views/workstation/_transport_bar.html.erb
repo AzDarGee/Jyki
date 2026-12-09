@@ -6,7 +6,8 @@
   <div class="flex items-center gap-2 transition-opacity"
        data-workstation-target="createSubNav">
     <% if user_signed_in? %>
-      <button type="button"
+      <button id="jyki_sound_browser_toggle"
+              type="button"
               data-action="click->workstation#toggleSoundBrowser"
               title="Toggle Sound Libraries & Plugins Rack"
               aria-label="Toggle Sound Libraries Browser"

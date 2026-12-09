@@ -1,5 +1,5 @@
 <%
-  current_handle = current_user&.username.presence || "saanskara"
+  current_handle = current_user&.username.presence || "Jyki"
   current_role = (current_user&.role.presence || "OWNER").upcase
   ui_state = @user_ui_state || User::DEFAULT_UI_PREFERENCES
   initial_theme = ui_state["theme"].presence || "midnight"

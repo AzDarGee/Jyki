@@ -87,7 +87,11 @@ class Users::SessionsController < Devise::SessionsController
               active_tab: "signup",
               open: false
             }
-          )
+          ),
+          turbo_stream.remove("jyki_right_sidebar"),
+          turbo_stream.remove("jyki_utility_rail"),
+          turbo_stream.remove("jyki_sound_browser"),
+          turbo_stream.remove("jyki_sound_browser_toggle")
         ]
       end
       format.html { redirect_to root_path }
