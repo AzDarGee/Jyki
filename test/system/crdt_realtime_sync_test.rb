@@ -163,8 +163,7 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
       find("button[data-tool='branches']").click
       assert_selector "#crdt_branches_list", text: "realtime-ws-v1", wait: 8
       find("button[data-tool='notes']").click
-      assert_selector "[data-right-sidebar-target='noteContentInput']", wait: 8
-      assert_equal "Live CRDT synced mix note 432Hz", find("[data-right-sidebar-target='noteContentInput']").value
+      assert_field with: "Live CRDT synced mix note 432Hz", wait: 8
     end
 
     # 8. Create <-> DJ mode switching stays local per browser (NO cross-browser sync), while DJ quantize still syncs
