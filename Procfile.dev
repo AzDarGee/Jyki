@@ -1,2 +1,3 @@
 web: bin/rails server
 css: bin/css-pipeline --watch
+ts: bin/ts-pipeline --watch

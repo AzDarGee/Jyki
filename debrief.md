@@ -54,7 +54,7 @@ graph TD
   subgraph Layer1["1. The Browser Stage (60fps UI & Sound)"]
     Canvas["HTML5 2D Canvas Engine<br/>(daw_timeline, dj_beatgrid, studio)"]
     WebAudio["WebAudio API Synth & Mixer Graph<br/>(AudioContext, GainNode, StereoPannerNode)"]
-    Stimulus["10 Stimulus Controllers + HybridLogicalClock<br/>(app/javascript/controllers/ & lib/crdt_clock.js)"]
+    Stimulus["10 Stimulus Controllers + HybridLogicalClock<br/>(app/javascript/controllers/ & lib/crdt_clock-backup.js)"]
     ThemeCSS["Raga CSS Custom Properties<br/>(--saanskara-* via _theme_engine.scss)"]
   end
 
@@ -457,7 +457,7 @@ When Producer A's `pan` change and Singer B's `volume_db` change hit `CrdtSyncEn
 ```
 
 - **Why a "Hybrid" Clock Instead of Just `Date.now()`?**  
-  Computer clocks drift! If Producer A's laptop clock is 200ms behind Singer B's laptop clock, a naive wall-clock comparison would unfairly reject Producer A's edits. Whenever `HybridLogicalClock#receive(remoteHlcString)` (`app/javascript/lib/crdt_clock.js`, line 28) sees a message from a peer whose clock is slightly ahead, it automatically catches up to `Math.max(nowInt, this.lastWallMs, remote.wallMs)` and increments the 4-digit counter (`counter + 1`). Causal order is preserved even if a laptop's system clock is slightly off.
+  Computer clocks drift! If Producer A's laptop clock is 200ms behind Singer B's laptop clock, a naive wall-clock comparison would unfairly reject Producer A's edits. Whenever `HybridLogicalClock#receive(remoteHlcString)` (`app/javascript/lib/crdt_clock-backup.js`, line 28) sees a message from a peer whose clock is slightly ahead, it automatically catches up to `Math.max(nowInt, this.lastWallMs, remote.wallMs)` and increments the 4-digit counter (`counter + 1`). Causal order is preserved even if a laptop's system clock is slightly off.
 
 ### 4.3 Tombstone Deletion Protection (Killing "Zombie Clips")
 
@@ -520,7 +520,7 @@ sequenceDiagram
 | `app/services/crdt_sync_engine.rb` | The brains of conflict resolution: `MUTABLE_FIELDS` whitelist, `generate_hlc`, `compare_hlc`, `apply_delta!` (`create`, `update`, `delete`), tombstone enforcement, and `advance_project_branch!`. |
 | `app/channels/studio_sync_channel.rb` | ActionCable WebSocket hub streaming `studio_project_<uuid>`: handles `crdt_delta`, `ephemeral_telemetry`, `chat_message`, `add_collaborator`, and `switch_or_snapshot_branch`. |
 | `app/channels/application_cable/connection.rb` | Identifies WebSocket peers via Devise/Warden session cookies or guest node parameters (`client_node_id`, `guest_name`) and assigns deterministic avatar colors. |
-| `app/javascript/lib/crdt_clock.js` | Browser-side `HybridLogicalClock` class implementing `now()`, `receive()`, `compare()`, `shouldApplyField()`, and `recordFieldWatermark()`. |
+| `app/javascript/lib/crdt_clock-backup.js` | Browser-side `HybridLogicalClock` class implementing `now()`, `receive()`, `compare()`, `shouldApplyField()`, and `recordFieldWatermark()`. |
 | `app/javascript/controllers/crdt_sync_controller.js` | Manages the ActionCable subscription, offline delta queue (`this.pendingDeltas` flushed in HLC order on reconnect), 30fps telemetry throttle, live peer avatar strip, and CRDT Vector Log drawer. |
 
 ---
@@ -916,7 +916,7 @@ Jyki/
 │   ├── javascript/
 │   │   ├── application.js                # Frontend JS entrypoint loading Turbo and Stimulus controllers
 │   │   ├── lib/
-│   │   │   └── crdt_clock.js             # `HybridLogicalClock` implementation (`<13-digit-ms>-<4-digit-counter>-<node_id>`)
+│   │   │   └── crdt_clock-backup.js             # `HybridLogicalClock` implementation (`<13-digit-ms>-<4-digit-counter>-<node_id>`)
 │   │   └── controllers/
 │   │       ├── workstation_controller.js # Coordinates `/`: Create/DJ modes, Song/Ideas views, transport, master meter & AI Lab
 │   │       ├── daw_timeline_controller.js# 60fps multi-backend (`WebGPU`/`WebGL2`/`Canvas2D`) timeline, clips & automation curves

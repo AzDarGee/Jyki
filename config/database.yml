@@ -29,6 +29,7 @@ development:
 test:
   <<: *default
   database: jyki_test
+  host: localhost
   queue:
     <<: *default
 #    database: jyki_test_queue

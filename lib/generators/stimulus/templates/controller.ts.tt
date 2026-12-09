@@ -1,0 +1,26 @@
+import { Controller } from "@hotwired/stimulus"
+
+// Connects to data-controller="<%= controller_identifier %>"
+export default class extends Controller<HTMLElement> {
+<% if targets.any? -%>
+  static targets = [<%= targets.map { |t| %("#{t}") }.join(", ") %>] as const
+
+<% targets.each do |target| -%>
+  declare readonly <%= target %>Target: <%= inferred_html_type(target) %>
+  declare readonly <%= target %>Targets: <%= inferred_html_type(target) %>[]
+  declare readonly has<%= target.sub(/\A./, &:upcase) %>Target: boolean
+<% end -%>
+<% else -%>
+  static targets: string[] = []
+<% end -%>
+
+  static values = {}
+
+  connect(): void {
+    // Initialize <%= controller_identifier %> controller
+  }
+
+  disconnect(): void {
+    // Clean up listeners, timers, or WebAudio nodes
+  }
+}
