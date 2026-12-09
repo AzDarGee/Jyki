@@ -2,7 +2,7 @@
 <%
   transport = local_assigns[:transport] || { lufs: "-14.0 LUFS" }
   ui_state = local_assigns[:ui_state] || {}
-  controller_name = local_assigns[:controller_name].presence || (local_assigns[:active_page] == "studio" ? "studio" : "workstation")
+  controller_name = local_assigns[:controller_name].presence || ((local_assigns[:active_page] == "studio" || current_page?(studio_path)) ? "studio" : "workstation")
   master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
   sources = ui_state["master_audio_sources"].is_a?(Hash) ? ui_state["master_audio_sources"] : { "workstation" => true, "dj" => true, "studio" => true }
   daw_on = sources.key?("workstation") ? sources["workstation"] : true

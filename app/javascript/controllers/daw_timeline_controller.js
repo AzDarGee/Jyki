@@ -23,6 +23,7 @@ import {
   Canvas2dTimelineRenderer
 } from "lib/timeline_renderers"
 import { TimelineAudioEngine } from "lib/timeline_audio_engine"
+import { TimelineRecorder } from "lib/timeline_recorder"
 import { HybridLogicalClock } from "lib/crdt_clock"
 
 const TRACK_STYLES = {
@@ -52,7 +53,10 @@ export default class extends Controller {
     this.scrollY = 0
     this.playheadBar = 1.0
     this.prevPlayheadBar = 1.0
+    this.editCursorBar = 1.0
     this.animPhase = 0
+    this.activeRecording = null
+    this.recordingTakeCounter = 0
 
     // Timeline DAW state
     this.activeTool = "select" // select | razor | draw
@@ -102,6 +106,7 @@ export default class extends Controller {
     this.webgl2Renderer = null
     this.activeBackend = "canvas2d"
     this.audioEngine = new TimelineAudioEngine()
+    this.recorder = new TimelineRecorder()
     this.tracks = []
 
     // Real-time CRDT Sync state & Remote Peer presence cursors
@@ -146,6 +151,7 @@ export default class extends Controller {
 
     this.resizeAndRender()
     this.emitPlayheadPosition()
+    this.emitCursorPosition()
     this.emitHistoryState()
     this.updateClipInspector()
     this.startLoop()
@@ -161,6 +167,7 @@ export default class extends Controller {
     if (this.persistTimer) clearTimeout(this.persistTimer)
     this.webgpuRenderer?.destroy()
     this.webgl2Renderer?.destroy()
+    this.recorder?.destroy()
     this.audioEngine?.destroy()
   }
 
@@ -444,7 +451,7 @@ export default class extends Controller {
       this.markers.sort((a, b) => a.bar - b.bar)
       this.selectedMarkerId = this.markers.find((m) => m.id === this.editingMarkerId)?.id || null
       this.ensureHorizonForBar(nextBar)
-      this.setPlayheadBar(nextBar)
+      this.setEditCursorBar(nextBar)
       this.closeMarkerModal()
       this.schedulePersist()
     }
@@ -666,6 +673,7 @@ export default class extends Controller {
       return {
         id: Number(t.id) || (idx + 1),
         uuid: t.uuid || null,
+        number: num,
         state_jsonb: t.state_jsonb || { hlc: {} },
         input_routing_jsonb: {},
         name: t.name || `${num}. ${kind.toUpperCase()} Track`,
@@ -674,6 +682,7 @@ export default class extends Controller {
         pan: Number(t.pan ?? 0),
         muted: Boolean(t.muted),
         soloed: Boolean(t.soloed),
+        armed: Boolean(t.armed),
         waveStyle: t.wave_style || style.waveStyle,
         clips: rawClips,
         automation
@@ -910,6 +919,20 @@ export default class extends Controller {
           this.ensureHorizonForBar(this.playheadBar)
         }
 
+        if (this.activeRecording) {
+          const recEnd = Math.max(this.activeRecording.startBar + 0.06, this.playheadBar)
+          if (recEnd > this.activeRecording.endBar) {
+            this.activeRecording.endBar = Number(recEnd.toFixed(4))
+          }
+          if (now - this.activeRecording.lastSampleMs >= 28) {
+            this.activeRecording.lastSampleMs = now
+            this.activeRecording.livePeaks.push(this.recorder.getLivePeak())
+            if (this.activeRecording.livePeaks.length > 512) {
+              this.activeRecording.livePeaks.shift()
+            }
+          }
+        }
+
         if (this.followPlayhead) {
           this.ensurePlayheadVisible()
         }
@@ -947,6 +970,9 @@ export default class extends Controller {
   }
 
   resetPlayhead() {
+    if (this.activeRecording) {
+      this.stopRecording()
+    }
     this.setPlayheadBar(1.0)
     this.setScrollX(0)
     this.audioEngine.stopAllPlayback()
@@ -961,6 +987,38 @@ export default class extends Controller {
     this.renderFrame()
   }
 
+  // Independent Edit / Click Cursor — NEVER moves or jitters the running Playhead!
+  setEditCursorBar(nextBar, { autoScroll = false } = {}) {
+    const clamped = Math.max(1.0, Number(nextBar) || 1.0)
+    this.editCursorBar = Number(clamped.toFixed(4))
+    this.ensureHorizonForBar(this.editCursorBar)
+    if (autoScroll) {
+      const { width } = this.viewportSize()
+      const cx = barToX(this.editCursorBar, this.zoomValue, this.scrollX)
+      const margin = Math.min(80, width * 0.15)
+      if (cx > width - margin) this.setScrollX(this.scrollX + (cx - width * 0.25))
+      else if (cx < 0) this.setScrollX(Math.max(0, this.scrollX + cx - margin))
+    }
+    this.emitCursorPosition()
+    this.renderFrame()
+  }
+
+  emitCursorPosition() {
+    const barBeat = formatBarBeat(this.editCursorBar, this.beatsPerBar)
+    const detailedPos = formatDetailedPosition(this.editCursorBar, this.beatsPerBar)
+    const timecode = formatTimecode(barToSeconds(this.editCursorBar, this.bpmValue, this.beatsPerBar))
+
+    this.element.dataset.editCursorBar = String(this.editCursorBar)
+    this.element.dataset.editCursorLabel = barBeat
+
+    this.element.dispatchEvent(
+      new CustomEvent("daw-timeline:cursor", {
+        bubbles: true,
+        detail: { bar: this.editCursorBar, barBeat, detailedPos, timecode }
+      })
+    )
+  }
+
   emitPlayheadPosition() {
     const { width } = this.viewportSize()
     const rawX = barToX(this.playheadBar, this.zoomValue, this.scrollX)
@@ -972,6 +1030,7 @@ export default class extends Controller {
 
     this.element.dataset.playheadBar = String(this.playheadBar)
     this.element.dataset.playheadLabel = barBeat
+    this.element.dataset.editCursorBar = String(this.editCursorBar)
 
     this.element.dispatchEvent(
       new CustomEvent("daw-timeline:tick", {
@@ -981,7 +1040,7 @@ export default class extends Controller {
     )
   }
 
-  // Pointer Interactions: Free Cursor Scrubbing, Clips, Trims, Fades, Razor, Draw, Loop, Markers, Automation
+  // Pointer Interactions: Separate Edit Cursor & Playhead, Clips, Trims, Fades, Razor, Draw, Loop, Markers, Automation
   buildHitState() {
     return {
       rulerHeight: this.rulerHeight,
@@ -997,7 +1056,8 @@ export default class extends Controller {
       selectedClipIds: this.selectedClipIds,
       hoveredMarkerId: this.hoveredMarkerId,
       selectedMarkerId: this.selectedMarkerId,
-      clipSelection: this.clipSelection
+      clipSelection: this.clipSelection,
+      playheadBar: this.playheadBar
     }
   }
 
@@ -1030,6 +1090,26 @@ export default class extends Controller {
     const ppb = pixelsPerBar(this.zoomValue)
     const rawBar = xToBar(x, this.zoomValue, this.scrollX)
 
+    // 0. Golden Playhead Handle in Top Ruler -> Explicit Playhead Scrub
+    if (hit.kind === "playhead-handle") {
+      const targetBar = event.shiftKey
+        ? snapBar(rawBar, { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
+        : Number(rawBar.toFixed(4))
+      this.setPlayheadBar(targetBar)
+      this.emitTimelineTelemetry({
+        cursor_bar: this.playheadBar,
+        transport: { playhead_bar: this.playheadBar }
+      })
+      this.interaction = { type: "scrub-playhead" }
+      this.tooltip = {
+        x,
+        y: this.rulerHeight + 18,
+        text: `PLAYHEAD ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+      }
+      this.renderFrame()
+      return
+    }
+
     // 1. Loop Brace Resize / Move in Top Ruler
     if (hit.kind === "loop-start" || hit.kind === "loop-end" || hit.kind === "loop-body") {
       this.selectedMarkerId = null
@@ -1052,12 +1132,12 @@ export default class extends Controller {
       return
     }
 
-    // 2B. Arrangement Marker Flag Click -> Select, Jump Cursor & Allow Dragging Marker
+    // 2B. Arrangement Marker Flag Click -> Select, Place Edit Cursor & Allow Dragging Marker (never jitters running playhead!)
     if (hit.kind === "marker") {
       this.selectedMarkerId = hit.marker.id
       this.selectedClipIds.clear()
       this.updateClipInspector()
-      this.setPlayheadBar(hit.marker.bar)
+      this.setEditCursorBar(hit.marker.bar)
       this.interaction = {
         type: "marker-drag",
         markerIndex: hit.markerIndex,
@@ -1073,21 +1153,33 @@ export default class extends Controller {
       this.selectedMarkerId = null
     }
 
-    // 3. Top Ruler -> Free Continuous Cursor Scrubbing
+    // 3. Top Ruler -> Normal click moves Edit Cursor independently (zero playhead jitter!); Shift+Click scrubs Playhead!
     if (hit.kind === "ruler") {
-      const targetBar = event.shiftKey
-        ? snapBar(rawBar, { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
-        : Number(rawBar.toFixed(4))
-      this.setPlayheadBar(targetBar)
-      this.emitTimelineTelemetry({
-        cursor_bar: this.playheadBar,
-        transport: { playhead_bar: this.playheadBar }
-      })
-      this.interaction = { type: "scrub-cursor" }
-      this.tooltip = {
-        x,
-        y: this.rulerHeight + 18,
-        text: `CURSOR ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+      if (event.shiftKey) {
+        const targetBar = Number(rawBar.toFixed(4))
+        this.setPlayheadBar(targetBar)
+        this.emitTimelineTelemetry({
+          cursor_bar: this.playheadBar,
+          transport: { playhead_bar: this.playheadBar }
+        })
+        this.interaction = { type: "scrub-playhead" }
+        this.tooltip = {
+          x,
+          y: this.rulerHeight + 18,
+          text: `PLAYHEAD ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+        }
+      } else {
+        const targetBar = Number(rawBar.toFixed(4))
+        this.setEditCursorBar(targetBar)
+        this.emitTimelineTelemetry({
+          cursor_bar: this.editCursorBar
+        })
+        this.interaction = { type: "scrub-edit-cursor" }
+        this.tooltip = {
+          x,
+          y: this.rulerHeight + 18,
+          text: `CURSOR ${formatDetailedPosition(this.editCursorBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.editCursorBar, this.bpmValue, this.beatsPerBar))}`
+        }
       }
       this.renderFrame()
       return
@@ -1411,7 +1503,9 @@ export default class extends Controller {
     }
 
     // Dynamic tactile cursor feedback
-    if (hit.kind === "marker-delete") {
+    if (hit.kind === "playhead-handle") {
+      this.element.style.cursor = "ew-resize"
+    } else if (hit.kind === "marker-delete") {
       this.element.style.cursor = "pointer"
     } else if (
       hit.kind === "loop-start" || hit.kind === "loop-end" ||
@@ -1478,15 +1572,14 @@ export default class extends Controller {
       return
     }
 
-    if (op.type === "scrub-cursor") {
-      // Smooth edge auto-scroll when scrubbing past viewport edges (infinite right scroll!)
+    if (op.type === "scrub-playhead") {
       if (x > width - 24) {
         this.setScrollX(this.scrollX + Math.max(14, (x - (width - 24)) * 0.45))
       } else if (x < 20 && this.scrollX > 0) {
         this.setScrollX(this.scrollX - Math.max(14, (20 - x) * 0.45))
       }
-      const nextBar = event.shiftKey
-        ? snapBar(xToBar(x, this.zoomValue, this.scrollX), { snapEnabled: true, gridStepBars: this.gridStepBars, ppb }).bar
+      const nextBar = event.altKey
+        ? Number(xToBar(x, this.zoomValue, this.scrollX).toFixed(4))
         : Number(xToBar(x, this.zoomValue, this.scrollX).toFixed(4))
       this.setPlayheadBar(nextBar)
       this.emitTimelineTelemetry({
@@ -1496,7 +1589,28 @@ export default class extends Controller {
       this.tooltip = {
         x,
         y: Math.max(this.rulerHeight + 18, y),
-        text: `CURSOR ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+        text: `PLAYHEAD ${formatDetailedPosition(this.playheadBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.playheadBar, this.bpmValue, this.beatsPerBar))}`
+      }
+      this.renderFrame()
+      return
+    }
+
+    if (op.type === "scrub-edit-cursor") {
+      // Smooth edge auto-scroll when dragging the edit cursor (Playhead keeps playing with ZERO jitter!)
+      if (x > width - 24) {
+        this.setScrollX(this.scrollX + Math.max(14, (x - (width - 24)) * 0.45))
+      } else if (x < 20 && this.scrollX > 0) {
+        this.setScrollX(this.scrollX - Math.max(14, (20 - x) * 0.45))
+      }
+      const nextBar = Number(xToBar(x, this.zoomValue, this.scrollX).toFixed(4))
+      this.setEditCursorBar(nextBar)
+      this.emitTimelineTelemetry({
+        cursor_bar: this.editCursorBar
+      })
+      this.tooltip = {
+        x,
+        y: Math.max(this.rulerHeight + 18, y),
+        text: `CURSOR ${formatDetailedPosition(this.editCursorBar, this.beatsPerBar)} · ${formatTimecode(barToSeconds(this.editCursorBar, this.bpmValue, this.beatsPerBar))}`
       }
       this.renderFrame()
       return
@@ -1563,7 +1677,7 @@ export default class extends Controller {
         }
         m.bar = snapped
         this.ensureHorizonForBar(snapped)
-        this.setPlayheadBar(snapped)
+        this.setEditCursorBar(snapped)
         this.tooltip = { x, y: this.rulerHeight + 18, text: `MARKER "${m.label}" @ ${formatBarBeat(m.bar, this.beatsPerBar)}` }
         this.renderFrame()
       }
@@ -1972,71 +2086,67 @@ export default class extends Controller {
     this.tooltip = null
     this.element.style.cursor = "crosshair"
 
-    // Pure click on empty lane / below tracks -> move cursor bar EXACTLY there & clear selection
+    // Pure click on empty lane / below tracks -> move Edit Cursor EXACTLY there (Playhead keeps playing undisturbed!)
     if (op.type === "lane-press") {
       if (!op.shiftKey) {
         this.selectedClipIds.clear()
         this.clipSelection = null
         this.updateClipInspector()
       }
-      this.setPlayheadBar(op.startBar)
+      this.setEditCursorBar(op.startBar)
       this.emitTimelineTelemetry({
-        cursor_bar: this.playheadBar,
-        transport: { playhead_bar: this.playheadBar }
+        cursor_bar: this.editCursorBar
       })
       return
     }
 
-    // Marquee finish: if a partial clip portion was selected from outside the clip, focus playhead & inspector on it
+    // Marquee finish: if a partial clip portion was selected, place Edit Cursor on its start without disturbing Playhead
     if (op.type === "marquee") {
       if (this.clipSelection) {
-        this.setPlayheadBar(this.clipSelection.startBar)
+        this.setEditCursorBar(this.clipSelection.startBar)
         this.updateClipInspector()
       }
       this.renderFrame()
       return
     }
 
-    // Clip range-select finish: pure click moves cursor there; drag leaves clip portion highlighted for editing!
+    // Clip range-select finish: pure click moves Edit Cursor there; drag leaves clip portion highlighted for editing!
     if (op.type === "clip-range-select" || op.type === "clip-range-start" || op.type === "clip-range-end") {
       if (!op.moved) {
-        this.setPlayheadBar(op.clickRawBar)
+        this.setEditCursorBar(op.clickRawBar)
         this.emitTimelineTelemetry({
-          cursor_bar: this.playheadBar,
-          transport: { playhead_bar: this.playheadBar }
+          cursor_bar: this.editCursorBar
         })
       } else if (this.clipSelection) {
-        this.setPlayheadBar(this.clipSelection.startBar)
+        this.setEditCursorBar(this.clipSelection.startBar)
         this.updateClipInspector()
         this.renderFrame()
       }
       return
     }
 
-    // Pure click on clip body (without dragging) -> move cursor bar EXACTLY there while keeping clip selected!
+    // Pure click on clip body (without dragging) -> move Edit Cursor EXACTLY there while keeping clip selected & Playhead uninterrupted!
     if (op.type === "clip-move" && !op.snapshotTaken) {
       if (op.narrowOnClick && op.anchorClip) {
         this.selectSingleClip(op.anchorClip.id)
       }
-      this.setPlayheadBar(op.clickRawBar)
+      this.setEditCursorBar(op.clickRawBar)
       this.emitTimelineTelemetry({
-        cursor_bar: this.playheadBar,
-        transport: { playhead_bar: this.playheadBar }
+        cursor_bar: this.editCursorBar
       })
       return
     }
 
-    // Pure click on clip edge, fade handle, automation node, or loop body (without dragging) -> place cursor bar there!
+    // Pure click on clip edge, fade handle, automation node, or loop body (without dragging) -> place Edit Cursor there!
     const clickCursorFallbackTypes = [
       "loop-start", "loop-end", "loop-body",
       "automation-node", "clip-fade-in", "clip-fade-out",
       "clip-trim-left", "clip-trim-right"
     ]
     if (clickCursorFallbackTypes.includes(op.type) && !op.moved) {
-      this.setPlayheadBar(op.clickRawBar)
+      this.setEditCursorBar(op.clickRawBar)
       this.emitTimelineTelemetry({
-        cursor_bar: this.playheadBar,
-        transport: { playhead_bar: this.playheadBar }
+        cursor_bar: this.editCursorBar
       })
       return
     }
@@ -2169,7 +2279,7 @@ export default class extends Controller {
   computeDropTarget(detail) {
     const ppb = pixelsPerBar(this.zoomValue)
     let trackIndex = 0
-    let startBar = this.playheadBar
+    let startBar = this.editCursorBar
     let snappedToPlayhead = false
 
     if (detail && typeof detail.trackId === "number") {
@@ -2186,13 +2296,13 @@ export default class extends Controller {
     }
 
     if (detail && detail.placeAtPlayhead) {
-      startBar = this.playheadBar
+      startBar = this.editCursorBar
       snappedToPlayhead = true
     } else if (detail && typeof detail.clientX === "number") {
       const rect = this.element.getBoundingClientRect()
       const localX = detail.clientX - rect.left
       if (detail.shiftKey) {
-        startBar = this.playheadBar
+        startBar = this.editCursorBar
         snappedToPlayhead = true
       } else {
         const rawBar = xToBar(localX, this.zoomValue, this.scrollX)
@@ -2200,7 +2310,7 @@ export default class extends Controller {
           snapEnabled: this.snapEnabled,
           gridStepBars: this.gridStepBars,
           bypassSnap: Boolean(detail.altKey),
-          playheadBar: this.playheadBar,
+          playheadBar: this.editCursorBar,
           magneticPx: 14,
           ppb
         })
@@ -2278,7 +2388,7 @@ export default class extends Controller {
     this.selectedTrackId = targetTrack.id
     this.selectSingleClip(newClip.id)
     this.ensureTotalBarsForClip(newClip)
-    this.setPlayheadBar(newClip.startBar)
+    this.setEditCursorBar(newClip.startBar)
     this.updateClipInspector()
     this.renderFrame()
     this.schedulePersist()
@@ -2299,10 +2409,10 @@ export default class extends Controller {
 
   // Track & Mixer Synchronization
   onAddTrack(event) {
-    const { id, uuid, name, kind, index } = event.detail || {}
+    const { id, uuid, name, kind, index, armed, number } = event.detail || {}
     const resolvedKind = kind || "audio"
     const style = TRACK_STYLES[resolvedKind] || TRACK_STYLES.audio
-    const num = String(index || this.tracks.length + 1).padStart(2, "0")
+    const num = String(number || index || this.tracks.length + 1).padStart(2, "0")
     const maxExistingId = this.tracks.reduce((max, t) => Math.max(max, Number(t.id) || 0), 0)
     const resolvedId = Number(id) || (maxExistingId + 1)
 
@@ -2321,6 +2431,8 @@ export default class extends Controller {
       pan: 0,
       muted: false,
       soloed: false,
+      armed: Boolean(armed),
+      number: num,
       waveStyle: style.waveStyle,
       clips: [],
       automation: [
@@ -2374,13 +2486,14 @@ export default class extends Controller {
   }
 
   onMixerTrackUpdated(event) {
-    const { trackId, gainDb, pan, muted, soloed } = event.detail || {}
+    const { trackId, gainDb, pan, muted, soloed, armed } = event.detail || {}
     const track = this.tracks.find((t) => Number(t.id) === Number(trackId))
     if (!track) return
     if (typeof gainDb === "number") track.gainDb = gainDb
     if (typeof pan === "number") track.pan = pan
     if (typeof muted === "boolean") track.muted = muted
     if (typeof soloed === "boolean") track.soloed = soloed
+    if (typeof armed === "boolean") track.armed = armed
     this.renderFrame()
   }
 
@@ -2450,10 +2563,26 @@ export default class extends Controller {
         this.schedulePersist()
         break
       case "add-marker":
-        this.addMarkerAtBar(this.playheadBar)
+        this.addMarkerAtBar(this.editCursorBar)
         break
       case "nudge-cursor":
-        this.setPlayheadBar(this.playheadBar + (Number(value) || 0.25), { autoScroll: true })
+        this.setEditCursorBar(this.editCursorBar + (Number(value) || 0.25), { autoScroll: true })
+        break
+      case "jump-playhead-to-cursor":
+        this.setPlayheadBar(this.editCursorBar, { autoScroll: true })
+        break
+      case "record-start":
+        this.startRecording()
+        break
+      case "record-stop":
+        this.stopRecording()
+        break
+      case "toggle-record":
+        if (this.activeRecording) this.stopRecording()
+        else this.startRecording()
+        break
+      case "hydrate-project":
+        this.hydrateProjectState(value)
         break
       case "select-track-delta":
         this.shiftSelectedTrack(Number(value) || 0)
@@ -2869,12 +2998,17 @@ export default class extends Controller {
       })
     })
 
-    // Split from right to left so indices stay valid
+    // Split from right to left so indices stay valid (prefer editCursorBar, fallback to playheadBar)
     for (let i = targets.length - 1; i >= 0; i--) {
       const { tIdx, clip } = targets[i]
       const cIdx = this.tracks[tIdx].clips.indexOf(clip)
-      if (cIdx !== -1 && this.splitClipAtBar(tIdx, cIdx, this.playheadBar)) {
-        didSplit = true
+      if (cIdx !== -1) {
+        const splitAtEdit = this.splitClipAtBar(tIdx, cIdx, this.editCursorBar)
+        if (splitAtEdit) {
+          didSplit = true
+        } else if (Math.abs(this.playheadBar - this.editCursorBar) > 0.01 && this.splitClipAtBar(tIdx, cIdx, this.playheadBar)) {
+          didSplit = true
+        }
       }
     }
     return didSplit
@@ -2934,7 +3068,7 @@ export default class extends Controller {
       const pasted = {
         ...entry.clip,
         id: this.generateClipId(),
-        startBar: Number((this.playheadBar + entry.offsetBar).toFixed(4))
+        startBar: Number((this.editCursorBar + entry.offsetBar).toFixed(4))
       }
       this.tracks[tIdx].clips.push(pasted)
       this.ensureTotalBarsForClip(pasted)
@@ -3573,6 +3707,268 @@ export default class extends Controller {
     }
   }
 
+  // Live Armed-Track Sample Recording directly onto the Timeline (Web Audio PCM WAV + Active Storage persistence)
+  async startRecording() {
+    if (this.activeRecording) return
+    if (!this.tracks.length) return
+
+    let armedTracks = this.tracks.filter((t) => t.armed)
+    if (armedTracks.length === 0) {
+      const fallback = this.tracks.find((t) => Number(t.id) === Number(this.selectedTrackId)) || this.tracks[0]
+      if (!fallback) return
+      fallback.armed = true
+      armedTracks = [ fallback ]
+      this.element.dispatchEvent(
+        new CustomEvent("daw-timeline:track-armed", {
+          bubbles: true,
+          detail: { trackId: fallback.id, armed: true }
+        })
+      )
+    }
+
+    const ctx = this.audioEngine.ensureContext()
+    const started = await this.recorder.start({ audioCtx: ctx, preferMic: true })
+    if (!started?.ok) return
+
+    const startBar = this.playingValue ? this.playheadBar : this.editCursorBar
+    if (!this.playingValue) {
+      this.setPlayheadBar(startBar)
+    }
+
+    this.activeRecording = {
+      startBar: Number(startBar.toFixed(4)),
+      endBar: Number((startBar + 0.06).toFixed(4)),
+      trackIds: armedTracks.map((t) => Number(t.id)),
+      livePeaks: [ this.recorder.getLivePeak() ],
+      lastSampleMs: performance.now(),
+      inputSource: started.inputSource || "internal"
+    }
+
+    this.element.dataset.recording = "true"
+    this.element.dataset.recordingInput = this.activeRecording.inputSource
+    this.element.dispatchEvent(
+      new CustomEvent("daw-timeline:recording-state", {
+        bubbles: true,
+        detail: {
+          recording: true,
+          startTransport: !this.playingValue,
+          inputSource: this.activeRecording.inputSource,
+          trackIds: this.activeRecording.trackIds
+        }
+      })
+    )
+    this.renderFrame()
+  }
+
+  async stopRecording() {
+    if (!this.activeRecording) return
+    const rec = this.activeRecording
+    this.activeRecording = null
+    this.element.dataset.recording = "false"
+
+    const capture = await this.recorder.stop()
+    if (!capture || !capture.wavBlob) {
+      this.element.dispatchEvent(
+        new CustomEvent("daw-timeline:recording-state", {
+          bubbles: true,
+          detail: { recording: false, clipCount: 0 }
+        })
+      )
+      this.renderFrame()
+      return
+    }
+
+    const barsPerSec = (this.bpmValue / 60.0) / this.beatsPerBar
+    const audioLenBars = Math.max(0.25, capture.durationSec * barsPerSec)
+    const visualLenBars = Math.max(0.25, rec.endBar - rec.startBar)
+    const finalLenBars = Number(Math.max(audioLenBars, visualLenBars).toFixed(4))
+
+    const takeNumber = ++this.recordingTakeCounter
+    const localUrl = URL.createObjectURL(capture.wavBlob)
+    this.audioEngine.registerAudioAsset(localUrl, {
+      buffer: capture.audioBuffer,
+      peaks: capture.peaks,
+      durationSec: capture.durationSec
+    })
+
+    this.pushUndoSnapshot()
+    const createdClips = []
+    const style = TRACK_STYLES.audio
+
+    rec.trackIds.forEach((trackId) => {
+      const track = this.tracks.find((t) => Number(t.id) === Number(trackId))
+      if (!track) return
+
+      const clip = {
+        id: this.generateClipId(),
+        title: `REC TAKE ${takeNumber} (${track.number || track.id})`,
+        kind: "audio",
+        startBar: rec.startBar,
+        lengthBars: finalLenBars,
+        sourceOffsetBars: 0,
+        naturalLengthBars: finalLenBars,
+        fadeInBars: 0,
+        fadeOutBars: 0,
+        gainDb: 0,
+        muted: false,
+        loopEnabled: false,
+        color: "rose",
+        soundLibraryItemId: null,
+        url: localUrl,
+        waveStyle: style.waveStyle,
+        tint: "#f43f5e",
+        bg: "rgba(69, 18, 28, 0.65)",
+        border: "#e11d48",
+        peaks: capture.peaks,
+        audioBuffer: capture.audioBuffer,
+        midiNotes: null
+      }
+      track.clips.push(clip)
+      this.ensureTotalBarsForClip(clip)
+      createdClips.push(clip)
+    })
+
+    if (createdClips.length > 0) {
+      this.selectedClipIds = new Set(createdClips.map((c) => c.id))
+      this.clipSelection = null
+      this.element.dataset.lastRecordedClipId = createdClips[0].id
+      this.setEditCursorBar(Number((rec.startBar + finalLenBars).toFixed(4)))
+    }
+
+    this.updateClipInspector()
+    this.renderFrame()
+    this.schedulePersist()
+
+    this.element.dispatchEvent(
+      new CustomEvent("daw-timeline:recording-state", {
+        bubbles: true,
+        detail: {
+          recording: false,
+          clipCount: createdClips.length,
+          clipIds: createdClips.map((c) => c.id),
+          inputSource: capture.inputSource
+        }
+      })
+    )
+
+    // Persist recorded WAV into Active Storage / S3 & user's My Samples library when signed in
+    this.uploadRecordedTakeToLibrary(capture, takeNumber, createdClips)
+  }
+
+  async uploadRecordedTakeToLibrary(capture, takeNumber, createdClips) {
+    if (!capture?.wavBlob || !createdClips.length) return
+    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content || ""
+
+    try {
+      const formData = new FormData()
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(11, 19)
+      const fileName = `rec_take_${takeNumber}_${stamp}.wav`
+      formData.append("sound_library_item[file]", capture.wavBlob, fileName)
+
+      const response = await fetch("/workstation/sound_library_items.json", {
+        method: "POST",
+        headers: {
+          ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+          Accept: "application/json"
+        },
+        credentials: "same-origin",
+        body: formData
+      })
+      if (!response.ok) return
+
+      const data = await response.json()
+      const uploaded = Array.isArray(data.items) ? data.items[0] : null
+      if (!uploaded?.url) return
+
+      this.audioEngine.registerAudioAsset(uploaded.url, {
+        buffer: capture.audioBuffer,
+        peaks: capture.peaks,
+        durationSec: capture.durationSec
+      })
+
+      createdClips.forEach((clip) => {
+        clip.soundLibraryItemId = uploaded.id
+        clip.url = uploaded.url
+      })
+
+      // Dynamically inject new take into Sound Browser -> My Samples list
+      const listEl = document.getElementById("sound_browser_user_items")
+      if (listEl && uploaded.card_html) {
+        listEl.insertAdjacentHTML("afterbegin", uploaded.card_html)
+        const emptyEl = document.getElementById("sound_browser_empty_state")
+        if (emptyEl) emptyEl.classList.add("hidden")
+      }
+      const countEl = document.getElementById("sound_browser_my_samples_count")
+      if (countEl && typeof data.total_count === "number") {
+        countEl.textContent = String(data.total_count)
+      }
+
+      this.element.dataset.lastRecordedItemId = String(uploaded.id)
+      this.schedulePersist()
+    } catch (_err) {
+      // Local blob URL remains playable even when signed out or offline
+    }
+  }
+
+  // Hydrate entire DAW timeline state from a CRDT Branch Checkout or Merge
+  hydrateProjectState(payload) {
+    if (!payload || typeof payload !== "object") return
+
+    if (this.activeRecording) {
+      this.stopRecording()
+    }
+
+    const cfg = payload.timeline_config || {}
+    if (typeof cfg.loop_enabled === "boolean") this.loopEnabled = cfg.loop_enabled
+    if (Number(cfg.loop_start_bar) >= 1) this.loopStartBar = Number(cfg.loop_start_bar)
+    if (Number(cfg.loop_end_bar) > this.loopStartBar) this.loopEndBar = Number(cfg.loop_end_bar)
+    if (typeof cfg.snap_enabled === "boolean") this.snapEnabled = cfg.snap_enabled
+    if (Number(cfg.grid_step_bars) > 0) this.gridStepBars = Number(cfg.grid_step_bars)
+    if (Number(cfg.total_bars) >= 8) this.totalBars = Number(cfg.total_bars)
+
+    const tsNum = Number(payload.time_signature_numerator ?? cfg.time_signature_numerator)
+    const tsDen = Number(payload.time_signature_denominator ?? cfg.time_signature_denominator)
+    if (tsNum >= 2) this.beatsPerBar = tsNum
+    if (tsDen >= 2) this.beatUnit = tsDen
+
+    if (Array.isArray(cfg.markers)) {
+      this.markers = cfg.markers.map((m, idx) => ({
+        id: m.id || `marker_${idx + 1}`,
+        bar: Math.max(1.0, Number(m.bar) || 1.0),
+        label: String(m.label || `M${idx + 1}`),
+        color: m.color || MARKER_PALETTE[idx % MARKER_PALETTE.length]
+      }))
+    }
+
+    if (Array.isArray(payload.tracks)) {
+      this.tracksValue = payload.tracks
+      this.tracks = this.buildInitialTracks()
+      if (this.tracks.length > 0) {
+        this.selectedTrackId = this.tracks[0].id
+        this.selectedTrackIds = new Set([ Number(this.tracks[0].id) ])
+      } else {
+        this.selectedTrackId = null
+        this.selectedTrackIds = new Set()
+      }
+    }
+
+    if (Number(payload.bpm) > 0) {
+      this.element.dataset.dawTimelineRemoteBpm = "true"
+      this.bpmValue = Number(payload.bpm)
+    }
+
+    this.selectedClipIds.clear()
+    this.clipSelection = null
+    this.selectedMarkerId = null
+    this.captureSyncedBaseline()
+    this.hydrateRemoteClipAssets()
+    this.syncScrollerGeometry()
+    this.updateClipInspector()
+    this.emitPlayheadPosition()
+    this.emitCursorPosition()
+    this.renderFrame()
+  }
+
   generateClipId() {
     return `clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
   }
@@ -3618,6 +4014,9 @@ export default class extends Controller {
         animPhase: this.animPhase,
         tooltip: this.tooltip,
         activeTool: this.activeTool,
+        playheadBar: this.playheadBar,
+        editCursorBar: this.editCursorBar,
+        activeRecording: this.activeRecording,
         remotePeers: this.remotePeers
       },
       theme

@@ -58,10 +58,16 @@ export default class extends Controller {
       if (e.detail?.nodeId) this.clientNodeId = e.detail.nodeId
     }
     this.boundTrackRemoved = this.onTrackRemoved.bind(this)
+    this.boundTimelineTrackArmed = (e) => {
+      if (e.detail?.trackId) {
+        this.applyTrackFlagUI(Number(e.detail.trackId), "armed", Boolean(e.detail.armed), { remote: false })
+      }
+    }
     this.boundRemoteCrdtDelta = (e) => this.onRemoteCrdtDelta(e.detail)
     this.boundRemoteCrdtTelemetry = (e) => this.onRemoteCrdtTelemetry(e.detail)
     this.element.addEventListener("crdt:ready", this.boundCrdtReady)
     this.element.addEventListener("mixer:track-removed", this.boundTrackRemoved)
+    this.element.addEventListener("daw-timeline:track-armed", this.boundTimelineTrackArmed)
     this.element.addEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
     this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
   }
@@ -69,6 +75,7 @@ export default class extends Controller {
   disconnect() {
     this.element.removeEventListener("crdt:ready", this.boundCrdtReady)
     this.element.removeEventListener("mixer:track-removed", this.boundTrackRemoved)
+    this.element.removeEventListener("daw-timeline:track-armed", this.boundTimelineTrackArmed)
     this.element.removeEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
     this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
     this.mixerDebounceTimers.forEach((timerId) => clearTimeout(timerId))
@@ -759,6 +766,8 @@ export default class extends Controller {
     }
     if (flag === "muted") {
       window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, muted: active } }))
+    } else if (flag === "armed") {
+      window.dispatchEvent(new CustomEvent("mixer:track-updated", { detail: { trackId, armed: active } }))
     }
   }
 

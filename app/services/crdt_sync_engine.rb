@@ -160,14 +160,231 @@ class CrdtSyncEngine
       end
     end
 
-    def serialize_branch(branch)
+    def serialize_branch(branch, active_branch_id: nil)
       return nil if branch.nil?
 
+      summary = branch.respond_to?(:snapshot_summary) ? branch.snapshot_summary : { has_snapshot: false, bpm: nil, track_count: 0, clip_count: 0 }
       {
         id: branch.id,
+        project_id: branch.project_id,
         name: branch.name,
         delta_vector: branch.delta_vector,
-        committed_at_label: branch.committed_at_label
+        committed_at_label: branch.committed_at_label,
+        commit_message: branch.commit_message,
+        author_name: branch.author_name,
+        version_number: branch.version_number,
+        parent_branch_id: branch.parent_branch_id,
+        parent_branch_name: branch.parent_branch&.name,
+        hlc_watermark: branch.hlc_watermark,
+        summary: summary,
+        active: active_branch_id.present? && branch.id == active_branch_id
+      }
+    end
+
+    def capture_project_snapshot(project)
+      ordered_tracks = project.tracks.order(:position, :id).to_a
+      {
+        "captured_at" => Time.current.utc.iso8601,
+        "project" => {
+          "name" => project.name,
+          "project_type" => project.project_type,
+          "bpm" => project.bpm.to_f.round(2),
+          "time_signature_numerator" => project.time_signature_numerator.to_i,
+          "time_signature_denominator" => project.time_signature_denominator.to_i,
+          "sample_rate" => project.sample_rate.to_i,
+          "root_note" => project.root_note,
+          "scale_name" => project.scale_name,
+          "master_volume_db" => project.master_volume_db.to_f.round(2),
+          "swing_amount" => project.swing_amount.to_f.round(3),
+          "settings_jsonb" => (project.settings_jsonb || {}).deep_dup
+        },
+        "tracks" => ordered_tracks.map do |track|
+          {
+            "uuid" => track.uuid,
+            "name" => track.name,
+            "track_type" => track.track_type,
+            "deck_number" => track.deck_number,
+            "position" => track.position.to_i,
+            "color_hex" => track.color_hex,
+            "volume_db" => track.volume_db.to_f.round(2),
+            "pan" => track.pan.to_f.round(4),
+            "muted" => track.muted,
+            "soloed" => track.soloed,
+            "armed" => track.armed,
+            "fx_chain_jsonb" => (track.fx_chain_jsonb || []).deep_dup,
+            "input_routing_jsonb" => (track.input_routing_jsonb || {}).deep_dup
+          }
+        end
+      }
+    end
+
+    def compute_snapshot_delta_vector(snapshot, name: "snapshot", hlc: nil)
+      canonical = JSON.generate(snapshot.except("captured_at"))
+      digest = Digest::SHA256.digest("#{name}|#{hlc}|#{canonical}")
+      encoded = Base64.strict_encode64(digest)[0, 22]
+      "AQt/#{encoded}=="
+    end
+
+    def commit_branch!(project, name:, commit_message: nil, author: "producer", hlc: nil, parent_branch: nil)
+      clean_name = name.to_s.strip.slice(0, 120)
+      raise ArgumentError, "Branch name cannot be blank" if clean_name.blank?
+
+      effective_hlc = hlc.presence || generate_hlc(last_hlc: project.state_jsonb&.dig("last_hlc"), node_id: author)
+      branch = nil
+
+      ActiveRecord::Base.transaction do
+        project.with_lock do
+          snapshot = capture_project_snapshot(project)
+          next_version = (project.crdt_branches.maximum(:version_number) || 0) + 1
+          resolved_parent = parent_branch
+          if resolved_parent.nil? && project.crdt_branch&.project_id == project.id
+            resolved_parent = project.crdt_branch
+          end
+
+          delta_vec = compute_snapshot_delta_vector(snapshot, name: clean_name, hlc: effective_hlc)
+
+          branch = project.crdt_branches.create!(
+            name: clean_name,
+            parent_branch: resolved_parent,
+            delta_vector: delta_vec,
+            committed_at_label: "#{Time.current.utc.strftime('%H:%M')} UTC",
+            commit_message: commit_message.to_s.strip.slice(0, 200).presence,
+            author_name: author.to_s.strip.slice(0, 60).presence || "producer",
+            version_number: next_version,
+            hlc_watermark: effective_hlc,
+            snapshot_jsonb: snapshot
+          )
+
+          project.update_column(:crdt_branch_id, branch.id)
+          project.crdt_branch = branch
+        end
+      end
+
+      branch
+    end
+
+    def checkout_branch!(project, branch, actor: "producer", origin_node_id: "rest_api", hlc: nil, mode: "checkout")
+      raise ArgumentError, "Branch not found" if branch.nil?
+      if branch.project_id.present? && branch.project_id != project.id
+        raise ArgumentError, "Branch does not belong to the active project"
+      end
+
+      resolved_mode = mode.to_s.downcase == "merge" ? "merge" : "checkout"
+      effective_hlc = hlc.presence || generate_hlc(last_hlc: project.state_jsonb&.dig("last_hlc"), node_id: origin_node_id)
+      restored_tracks_count = 0
+      restored_clips_count = 0
+
+      ActiveRecord::Base.transaction do
+        project.with_lock do
+          snapshot = branch.snapshot_jsonb
+          unless branch.has_snapshot?
+            snapshot = capture_project_snapshot(project)
+            branch.update_column(:snapshot_jsonb, snapshot)
+          end
+
+          snap_proj = (snapshot["project"] || {}).stringify_keys
+          snap_tracks = Array(snapshot["tracks"]).map { |t| t.to_h.deep_stringify_keys }
+
+          proj_state = (project.state_jsonb || {}).deep_dup
+          proj_hlc_map = (proj_state["hlc"] || {}).stringify_keys
+          tombstones = (proj_state["tombstones"] || {}).stringify_keys
+
+          if resolved_mode == "checkout"
+            apply_project_snapshot_fields!(project, snap_proj, proj_hlc_map, effective_hlc)
+
+            snap_uuids = snap_tracks.map { |t| t["uuid"] }.compact
+            project.tracks.where.not(uuid: snap_uuids).destroy_all
+
+            existing_by_uuid = project.tracks.reload.index_by(&:uuid)
+            snap_tracks.each_with_index do |t_data, idx|
+              t_uuid = t_data["uuid"].presence || SecureRandom.uuid
+              tombstones.delete(t_uuid)
+              track = existing_by_uuid[t_uuid] || project.tracks.build(uuid: t_uuid)
+              apply_track_snapshot_fields!(track, t_data, idx, effective_hlc, actor)
+              restored_tracks_count += 1
+              restored_clips_count += Array(track.input_routing_jsonb&.dig("clips")).size
+            end
+
+            project.crdt_branch_id = branch.id
+          else
+            # Non-destructive CRDT union merge: preserve local tracks & clips, merge in branch tracks, clips & markers
+            snap_markers = Array(snap_proj.dig("settings_jsonb", "timeline", "markers"))
+            if snap_markers.any?
+              cur_settings = (project.settings_jsonb || {}).deep_dup
+              cur_settings["timeline"] = {} unless cur_settings["timeline"].is_a?(Hash)
+              existing_markers = Array(cur_settings["timeline"]["markers"])
+              existing_marker_ids = existing_markers.map { |m| m["id"] }.compact
+              snap_markers.each do |m|
+                next if m["id"].present? && existing_marker_ids.include?(m["id"])
+
+                existing_markers << m.deep_dup
+              end
+              cur_settings["timeline"]["markers"] = sanitize_markers_payload(existing_markers)
+              project.settings_jsonb = cur_settings
+              proj_hlc_map["settings_jsonb.timeline.markers"] = effective_hlc
+            end
+
+            existing_by_uuid = project.tracks.reload.index_by(&:uuid)
+            next_pos = (project.tracks.maximum(:position) || -1) + 1
+
+            snap_tracks.each do |t_data|
+              t_uuid = t_data["uuid"].presence || SecureRandom.uuid
+              tombstones.delete(t_uuid)
+              existing = existing_by_uuid[t_uuid]
+
+              if existing
+                merged_routing = (existing.input_routing_jsonb || {}).deep_dup
+                local_clips = Array(merged_routing["clips"])
+                local_clip_ids = local_clips.map { |c| c["id"] }.compact
+                branch_clips = Array(t_data.dig("input_routing_jsonb", "clips"))
+                added_any = false
+                branch_clips.each do |bc|
+                  next if bc["id"].present? && local_clip_ids.include?(bc["id"])
+
+                  local_clips << bc.deep_dup
+                  added_any = true
+                end
+                if added_any
+                  merged_routing["clips"] = sanitize_clips_payload(local_clips, fallback_kind: existing.track_type)
+                  existing.input_routing_jsonb = merged_routing
+                  tr_state = (existing.state_jsonb || {}).deep_dup
+                  tr_hlc = (tr_state["hlc"] || {}).stringify_keys
+                  tr_hlc["input_routing_jsonb.clips"] = effective_hlc
+                  tr_state["hlc"] = tr_hlc
+                  tr_state["last_actor"] = actor
+                  tr_state["last_hlc"] = effective_hlc
+                  existing.state_jsonb = tr_state
+                  existing.save!
+                end
+                restored_tracks_count += 1
+                restored_clips_count += local_clips.size
+              else
+                track = project.tracks.build(uuid: t_uuid)
+                apply_track_snapshot_fields!(track, t_data, next_pos, effective_hlc, actor)
+                next_pos += 1
+                restored_tracks_count += 1
+                restored_clips_count += Array(track.input_routing_jsonb&.dig("clips")).size
+              end
+            end
+          end
+
+          proj_state["hlc"] = proj_hlc_map
+          proj_state["tombstones"] = tombstones
+          proj_state["last_actor"] = actor
+          proj_state["last_hlc"] = effective_hlc
+          project.state_jsonb = proj_state
+          project.save!
+          project.crdt_branch = branch if resolved_mode == "checkout"
+        end
+      end
+
+      {
+        ok: true,
+        mode: resolved_mode,
+        branch: serialize_branch(branch, active_branch_id: project.crdt_branch_id),
+        restored_tracks_count: restored_tracks_count,
+        restored_clips_count: restored_clips_count,
+        hlc: effective_hlc
       }
     end
 
@@ -655,22 +872,96 @@ class CrdtSyncEngine
         accepted
       end
 
+      def apply_project_snapshot_fields!(project, snap_proj, proj_hlc_map, effective_hlc)
+        if snap_proj["bpm"].present?
+          project.bpm = snap_proj["bpm"].to_f.clamp(30.0, 300.0).round(2)
+          proj_hlc_map["bpm"] = effective_hlc
+        end
+        if snap_proj["time_signature_numerator"].present?
+          project.time_signature_numerator = snap_proj["time_signature_numerator"].to_i.clamp(2, 12)
+          proj_hlc_map["time_signature_numerator"] = effective_hlc
+        end
+        if snap_proj["time_signature_denominator"].present?
+          denom = snap_proj["time_signature_denominator"].to_i
+          project.time_signature_denominator = [ 2, 4, 8, 16 ].include?(denom) ? denom : 4
+          proj_hlc_map["time_signature_denominator"] = effective_hlc
+        end
+        if snap_proj["sample_rate"].present?
+          project.sample_rate = snap_proj["sample_rate"].to_i.clamp(22_050, 384_000)
+          proj_hlc_map["sample_rate"] = effective_hlc
+        end
+        project.root_note = snap_proj["root_note"] if snap_proj.key?("root_note")
+        project.scale_name = snap_proj["scale_name"] if snap_proj["scale_name"].present?
+        project.master_volume_db = snap_proj["master_volume_db"].to_f if snap_proj.key?("master_volume_db")
+        project.swing_amount = snap_proj["swing_amount"].to_f if snap_proj.key?("swing_amount")
+        if snap_proj["settings_jsonb"].is_a?(Hash)
+          project.settings_jsonb = snap_proj["settings_jsonb"].deep_dup
+          record_jsonb_hlc_leaves!(proj_hlc_map, "settings_jsonb", project.settings_jsonb, effective_hlc)
+        end
+      end
+
+      def apply_track_snapshot_fields!(track, t_data, fallback_pos, effective_hlc, actor)
+        track.name = t_data["name"].presence || "Track #{fallback_pos + 1}"
+        track.track_type = t_data["track_type"].presence || "audio"
+        track.deck_number = t_data["deck_number"] if t_data.key?("deck_number")
+        track.position = t_data.key?("position") ? t_data["position"].to_i : fallback_pos
+        track.color_hex = t_data["color_hex"].presence || "#14b8a6"
+        track.volume_db = t_data.fetch("volume_db", 0.0).to_f
+        track.pan = t_data.fetch("pan", 0.0).to_f.clamp(-1.0, 1.0)
+        track.muted = ActiveModel::Type::Boolean.new.cast(t_data["muted"]) || false
+        track.soloed = ActiveModel::Type::Boolean.new.cast(t_data["soloed"]) || false
+        track.armed = ActiveModel::Type::Boolean.new.cast(t_data["armed"]) || false
+        track.fx_chain_jsonb = Array(t_data["fx_chain_jsonb"]).deep_dup
+        track.input_routing_jsonb = (t_data["input_routing_jsonb"].is_a?(Hash) ? t_data["input_routing_jsonb"].deep_dup : {})
+
+        tr_state = (track.state_jsonb || {}).deep_dup
+        tr_hlc = (tr_state["hlc"] || {}).stringify_keys
+        %w[name track_type position color_hex volume_db pan muted soloed armed fx_chain_jsonb].each do |field|
+          tr_hlc[field] = effective_hlc
+        end
+        record_jsonb_hlc_leaves!(tr_hlc, "input_routing_jsonb", track.input_routing_jsonb, effective_hlc)
+        tr_state["hlc"] = tr_hlc
+        tr_state["tombstone"] = false
+        tr_state["last_actor"] = actor
+        tr_state["last_hlc"] = effective_hlc
+        track.state_jsonb = tr_state
+        track.save!
+      end
+
+      def record_jsonb_hlc_leaves!(hlc_map, prefix, hash, hlc, depth = 0)
+        return unless hash.is_a?(Hash)
+
+        hash.each do |k, v|
+          leaf = "#{prefix}.#{k}"
+          if v.is_a?(Hash) && depth < 4 && v.any?
+            record_jsonb_hlc_leaves!(hlc_map, leaf, v, hlc, depth + 1)
+          else
+            hlc_map[leaf] = hlc
+          end
+        end
+      end
+
       def advance_project_branch!(project, incoming_hlc, actor, branch_name = nil)
         branch =
           if branch_name.present?
-            CrdtBranch.find_or_create_by!(name: branch_name)
+            project.crdt_branches.find_by(name: branch_name) ||
+              CrdtBranch.find_by(project_id: nil, name: branch_name) ||
+              project.crdt_branch
           else
-            project.crdt_branch || CrdtBranch.default_branches.first
+            project.crdt_branch || CrdtBranch.default_branches_for(project).first
           end
 
         return if branch.nil?
 
-        short_hlc = incoming_hlc.to_s.split("-").first(2).join("-")
-        encoded_vector = Base64.strict_encode64("hlc:#{short_hlc}:#{actor}")[0, 22]
-        branch.update!(
-          delta_vector: "AQt/#{encoded_vector}==",
-          committed_at_label: "#{Time.current.utc.strftime('%H:%M:%S')} UTC"
-        )
+        # Preserve immutable committed snapshots so checking out past versions always restores their exact state
+        unless branch.has_snapshot?
+          short_hlc = incoming_hlc.to_s.split("-").first(2).join("-")
+          encoded_vector = Base64.strict_encode64("hlc:#{short_hlc}:#{actor}")[0, 22]
+          branch.update!(
+            delta_vector: "AQt/#{encoded_vector}==",
+            committed_at_label: "#{Time.current.utc.strftime('%H:%M:%S')} UTC"
+          )
+        end
 
         if project.crdt_branch_id != branch.id
           project.update_column(:crdt_branch_id, branch.id)

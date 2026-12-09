@@ -26,6 +26,45 @@ class WorkstationController < ApplicationController
     ]
   }.freeze
 
+  DEFAULT_LIBRARY_ITEMS = [
+    {
+      id: "sample-808",
+      title: "Saanskara 808 Sub C1.wav",
+      subtitle: "Sample Pack · 96kHz/24-bit",
+      category: "library",
+      kind: "audio",
+      bpm: 128,
+      active: true
+    },
+    {
+      id: "vst-buchla",
+      title: "Buchla West Coast Pluck.vstpreset",
+      subtitle: "VST3 Patch · Synth",
+      category: "library",
+      kind: "midi",
+      bpm: 128,
+      active: false
+    },
+    {
+      id: "au-tape",
+      title: "Tape Saturator Master Chain.aupreset",
+      subtitle: "AU Rack · Mastering",
+      category: "library",
+      kind: "bus",
+      bpm: 128,
+      active: false
+    },
+    {
+      id: "flac-break",
+      title: "Modular Breakbeat 128bpm.flac",
+      subtitle: "Loop Stem · Lossless",
+      category: "library",
+      kind: "audio",
+      bpm: 128,
+      active: false
+    }
+  ].freeze
+
   DEFAULT_WORKSTATION_TRACKS = [
     {
       name: "01. Sub Bass 808",
@@ -146,7 +185,7 @@ class WorkstationController < ApplicationController
       return
     end
 
-    project = ensure_workstation_project!
+    project = resolve_workstation_project!
     return unless authorize_project_access!(project, write: true)
 
     next_pos = (project.tracks.maximum(:position) || -1) + 1
@@ -245,7 +284,7 @@ class WorkstationController < ApplicationController
 
     track = Track.find_by(id: raw_id.to_i)
     track ||= Track.find_by(uuid: raw_id) if raw_id.match?(CrdtSyncEngine::UUID_REGEX)
-    project = track&.project || ensure_workstation_project!
+    project = track&.project || resolve_workstation_project!
     return unless authorize_project_access!(project, write: true)
 
     track_id = track&.id || raw_id.to_i
@@ -306,7 +345,7 @@ class WorkstationController < ApplicationController
     if track.nil? && mixer_params[:track_uuid].present?
       track = Track.find_by(uuid: mixer_params[:track_uuid])
     end
-    project = track&.project || ensure_workstation_project!
+    project = track&.project || resolve_workstation_project!
     return unless authorize_project_access!(project, write: true)
 
     result = nil
@@ -402,7 +441,7 @@ class WorkstationController < ApplicationController
       return
     end
 
-    project = ensure_workstation_project!
+    project = resolve_workstation_project!
     return unless authorize_project_access!(project, write: true)
 
     raw_timeline = params[:timeline].is_a?(ActionController::Parameters) ? params[:timeline] : ActionController::Parameters.new
@@ -532,7 +571,7 @@ class WorkstationController < ApplicationController
     raw_state = params[:ui_state].is_a?(ActionController::Parameters) ? params[:ui_state] : ActionController::Parameters.new
 
     if user_signed_in?
-      project_uuid = params[:project_uuid].presence || ensure_workstation_project!.uuid
+      project_uuid = params[:project_uuid].presence || resolve_workstation_project!.uuid
       merged = current_user.merge_workstation_ui_preferences!(raw_state, project_uuid)
       render json: {
         status: "synced",
@@ -555,7 +594,7 @@ class WorkstationController < ApplicationController
   end
 
   def ai_analysis
-    project = ensure_workstation_project!
+    project = resolve_workstation_project!
     return unless authorize_project_access!(project, write: false)
 
     analysis_params = params.expect(ai: [ :prompt, :mode ])
@@ -577,6 +616,113 @@ class WorkstationController < ApplicationController
     end
   end
 
+  def self.build_track_hash(db_track, display_index, selected: false, sound_items_by_id: {})
+    routing = db_track.input_routing_jsonb || {}
+    kind = [ "audio", "midi", "bus" ].include?(db_track.track_type) ? db_track.track_type : "audio"
+    badge_map = { "audio" => "AUDIO", "midi" => "MIDI", "bus" => "BUS" }
+    formatted_num = routing["number"].presence || format("%02d", display_index)
+    nr_enabled = routing.key?("nr") ? ActiveModel::Type::Boolean.new.cast(routing["nr"]) : (kind == "audio")
+    pan_int = (db_track.pan.to_f * 50.0).round
+
+    raw_clips = routing["clips"] || []
+    clips = raw_clips.each_with_index.map do |clip, clip_idx|
+      item_id = (clip["sound_library_item_id"] || clip[:sound_library_item_id]).to_i
+      item_id = nil if item_id <= 0
+      resolved_url =
+        if item_id
+          sound_item = sound_items_by_id[item_id]
+          sound_item&.file&.attached? ? Rails.application.routes.url_helpers.rails_blob_path(sound_item.file, disposition: "inline", only_path: true) : nil
+        else
+          CrdtSyncEngine.sanitize_blob_path(clip["url"] || clip[:url])
+        end
+
+      {
+        id: (clip["id"] || clip[:id]).presence || "track_#{db_track.id}_clip_#{clip_idx + 1}",
+        title: (clip["title"] || clip[:title]).to_s,
+        kind: CrdtSyncEngine.normalize_clip_kind(clip["kind"] || clip[:kind], fallback: kind),
+        start_bar: (clip["start_bar"] || clip[:start_bar] || 1.0).to_f.round(4),
+        length_bars: (clip["length_bars"] || clip[:length_bars] || 2.0).to_f.clamp(0.0625, 256.0).round(4),
+        source_offset_bars: (clip["source_offset_bars"] || clip[:source_offset_bars] || 0.0).to_f.clamp(0.0, 256.0).round(4),
+        natural_length_bars: CrdtSyncEngine.positive_float_or_nil(clip["natural_length_bars"] || clip[:natural_length_bars]),
+        fade_in_bars: (clip["fade_in_bars"] || clip[:fade_in_bars] || 0.0).to_f.clamp(0.0, 64.0).round(4),
+        fade_out_bars: (clip["fade_out_bars"] || clip[:fade_out_bars] || 0.0).to_f.clamp(0.0, 64.0).round(4),
+        gain_db: (clip["gain_db"] || clip[:gain_db] || 0.0).to_f.clamp(-36.0, 12.0).round(2),
+        muted: ActiveModel::Type::Boolean.new.cast(clip["muted"] || clip[:muted]) || false,
+        loop_enabled: ActiveModel::Type::Boolean.new.cast(clip["loop_enabled"] || clip[:loop_enabled]) || false,
+        color: (clip["color"] || clip[:color] || "cyan").to_s,
+        sound_library_item_id: item_id,
+        url: resolved_url
+      }
+    end
+
+    raw_automation = routing["automation"]
+    automation =
+      if raw_automation.is_a?(Array) && raw_automation.any?
+        raw_automation.map do |pt|
+          {
+            bar: (pt["bar"] || pt[:bar] || 1.0).to_f.clamp(1.0, 256.0).round(4),
+            value: (pt["value"] || pt[:value] || 0.5).to_f.clamp(0.0, 1.0).round(4)
+          }
+        end
+      end
+
+    {
+      id: db_track.id,
+      uuid: db_track.uuid,
+      number: formatted_num,
+      name: db_track.name,
+      short_name: routing["short_name"].presence || db_track.name,
+      mixer_name: routing["mixer_name"].presence || db_track.name,
+      kind: kind,
+      badge: badge_map[kind],
+      gain_db: db_track.volume_db.to_f.round(1),
+      pan: pan_int,
+      muted: db_track.muted,
+      soloed: db_track.soloed,
+      armed: db_track.armed,
+      nr: nr_enabled,
+      selected: selected,
+      fx_active: (routing["fx_active"] || 1).to_i,
+      fx_total: (routing["fx_total"] || 4).to_i,
+      fx_chain: db_track.fx_chain_jsonb || [],
+      state_jsonb: db_track.state_jsonb || {},
+      mode_badge: nr_enabled ? "NR ON" : "DIRECT",
+      wave_style: routing["wave_style"].presence || (kind == "midi" ? "midiArp" : (kind == "bus" ? "drumBus" : "sub808")),
+      clips: clips,
+      automation: automation
+    }
+  end
+
+  def self.build_hydration_payload(project, user: nil)
+    sound_items_by_id = user.present? ? user.sound_library_items.recent_first.to_a.index_by(&:id) : {}
+    tracks = project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|
+      build_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: sound_items_by_id)
+    end
+    stored_timeline = project.settings_jsonb&.dig("timeline") || {}
+    timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
+      "time_signature_numerator" => (project.time_signature_numerator || 4).to_i,
+      "time_signature_denominator" => (project.time_signature_denominator || 4).to_i
+    )
+    bpm_float = project.bpm.to_f.round(2)
+    formatted_bpm = (bpm_float == bpm_float.to_i) ? bpm_float.to_i : bpm_float
+    studio_note = project.settings_jsonb&.dig("studio_note") || {}
+
+    {
+      project_id: project.id,
+      project_uuid: project.uuid,
+      project_name: project.name,
+      project_type: project.project_type,
+      bpm: formatted_bpm,
+      time_signature_numerator: (project.time_signature_numerator || 4).to_i,
+      time_signature_denominator: (project.time_signature_denominator || 4).to_i,
+      sample_rate: project.sample_rate.to_i,
+      timeline_config: timeline_config,
+      studio_note: studio_note,
+      tracks: tracks,
+      active_branch: CrdtSyncEngine.serialize_branch(project.crdt_branch, active_branch_id: project.crdt_branch_id)
+    }
+  end
+
   private
 
     def set_isolation_headers
@@ -587,14 +733,16 @@ class WorkstationController < ApplicationController
 
     def load_workstation_state
       if user_signed_in?
-        project = ensure_workstation_project!
+        project = resolve_workstation_project!
         @project = project
         @project_access_granted = @project.collaborator?(current_user)
         @project_can_edit = @project.can_edit?(current_user)
         @project_acl_role = @project.collaborator_role_for(current_user)
+        @user_projects = current_user.accessible_projects.to_a
+        @user_project_track_counts = Track.where(project_id: @user_projects.map(&:id)).group(:project_id).count
         @user_ui_state = current_user.workstation_ui_preferences(project.uuid)
-        @crdt_branches = @project_access_granted ? CrdtBranch.default_branches : []
-        @active_branch = @project_access_granted ? (@project.crdt_branch || @crdt_branches.first) : nil
+        @crdt_branches = @project_access_granted ? CrdtBranch.default_branches_for(@project) : []
+        @active_branch = @project_access_granted ? (@project.crdt_branch || @crdt_branches.last || @crdt_branches.first) : nil
         @studio_note = @project_access_granted ? (@project.settings_jsonb&.dig("studio_note") || {}) : {}
         stored_timeline = @project_access_granted ? (project.settings_jsonb&.dig("timeline") || {}) : {}
         @timeline_config = DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
@@ -622,6 +770,8 @@ class WorkstationController < ApplicationController
         @project_access_granted = false
         @project_can_edit = false
         @project_acl_role = nil
+        @user_projects = []
+        @user_project_track_counts = {}
         @user_ui_state = User::DEFAULT_UI_PREFERENCES.deep_dup
         @crdt_branches = []
         @active_branch = nil
@@ -641,44 +791,7 @@ class WorkstationController < ApplicationController
         }
       end
 
-      @library_items = [
-        {
-          id: "sample-808",
-          title: "Saanskara 808 Sub C1.wav",
-          subtitle: "Sample Pack · 96kHz/24-bit",
-          category: "library",
-          kind: "audio",
-          bpm: 128,
-          active: true
-        },
-        {
-          id: "vst-buchla",
-          title: "Buchla West Coast Pluck.vstpreset",
-          subtitle: "VST3 Patch · Synth",
-          category: "library",
-          kind: "midi",
-          bpm: 128,
-          active: false
-        },
-        {
-          id: "au-tape",
-          title: "Tape Saturator Master Chain.aupreset",
-          subtitle: "AU Rack · Mastering",
-          category: "library",
-          kind: "bus",
-          bpm: 128,
-          active: false
-        },
-        {
-          id: "flac-break",
-          title: "Modular Breakbeat 128bpm.flac",
-          subtitle: "Loop Stem · Lossless",
-          category: "library",
-          kind: "audio",
-          bpm: 128,
-          active: false
-        }
-      ]
+      @library_items = DEFAULT_LIBRARY_ITEMS
 
       @user_sound_library_items =
         if user_signed_in?
@@ -926,19 +1039,44 @@ class WorkstationController < ApplicationController
       params[:hlc].presence || request.headers["X-Saanskara-Hlc"].presence || CrdtSyncEngine.generate_hlc(node_id: origin_node)
     end
 
+    def resolve_workstation_project!
+      if params[:project_uuid].present?
+        found = Project.find_by(uuid: params[:project_uuid])
+        if found
+          session[:active_workstation_project_uuid] = found.uuid if user_signed_in? && found.collaborator?(current_user)
+          return found
+        end
+      end
+
+      if params[:project_id].present?
+        found = Project.find_by(id: params[:project_id])
+        if found
+          session[:active_workstation_project_uuid] = found.uuid if user_signed_in? && found.collaborator?(current_user)
+          return found
+        end
+      end
+
+      if session[:active_workstation_project_uuid].present?
+        found = Project.find_by(uuid: session[:active_workstation_project_uuid])
+        return found if found
+
+        session.delete(:active_workstation_project_uuid)
+      end
+
+      ensure_workstation_project!
+    end
+
     def ensure_workstation_project!
       project = Project.find_by(name: WORKSTATION_PROJECT_NAME)
 
       ActiveRecord::Base.transaction do
-        default_branch = CrdtBranch.default_branches.first
         if project.nil?
           owner = current_user || User.find_by(email: "saanskarastudios@gmail.com") || User.first
-          branch = CrdtBranch.find_by(name: "main") || default_branch
 
           project = Project.create!(
             name: WORKSTATION_PROJECT_NAME,
+            project_type: "beat",
             user: owner,
-            crdt_branch: branch,
             bpm: 128.0,
             time_signature_numerator: 4,
             time_signature_denominator: 4,
@@ -951,9 +1089,6 @@ class WorkstationController < ApplicationController
             workspace_mode: "daw",
             theme_name: "midnight"
           )
-        elsif project.crdt_branch_id.nil? && default_branch.present?
-          project.update_column(:crdt_branch_id, default_branch.id)
-          project.crdt_branch = default_branch
         end
 
         if project.user_id.nil? && project.project_collaborators.empty? && current_user.present?
@@ -988,86 +1123,20 @@ class WorkstationController < ApplicationController
           end
           project.update!(settings_jsonb: (project.settings_jsonb || {}).merge("seeded_defaults" => true))
         end
+
+        branches = CrdtBranch.default_branches_for(project)
+        if project.crdt_branch_id.nil? && branches.any?
+          main_branch = branches.find { |b| b.name.start_with?("main") } || branches.first
+          project.update_column(:crdt_branch_id, main_branch.id)
+          project.crdt_branch = main_branch
+        end
       end
 
       project
     end
 
     def build_workstation_track_hash(db_track, display_index, selected: false, sound_items_by_id: {})
-      routing = db_track.input_routing_jsonb || {}
-      kind = [ "audio", "midi", "bus" ].include?(db_track.track_type) ? db_track.track_type : "audio"
-      badge_map = { "audio" => "AUDIO", "midi" => "MIDI", "bus" => "BUS" }
-      formatted_num = routing["number"].presence || format("%02d", display_index)
-      nr_enabled = routing.key?("nr") ? ActiveModel::Type::Boolean.new.cast(routing["nr"]) : (kind == "audio")
-      pan_int = (db_track.pan.to_f * 50.0).round
-
-      raw_clips = routing["clips"] || []
-      clips = raw_clips.each_with_index.map do |clip, clip_idx|
-        item_id = (clip["sound_library_item_id"] || clip[:sound_library_item_id]).to_i
-        item_id = nil if item_id <= 0
-        resolved_url =
-          if item_id
-            sound_item = sound_items_by_id[item_id]
-            sound_item&.file&.attached? ? rails_blob_path(sound_item.file, disposition: "inline", only_path: true) : nil
-          else
-            sanitize_blob_path(clip["url"] || clip[:url])
-          end
-
-        {
-          id: (clip["id"] || clip[:id]).presence || "track_#{db_track.id}_clip_#{clip_idx + 1}",
-          title: (clip["title"] || clip[:title]).to_s,
-          kind: normalize_clip_kind(clip["kind"] || clip[:kind], fallback: kind),
-          start_bar: (clip["start_bar"] || clip[:start_bar] || 1.0).to_f.round(4),
-          length_bars: (clip["length_bars"] || clip[:length_bars] || 2.0).to_f.clamp(0.0625, 256.0).round(4),
-          source_offset_bars: (clip["source_offset_bars"] || clip[:source_offset_bars] || 0.0).to_f.clamp(0.0, 256.0).round(4),
-          natural_length_bars: positive_float_or_nil(clip["natural_length_bars"] || clip[:natural_length_bars]),
-          fade_in_bars: (clip["fade_in_bars"] || clip[:fade_in_bars] || 0.0).to_f.clamp(0.0, 64.0).round(4),
-          fade_out_bars: (clip["fade_out_bars"] || clip[:fade_out_bars] || 0.0).to_f.clamp(0.0, 64.0).round(4),
-          gain_db: (clip["gain_db"] || clip[:gain_db] || 0.0).to_f.clamp(-36.0, 12.0).round(2),
-          muted: ActiveModel::Type::Boolean.new.cast(clip["muted"] || clip[:muted]) || false,
-          loop_enabled: ActiveModel::Type::Boolean.new.cast(clip["loop_enabled"] || clip[:loop_enabled]) || false,
-          color: (clip["color"] || clip[:color] || "cyan").to_s,
-          sound_library_item_id: item_id,
-          url: resolved_url
-        }
-      end
-
-      raw_automation = routing["automation"]
-      automation =
-        if raw_automation.is_a?(Array) && raw_automation.any?
-          raw_automation.map do |pt|
-            {
-              bar: (pt["bar"] || pt[:bar] || 1.0).to_f.clamp(1.0, 256.0).round(4),
-              value: (pt["value"] || pt[:value] || 0.5).to_f.clamp(0.0, 1.0).round(4)
-            }
-          end
-        end
-
-      {
-        id: db_track.id,
-        uuid: db_track.uuid,
-        number: formatted_num,
-        name: db_track.name,
-        short_name: routing["short_name"].presence || db_track.name,
-        mixer_name: routing["mixer_name"].presence || db_track.name,
-        kind: kind,
-        badge: badge_map[kind],
-        gain_db: db_track.volume_db.to_f.round(1),
-        pan: pan_int,
-        muted: db_track.muted,
-        soloed: db_track.soloed,
-        armed: db_track.armed,
-        nr: nr_enabled,
-        selected: selected,
-        fx_active: (routing["fx_active"] || 1).to_i,
-        fx_total: (routing["fx_total"] || 4).to_i,
-        fx_chain: db_track.fx_chain_jsonb || [],
-        state_jsonb: db_track.state_jsonb || {},
-        mode_badge: nr_enabled ? "NR ON" : "DIRECT",
-        wave_style: routing["wave_style"].presence || (kind == "midi" ? "midiArp" : (kind == "bus" ? "drumBus" : "sub808")),
-        clips: clips,
-        automation: automation
-      }
+      self.class.build_track_hash(db_track, display_index, selected: selected, sound_items_by_id: sound_items_by_id)
     end
 
     def normalize_clip_kind(kind, fallback:)

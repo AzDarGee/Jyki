@@ -46,28 +46,36 @@
         scope: :crdt_branch,
         method: :post,
         data: { turbo: true, action: "turbo:submit-start->right-sidebar#attachCrdtMetadata turbo:submit-end->right-sidebar#resetBranchInput" },
-        class: "flex items-center gap-1.5" do |f| %>
+        class: "flex flex-col gap-1.5" do |f| %>
     <%= hidden_field_tag :project_uuid, project&.uuid %>
     <%= hidden_field_tag :client_node_id, "", data: { right_sidebar_target: "crdtNodeIdInput" } %>
-    <%= f.text_field :name,
-          required: true,
+    <div class="flex items-center gap-1.5">
+      <%= f.text_field :name,
+            required: true,
+            autocomplete: "off",
+            placeholder: "e.g. vocal-comp-v2",
+            aria: { label: "New CRDT branch name" },
+            data: { right_sidebar_target: "branchNameInput" },
+            class: "flex-1 min-w-0 bg-[#09090b] border border-[#242220] focus:border-[#6b4926] focus:outline-none rounded px-2.5 py-1.5 text-xs font-mono text-[#e5e2dc] placeholder-[#52504c]" %>
+      <button type="submit"
+              data-turbo-submits-with="Committing..."
+              class="px-3 py-1.5 rounded bg-[#d8b98a] hover:bg-[#e3c79c] text-[#0c0b0a] font-semibold text-xs whitespace-nowrap cursor-pointer transition shrink-0">
+        Commit Branch
+      </button>
+    </div>
+    <%= f.text_field :commit_message,
           autocomplete: "off",
-          placeholder: "e.g. vocal-comp-v2",
-          aria_label: "New CRDT branch name",
-          data: { right_sidebar_target: "branchNameInput" },
-          class: "flex-1 min-w-0 bg-[#09090b] border border-[#242220] focus:border-[#6b4926] focus:outline-none rounded px-2.5 py-1.5 text-xs font-mono text-[#e5e2dc] placeholder-[#52504c]" %>
-    <button type="submit"
-            data-turbo-submits-with="Committing..."
-            class="px-3 py-1.5 rounded bg-[#d8b98a] hover:bg-[#e3c79c] text-[#0c0b0a] font-semibold text-xs whitespace-nowrap cursor-pointer transition shrink-0">
-      Commit Branch
-    </button>
+          placeholder: "Snapshot note (optional, e.g. 142 BPM drop mix)",
+          aria: { label: "CRDT snapshot commit message" },
+          data: { right_sidebar_target: "branchMessageInput" },
+          class: "w-full bg-[#09090b] border border-[#1e1d1b] focus:border-[#6b4926] focus:outline-none rounded px-2.5 py-1 text-[10.5px] font-mono text-[#c4bfb6] placeholder-[#52504c]" %>
   <% end %>
 
   <div id="crdt_checkout_notice" class="hidden"></div>
 
   <%# Branch Snapshot Cards List (#crdt_branches_list) %>
   <div id="crdt_branches_list" class="space-y-2.5">
-    <%= render partial: "workstation/sidebar/branch_card", collection: crdt_branches, as: :branch %>
+    <%= render partial: "workstation/sidebar/branch_card", collection: crdt_branches, as: :branch, locals: { project: project } %>
   </div>
 </div>
 

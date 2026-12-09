@@ -1,0 +1,171 @@
+<%# Native Accessible <dialog> for Creating Custom Projects (Albums, Ringtones, Ads, Comedy, Beats, etc.) %>
+<%
+  default_type = "beat"
+  default_meta = Project::PROJECT_TYPES[default_type]
+  templates_json = Project::PROJECT_TYPES.transform_values do |meta|
+    {
+      label: meta[:label],
+      short_label: meta[:short_label],
+      icon: meta[:icon],
+      default_bpm: meta[:default_bpm],
+      time_signature: "#{meta[:time_signature_numerator]}/#{meta[:time_signature_denominator]}",
+      summary: meta[:summary],
+      tracks: meta[:starter_tracks].map { |t| t[:name] }
+    }
+  end.to_json
+%>
+<div id="jaku_new_project_modal_slot">
+  <% if user_signed_in? %>
+    <dialog id="jaku-new-project-modal"
+            data-workstation-target="newProjectModal"
+            data-templates="<%= templates_json %>"
+            data-action="click->workstation#handleNewProjectModalBackdrop"
+            aria-labelledby="jaku-new-project-modal-title"
+            class="jaku-studio-modal m-auto p-0 rounded-xl bg-[#0d0d0f] border border-[#3a3530] text-[#e5e2dc] shadow-2xl w-[540px] max-w-[94vw] backdrop:bg-black/70 backdrop:backdrop-blur-[2px]">
+      <%= form_with url: workstation_projects_path,
+                    scope: :project,
+                    method: :post,
+                    data: { turbo_frame: "_top" },
+                    class: "flex flex-col select-none" do |f| %>
+        <div class="px-5 py-3.5 border-b border-[#1f1d1b] flex items-center justify-between bg-[#0a0a0c]">
+          <div>
+            <h3 id="jaku-new-project-modal-title" class="flex items-center gap-2 text-sm font-semibold text-[#f4f4f0] tracking-tight">
+              <span class="text-[#f5a623]">✦</span>
+              <span>Create New Studio Project</span>
+            </h3>
+            <p class="text-[11px] font-mono text-[#8e8a83] mt-0.5">
+              Choose a format template (Album, Beat, Ringtone, Ad, Comedy, Song, Score, Podcast, or Custom)
+            </p>
+          </div>
+          <button type="button"
+                  data-action="click->workstation#closeNewProjectModal"
+                  aria-label="Close New Project Modal"
+                  class="w-7 h-7 rounded border border-[#262320] bg-[#141416] text-[#8e8a83] hover:text-[#f4f4f0] flex items-center justify-center cursor-pointer transition-colors text-xs">
+            ✕
+          </button>
+        </div>
+
+        <div class="p-5 flex flex-col gap-4 max-h-[75vh] overflow-y-auto">
+          <%# 1. Category / Format Template Cards %>
+          <div>
+            <span class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase mb-2">
+              PROJECT CATEGORY &amp; TEMPLATE
+            </span>
+            <%= f.hidden_field :project_type, value: default_type, data: { workstation_target: "newProjectTypeInput" } %>
+            <div class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Project Category">
+              <% Project::PROJECT_TYPES.each do |key, meta| %>
+                <% selected = (key == default_type) %>
+                <button type="button"
+                        role="radio"
+                        aria-checked="<%= selected ? 'true' : 'false' %>"
+                        data-project-type="<%= key %>"
+                        data-workstation-target="projectTypeOption"
+                        data-action="click->workstation#selectProjectTemplate"
+                        class="text-left p-2.5 rounded-lg border transition-all cursor-pointer flex flex-col gap-1 <%= selected ? 'bg-[#211811] border-[#d97706] shadow-[0_0_0_1px_rgba(217,119,6,0.25)]' : 'bg-[#121215] border-[#242220] hover:border-[#4a3a2b]' %>">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="text-sm leading-none"><%= meta[:icon] %></span>
+                    <span class="font-mono text-[9px] text-[#8e8a83]"><%= meta[:default_bpm].to_i %> BPM</span>
+                  </div>
+                  <div class="text-[11px] font-semibold text-[#f4f4f0] leading-tight"><%= meta[:label] %></div>
+                  <div class="text-[9.5px] text-[#8e8a83] leading-snug line-clamp-2"><%= meta[:summary] %></div>
+                </button>
+              <% end %>
+            </div>
+          </div>
+
+          <%# 2. Project Name %>
+          <div>
+            <label for="new_project_name_input" class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase mb-1.5">
+              PROJECT NAME
+            </label>
+            <%= f.text_field :name,
+                  id: "new_project_name_input",
+                  required: true,
+                  maxlength: 120,
+                  autocomplete: "off",
+                  placeholder: "e.g. Midnight 808 Beat, Summer 30s Ad, Stand-Up Special...",
+                  data: { workstation_target: "newProjectNameInput" },
+                  class: "w-full px-3 py-2 rounded-md bg-[#09090b] border border-[#242220] focus:border-[#d97706] focus:outline-none text-xs text-[#f4f4f0] placeholder-[#52504c]" %>
+          </div>
+
+          <%# 3. Tempo (BPM) & Time Signature %>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label for="new_project_bpm_input" class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase mb-1.5">
+                TEMPO (BPM)
+              </label>
+              <%= f.number_field :bpm,
+                    id: "new_project_bpm_input",
+                    value: default_meta[:default_bpm].to_i,
+                    min: 40,
+                    max: 240,
+                    step: 0.5,
+                    required: true,
+                    data: { workstation_target: "newProjectBpmInput" },
+                    class: "w-full px-3 py-2 rounded-md bg-[#09090b] border border-[#242220] focus:border-[#d97706] focus:outline-none text-xs font-mono text-[#f4f4f0]" %>
+            </div>
+
+            <div>
+              <label for="new_project_ts_select" class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase mb-1.5">
+                TIME SIGNATURE
+              </label>
+              <%= f.hidden_field :time_signature_numerator, value: 4, data: { workstation_target: "newProjectTsNumInput" } %>
+              <%= f.hidden_field :time_signature_denominator, value: 4, data: { workstation_target: "newProjectTsDenInput" } %>
+              <select id="new_project_ts_select"
+                      data-workstation-target="newProjectTsSelect"
+                      data-action="change->workstation#updateNewProjectTimeSignature"
+                      class="w-full px-3 py-2 rounded-md bg-[#09090b] border border-[#242220] focus:border-[#d97706] focus:outline-none text-xs font-mono text-[#f4f4f0] cursor-pointer">
+                <option value="4/4" selected>4/4 (Standard)</option>
+                <option value="3/4">3/4 (Waltz)</option>
+                <option value="6/8">6/8 (Compound)</option>
+                <option value="5/4">5/4 (Odd Meter)</option>
+                <option value="7/8">7/8 (Rupak / Odd)</option>
+              </select>
+            </div>
+          </div>
+
+          <%# 4. Optional Description / Creative Brief %>
+          <div>
+            <label for="new_project_description_input" class="block text-[10px] font-mono tracking-wider text-[#8e8a83] uppercase mb-1.5">
+              DESCRIPTION / SESSION BRIEF (OPTIONAL)
+            </label>
+            <%= f.text_field :description,
+                  id: "new_project_description_input",
+                  maxlength: 500,
+                  autocomplete: "off",
+                  placeholder: "Notes on vibe, target duration, client cue, or album tracklist...",
+                  class: "w-full px-3 py-2 rounded-md bg-[#09090b] border border-[#242220] focus:border-[#d97706] focus:outline-none text-xs text-[#e5e2dc] placeholder-[#52504c]" %>
+          </div>
+
+          <%# 5. Starter Tracks Preview & Checkbox %>
+          <div class="p-3 rounded-lg bg-[#121215] border border-[#242220] space-y-2">
+            <label class="flex items-center gap-2 text-xs text-[#e5e2dc] cursor-pointer">
+              <%= f.check_box :seed_starter_tracks, { checked: true, class: "accent-[#f59e0b] cursor-pointer" }, "1", "0" %>
+              <span class="font-medium">Seed starter tracks &amp; markers for this template</span>
+            </label>
+            <div class="flex flex-wrap gap-1.5" data-workstation-target="newProjectTracksPreview">
+              <% default_meta[:starter_tracks].each do |tr| %>
+                <span class="px-2 py-0.5 rounded bg-[#181716] border border-[#2b2825] font-mono text-[9.5px] text-[#a39e96]">
+                  <%= tr[:name] %>
+                </span>
+              <% end %>
+            </div>
+          </div>
+        </div>
+
+        <div class="px-5 py-3.5 border-t border-[#1f1d1b] bg-[#0a0a0c] flex items-center justify-end gap-2">
+          <button type="button"
+                  data-action="click->workstation#closeNewProjectModal"
+                  class="h-8 px-3.5 rounded-md bg-[#161514] hover:bg-[#1e1c1a] border border-[#2b2825] text-[#a1a1aa] hover:text-[#f4f4f0] font-mono text-xs cursor-pointer transition-colors">
+            Cancel
+          </button>
+          <button type="submit"
+                  data-turbo-submits-with="Creating..."
+                  class="h-8 px-4 rounded-md bg-[#d8b98a] hover:bg-[#e3c79c] text-[#0c0b0a] font-semibold text-xs shadow cursor-pointer transition-colors">
+            Create &amp; Open Project
+          </button>
+        </div>
+      <% end %>
+    </dialog>
+  <% end %>
+</div>

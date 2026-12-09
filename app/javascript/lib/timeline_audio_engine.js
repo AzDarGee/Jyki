@@ -60,6 +60,11 @@ export class TimelineAudioEngine {
     return Math.pow(10, clamped / 20)
   }
 
+  registerAudioAsset(url, asset) {
+    if (!url || !asset) return
+    this.audioAssetCache.set(url, Promise.resolve(asset))
+  }
+
   async loadAudioAsset(url) {
     if (!url) return null
     if (this.audioAssetCache.has(url)) return this.audioAssetCache.get(url)

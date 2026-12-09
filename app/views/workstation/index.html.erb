@@ -64,7 +64,11 @@
       data: shell_data do %>
 
   <%# ZONE A: Top Global Header Bar %>
-  <%= render "workstation/top_bar", ui_state: ui_state %>
+  <%= render "workstation/top_bar",
+        ui_state: ui_state,
+        project: @project,
+        user_projects: @user_projects,
+        user_project_track_counts: @user_project_track_counts %>
 
   <%# ZONE B: Master Meter / Global Spectrogram Strip %>
   <%= render "workstation/master_meter", transport: @transport, ui_state: ui_state %>
@@ -76,7 +80,7 @@
   <div id="jaku_stage_body" class="flex-1 flex overflow-hidden relative" data-zone="center-workstation">
 
     <%# CREATE WORKSPACE (Active by default) %>
-    <div class="<%= initial_mode == 'dj' ? 'hidden' : 'flex' %> flex-1 overflow-hidden" data-workstation-target="createWorkspace">
+    <div id="jyki_create_workspace" class="<%= initial_mode == 'dj' ? 'hidden' : 'flex' %> flex-1 overflow-hidden" data-workstation-target="createWorkspace">
 
       <%# Column 1: Left Sound Browser %>
       <%= render "workstation/sound_browser",
@@ -141,6 +145,11 @@
                     class="px-3.5 py-2 rounded-lg bg-[#2a1f15] hover:bg-[#3a2b1d] border border-[#8a5a2b] text-xs font-semibold text-[#f5b971] transition cursor-pointer">
               Open Studio Auth &amp; ACL
             </button>
+            <button type="button"
+                    data-action="click->workstation#openNewProjectModal"
+                    class="px-3.5 py-2 rounded-lg bg-[#d8b98a] hover:bg-[#e3c79c] text-xs font-semibold text-[#0c0b0a] transition cursor-pointer">
+              + Create My Own Project
+            </button>
           </div>
         </div>
       </div>
@@ -149,6 +158,12 @@
 
   <%# ZONE E: Bottom Mixer Console & Smooth Gain Automation Drawer %>
   <%= render "workstation/mixer_console", tracks: @tracks, inserts: @inserts, ui_state: ui_state %>
+
+  <%# Hidden Turbo Stream CRDT Branch Hydration Carrier %>
+  <div id="crdt_branch_hydration_carrier" class="hidden"></div>
+
+  <%# New Project Template Modal (<dialog>) %>
+  <%= render "workstation/new_project_modal" %>
 
   <%# Right-Side Slide-Over "Studio Auth" Drawer & Backdrop %>
   <%= render "shared/studio_auth_drawer", current_producer: current_user, project: @project %>

@@ -51,88 +51,161 @@ class RightSidebarController < ApplicationController
     end
   end
 
-  # POST /right_sidebar/branches — Commit new CRDT branch snapshot via Turbo Stream + StudioSyncChannel
+  # POST /right_sidebar/branches — Commit new lossless CRDT branch snapshot via Turbo Stream + StudioSyncChannel
   def commit_branch
     project = resolve_active_project
     return unless authorize_project_access!(project, write: true)
 
-    branch_params = params.expect(crdt_branch: [ :name ])
+    branch_params = params.expect(crdt_branch: [ :name, :commit_message ])
     clean_name = branch_params[:name].to_s.strip
-    slug = clean_name.parameterize.presence || "snapshot"
-    delta_hash = "AQt/#{Base64.strict_encode64("yjs:#{slug}:#{Time.current.to_i}")[0, 22]}=="
-
-    @branch = CrdtBranch.new(
-      name: clean_name,
-      delta_vector: delta_hash,
-      committed_at_label: "#{Time.current.utc.strftime('%H:%M')} UTC"
-    )
-
-    saved = @branch.save
-    if saved && project
-      project.update_column(:crdt_branch_id, @branch.id)
-      StudioSyncChannel.broadcast_branch_switched(
-        project,
-        @branch,
-        origin_node_id: extract_client_node_id,
-        actor: current_user&.username.presence || "producer",
-        hlc: extract_incoming_hlc
-      )
+    commit_message = branch_params[:commit_message].to_s.strip.presence
+    if clean_name.blank? || project.nil?
+      return respond_to do |format|
+        format.turbo_stream { head :unprocessable_content }
+        format.json { render json: { ok: false, error: "Branch name is required." }, status: :unprocessable_content }
+        format.html { redirect_to root_path }
+      end
     end
+
+    origin_node = extract_client_node_id
+    actor = current_user&.username.presence || "producer"
+    incoming_hlc = extract_incoming_hlc(origin_node)
+
+    @branch = CrdtSyncEngine.commit_branch!(
+      project,
+      name: clean_name,
+      commit_message: commit_message,
+      author: actor,
+      hlc: incoming_hlc
+    )
+    branches = CrdtBranch.for_project(project).includes(:parent_branch).to_a
+
+    StudioSyncChannel.broadcast_branch_switched(
+      project,
+      @branch,
+      origin_node_id: origin_node,
+      actor: actor,
+      hlc: incoming_hlc,
+      action_kind: "commit"
+    )
 
     respond_to do |format|
       format.turbo_stream do
-        if saved
-          render turbo_stream: [
-            turbo_stream.prepend(
-              "crdt_branches_list",
-              partial: "workstation/sidebar/branch_card",
-              locals: { branch: @branch }
-            ),
-            turbo_stream.update(
-              "top_bar_crdt_status_label",
-              "CRDT · #{@branch.name.truncate(18)}"
-            )
-          ]
-        else
-          head :unprocessable_content
-        end
+        render turbo_stream: [
+          turbo_stream.update(
+            "crdt_branches_list",
+            partial: "workstation/sidebar/branch_card",
+            collection: branches,
+            as: :branch,
+            locals: { project: project }
+          ),
+          turbo_stream.update(
+            "top_bar_crdt_status_label",
+            "CRDT · #{@branch.name.truncate(18)}"
+          ),
+          turbo_stream.replace(
+            "crdt_checkout_notice",
+            html: "<div id=\"crdt_checkout_notice\" class=\"px-2.5 py-1.5 rounded bg-[#0d2822] border border-[#115e59] text-[10px] font-mono text-[#2dd4bf]\">✔ Committed v#{@branch.version_number} snapshot: #{ERB::Util.html_escape(@branch.name)}</div>".html_safe
+          )
+        ]
       end
+      format.json { render json: { ok: true, branch: CrdtSyncEngine.serialize_branch(@branch, active_branch_id: project.crdt_branch_id) }, status: :created }
+      format.html { redirect_to root_path }
+    end
+  rescue ActiveRecord::RecordInvalid, ArgumentError => e
+    respond_to do |format|
+      format.turbo_stream { head :unprocessable_content }
+      format.json { render json: { ok: false, error: e.message }, status: :unprocessable_content }
       format.html { redirect_to root_path }
     end
   end
 
-  # POST /right_sidebar/branches/:id/checkout — Checkout / Merge CRDT delta vector onto DAW timeline
+  # POST /right_sidebar/branches/:id/checkout — Checkout (restore) or Merge CRDT snapshot onto the current project
   def checkout_branch
     project = resolve_active_project
     return unless authorize_project_access!(project, write: true)
 
     @branch = CrdtBranch.find_by(id: params[:id])
-    branch_label = @branch ? @branch.name : "main (master-bus-locked)"
-
-    if @branch && project
-      project.update_column(:crdt_branch_id, @branch.id)
-      StudioSyncChannel.broadcast_branch_switched(
-        project,
-        @branch,
-        origin_node_id: extract_client_node_id,
-        actor: current_user&.username.presence || "producer",
-        hlc: extract_incoming_hlc
-      )
+    if @branch.nil? || project.nil? || (@branch.project_id.present? && @branch.project_id != project.id)
+      return respond_to do |format|
+        format.turbo_stream { head :not_found }
+        format.json { render json: { ok: false, error: "Branch snapshot not found for this project." }, status: :not_found }
+        format.html { redirect_to root_path }
+      end
     end
+
+    mode = params[:mode].to_s.downcase == "merge" ? "merge" : "checkout"
+    origin_node = extract_client_node_id
+    actor = current_user&.username.presence || "producer"
+    incoming_hlc = extract_incoming_hlc(origin_node)
+
+    checkout_res = CrdtSyncEngine.checkout_branch!(
+      project,
+      @branch,
+      actor: actor,
+      origin_node_id: origin_node,
+      hlc: incoming_hlc,
+      mode: mode
+    )
+
+    project.reload
+    hydration = WorkstationController.build_hydration_payload(project, user: current_user)
+    broadcast_hydration = WorkstationController.build_hydration_payload(project, user: nil)
+    branches = CrdtBranch.for_project(project).includes(:parent_branch).to_a
+
+    StudioSyncChannel.broadcast_branch_switched(
+      project,
+      project.crdt_branch || @branch,
+      origin_node_id: origin_node,
+      actor: actor,
+      hlc: checkout_res[:hlc],
+      action_kind: mode,
+      project_state: broadcast_hydration
+    )
+
+    branch_label = (project.crdt_branch || @branch).name
+    action_verb = mode == "merge" ? "Merged" : "Checked out"
+    notice_text = "✔ #{action_verb} #{@branch.name} (v#{@branch.version_number}) · #{hydration[:bpm]} BPM · #{hydration[:tracks].size} tracks"
+    collapsed_headers = ActiveModel::Type::Boolean.new.cast(params[:collapsed])
 
     respond_to do |format|
       format.turbo_stream do
         render turbo_stream: [
+          turbo_stream.update(
+            "track_headers_list",
+            partial: "workstation/track_header_row",
+            collection: hydration[:tracks],
+            as: :track,
+            locals: { collapsed: collapsed_headers }
+          ),
+          turbo_stream.update(
+            "mixer_channels_list",
+            partial: "workstation/mixer_channel_card",
+            collection: hydration[:tracks],
+            as: :track
+          ),
+          turbo_stream.update(
+            "crdt_branches_list",
+            partial: "workstation/sidebar/branch_card",
+            collection: branches,
+            as: :branch,
+            locals: { project: project }
+          ),
           turbo_stream.update(
             "top_bar_crdt_status_label",
             "CRDT · #{branch_label.truncate(20)}"
           ),
           turbo_stream.replace(
             "crdt_checkout_notice",
-            html: "<div id=\"crdt_checkout_notice\" class=\"px-2.5 py-1.5 rounded bg-[#0d2822] border border-[#115e59] text-[10px] font-mono text-[#2dd4bf]\">✔ Applied delta snapshot: #{ERB::Util.html_escape(branch_label)}</div>".html_safe
+            html: "<div id=\"crdt_checkout_notice\" class=\"px-2.5 py-1.5 rounded bg-[#0d2822] border border-[#115e59] text-[10px] font-mono text-[#2dd4bf]\">#{ERB::Util.html_escape(notice_text)}</div>".html_safe
+          ),
+          turbo_stream.replace(
+            "crdt_branch_hydration_carrier",
+            html: "<div id=\"crdt_branch_hydration_carrier\" class=\"hidden\" data-workstation-target=\"branchHydrationPayload\" data-hydration-nonce=\"#{SecureRandom.hex(4)}\" data-payload=\"#{ERB::Util.html_escape(hydration.to_json)}\"></div>".html_safe
           )
         ]
       end
+      format.json { render json: { ok: true, mode: mode, result: checkout_res, project_state: hydration } }
       format.html { redirect_to root_path }
     end
   end
@@ -214,6 +287,10 @@ class RightSidebarController < ApplicationController
       end
       if params[:project_id].present?
         found = Project.find_by(id: params[:project_id])
+        return found if found
+      end
+      if session[:active_workstation_project_uuid].present?
+        found = Project.find_by(uuid: session[:active_workstation_project_uuid])
         return found if found
       end
 

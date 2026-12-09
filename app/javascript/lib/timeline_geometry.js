@@ -480,11 +480,19 @@ export function hitTestTimeline(x, y, state) {
     selectedClipIds = new Set(),
     hoveredMarkerId = null,
     selectedMarkerId = null,
-    clipSelection = null
+    clipSelection = null,
+    playheadBar = null
   } = state
 
-  // 1. Ruler Interactions: Loop Brace handles -> Markers -> Ruler Scrub
+  // 1. Ruler Interactions: Playhead Handle -> Loop Brace handles -> Markers -> Ruler Click (Edit Cursor)
   if (y <= rulerHeight) {
+    if (typeof playheadBar === "number" && Number.isFinite(playheadBar)) {
+      const phX = barToX(playheadBar, zoom, scrollX)
+      if (y <= 18 && Math.abs(x - phX) <= 9) {
+        return { kind: "playhead-handle" }
+      }
+    }
+
     const loopX1 = barToX(loopStartBar, zoom, scrollX)
     const loopX2 = barToX(loopEndBar, zoom, scrollX)
 

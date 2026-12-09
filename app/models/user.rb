@@ -59,6 +59,10 @@ class User < ApplicationRecord
   has_many :projects, dependent: :nullify, inverse_of: :user
   has_many :sound_library_items, dependent: :destroy, inverse_of: :user
 
+  def accessible_projects
+    Project.accessible_by(self)
+  end
+
   devise :database_authenticatable, :registerable,
          :recoverable, :rememberable, :validatable,
          :confirmable, :lockable, :timeoutable, :trackable,

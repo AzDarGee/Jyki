@@ -19,8 +19,9 @@ export default class extends Controller {
     "songView", "ideasView",
     "soundBrowser", "librarySearch", "libraryTabButton", "libraryList", "libraryCard",
     "soundUploadForm", "soundUploadInput", "soundEmptyState",
-    "playButton", "stopButton", "recordButton",
+    "playButton", "stopButton", "recordButton", "recordingStatusBadge", "recordingStatusLabel",
     "bpmDisplay", "bpmInput", "bpmEditButton", "positionDisplay", "timecodeDisplay", "timeSignatureButton",
+    "editCursorDisplay", "editCursorButton",
     "sampleRateButton", "sampleRateLabel", "bitDepthButton", "bitDepthLabel",
     "lowLatencyButton", "lowLatencyLabel", "crdtBadge", "crdtLabel",
     "exportButton", "exportLabel",
@@ -35,7 +36,10 @@ export default class extends Controller {
     "timelineCanvas", "timelineScroller", "playheadLine", "hudRendererLabel", "hudWasmStatus",
     "aiLabPanel", "aiRailButton", "aiModeButton", "aiPromptInput", "aiRunButton", "aiRunLabel", "aiResponseBox",
     "micStatusLabel", "micTranscribeButton", "micButtonLabel",
-    "mixerDrawer",
+    "mixerDrawer", "rightSidebar", "branchHydrationPayload",
+    "projectSwitcher", "projectMenuButton", "projectMenuDropdown", "activeProjectName", "newProjectButton",
+    "newProjectModal", "newProjectTypeInput", "projectTypeOption", "newProjectNameInput",
+    "newProjectBpmInput", "newProjectTsSelect", "newProjectTsNumInput", "newProjectTsDenInput", "newProjectTracksPreview",
     "masterMeterCanvas", "meterModeButton", "meterBarL", "meterBarR", "lufsReadout",
     "masterAudioSyncButton", "masterAudioSyncLabel", "masterBusSourceButton"
   ]
@@ -61,6 +65,24 @@ export default class extends Controller {
     masterAudioSync: { type: Boolean, default: true },
     masterMeterMode: { type: String, default: "wave" },
     uiState: { type: Object, default: {} }
+  }
+
+  rightSidebarTargetConnected() {
+    const controllers = (this.element.dataset.controller || "").split(/\s+/).filter(Boolean)
+    if (!controllers.includes("right-sidebar")) {
+      this.element.dataset.controller = [...controllers, "right-sidebar"].join(" ")
+    }
+  }
+
+  branchHydrationPayloadTargetConnected(el) {
+    const raw = el?.dataset?.payload
+    if (!raw) return
+    try {
+      const parsed = JSON.parse(raw)
+      this.applyHydratedBranchPayload(parsed)
+    } catch (_e) {
+      // Ignore malformed payload
+    }
   }
 
   connect() {
@@ -107,6 +129,9 @@ export default class extends Controller {
     this.boundRemoteCrdtTelemetry = (e) => this.onRemoteCrdtTelemetry(e.detail)
     this.boundTimelineRemoteConfig = (e) => this.onTimelineRemoteConfig(e.detail)
     this.boundTimelineTick = this.onTimelineTick.bind(this)
+    this.boundTimelineCursor = this.onTimelineCursor.bind(this)
+    this.boundTimelineRecordingState = this.onTimelineRecordingState.bind(this)
+    this.boundHydrateBranch = (e) => this.applyHydratedBranchPayload(e.detail)
     this.boundRendererStatus = this.onRendererStatus.bind(this)
     this.boundTimelineScrolled = this.onTimelineScrolled.bind(this)
     this.boundTimelineZoomChanged = this.onTimelineZoomChanged.bind(this)
@@ -121,6 +146,9 @@ export default class extends Controller {
     this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
     this.element.addEventListener("daw-timeline:remote-config-updated", this.boundTimelineRemoteConfig)
     this.element.addEventListener("daw-timeline:tick", this.boundTimelineTick)
+    this.element.addEventListener("daw-timeline:cursor", this.boundTimelineCursor)
+    this.element.addEventListener("daw-timeline:recording-state", this.boundTimelineRecordingState)
+    this.element.addEventListener("workstation:hydrate-branch", this.boundHydrateBranch)
     this.element.addEventListener("daw-timeline:renderer-changed", this.boundRendererStatus)
     this.element.addEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.addEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
@@ -155,6 +183,9 @@ export default class extends Controller {
     this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
     this.element.removeEventListener("daw-timeline:remote-config-updated", this.boundTimelineRemoteConfig)
     this.element.removeEventListener("daw-timeline:tick", this.boundTimelineTick)
+    this.element.removeEventListener("daw-timeline:cursor", this.boundTimelineCursor)
+    this.element.removeEventListener("daw-timeline:recording-state", this.boundTimelineRecordingState)
+    this.element.removeEventListener("workstation:hydrate-branch", this.boundHydrateBranch)
     this.element.removeEventListener("daw-timeline:renderer-changed", this.boundRendererStatus)
     this.element.removeEventListener("daw-timeline:scrolled", this.boundTimelineScrolled)
     this.element.removeEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
@@ -687,6 +718,11 @@ export default class extends Controller {
   }
 
   toggleRecord(_event, { remote = false } = {}) {
+    if (!remote && this.hasTimelineCanvasTarget) {
+      this.masterBus?.ensureContext()
+      this.dispatchTimelineCommand("toggle-record")
+      return
+    }
     this.recordingValue = !this.recordingValue
     if (this.recordingValue && !this.playingValue) {
       this.playingValue = true
@@ -701,6 +737,190 @@ export default class extends Controller {
         transport: { playing: this.playingValue, recording: this.recordingValue }
       })
     }
+  }
+
+  onTimelineCursor(event) {
+    const { barBeat } = event.detail || {}
+    if (barBeat && this.hasEditCursorDisplayTarget) {
+      this.editCursorDisplayTarget.textContent = barBeat
+    }
+  }
+
+  jumpPlayheadToCursor() {
+    this.dispatchTimelineCommand("jump-playhead-to-cursor")
+  }
+
+  onTimelineRecordingState(event) {
+    const { recording, startTransport, inputSource } = event.detail || {}
+    this.recordingValue = Boolean(recording)
+    if (this.recordingValue && startTransport && !this.playingValue) {
+      this.playingValue = true
+      if (this.hasTimelineCanvasTarget) {
+        this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = "true"
+      }
+      if (this.hasDjWorkspaceTarget && this.masterAudioSyncValue) {
+        this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = "true"
+      }
+      this.masterBus?.broadcastTransport(true, { origin: "workstation" })
+    }
+    if (this.hasRecordingStatusBadgeTarget) {
+      this.recordingStatusBadgeTarget.classList.toggle("hidden", !this.recordingValue)
+      this.recordingStatusBadgeTarget.classList.toggle("flex", this.recordingValue)
+    }
+    if (this.hasRecordingStatusLabelTarget && inputSource) {
+      this.recordingStatusLabelTarget.textContent = inputSource === "mic" ? "REC · MIC" : "REC · LIVE"
+    }
+    this.syncTransportUi()
+    this.emitCrdtTelemetry({
+      immediate: true,
+      transport: { playing: this.playingValue, recording: this.recordingValue }
+    })
+  }
+
+  applyHydratedBranchPayload(payload) {
+    if (!payload || typeof payload !== "object") return
+
+    if (Number(payload.bpm) > 0) {
+      this.setBpmValue(Number(payload.bpm), { remote: true })
+    }
+    if (payload.time_signature_numerator && payload.time_signature_denominator && this.hasTimeSignatureButtonTarget) {
+      this.timeSignatureButtonTarget.textContent = `${payload.time_signature_numerator}/${payload.time_signature_denominator}`
+    }
+    if (Number(payload.sample_rate) > 0 && this.hasSampleRateLabelTarget) {
+      const khz = (Number(payload.sample_rate) / 1000).toFixed(1)
+      this.sampleRateLabelTarget.textContent = `${khz} kHz`
+    }
+    if (Array.isArray(payload.tracks) && this.hasTrackCountTarget) {
+      this.trackCountTarget.textContent = String(payload.tracks.length)
+    }
+    if (payload.studio_note && typeof payload.studio_note === "object") {
+      const noteInput = this.element.querySelector("[data-right-sidebar-target='noteContentInput']")
+      if (noteInput && typeof payload.studio_note.content === "string") {
+        noteInput.value = payload.studio_note.content
+      }
+      const tuningSelect = this.element.querySelector("[data-right-sidebar-target='noteTuningSelect']")
+      if (tuningSelect && payload.studio_note.tuning_hz) {
+        tuningSelect.value = payload.studio_note.tuning_hz
+      }
+    }
+    this.dispatchTimelineCommand("hydrate-project", payload)
+  }
+
+  // --- PROJECT SWITCHER & NEW PROJECT TEMPLATE MODAL ---
+
+  toggleProjectMenu(event) {
+    event?.stopPropagation?.()
+    if (!this.hasProjectMenuDropdownTarget) return
+    const isHidden = this.projectMenuDropdownTarget.classList.contains("hidden")
+    if (isHidden) this.openProjectMenu()
+    else this.closeProjectMenu()
+  }
+
+  openProjectMenu() {
+    if (!this.hasProjectMenuDropdownTarget) return
+    this.projectMenuDropdownTarget.classList.remove("hidden")
+    requestAnimationFrame(() => {
+      this.projectMenuDropdownTarget.classList.remove("opacity-0", "scale-95", "-translate-y-1")
+      this.projectMenuDropdownTarget.classList.add("opacity-100", "scale-100", "translate-y-0")
+    })
+    if (this.hasProjectMenuButtonTarget) {
+      this.projectMenuButtonTarget.setAttribute("aria-expanded", "true")
+    }
+  }
+
+  closeProjectMenu() {
+    if (!this.hasProjectMenuDropdownTarget) return
+    this.projectMenuDropdownTarget.classList.add("hidden", "opacity-0", "scale-95", "-translate-y-1")
+    this.projectMenuDropdownTarget.classList.remove("opacity-100", "scale-100", "translate-y-0")
+    if (this.hasProjectMenuButtonTarget) {
+      this.projectMenuButtonTarget.setAttribute("aria-expanded", "false")
+    }
+  }
+
+  openNewProjectModal(event) {
+    event?.stopPropagation?.()
+    this.closeProjectMenu()
+    if (!this.hasNewProjectModalTarget) return
+    const modal = this.newProjectModalTarget
+    if (!modal.open) {
+      if (typeof modal.showModal === "function") modal.showModal()
+      else modal.setAttribute("open", "")
+    }
+    requestAnimationFrame(() => {
+      if (this.hasNewProjectNameInputTarget) {
+        this.newProjectNameInputTarget.focus()
+        this.newProjectNameInputTarget.select()
+      }
+    })
+  }
+
+  closeNewProjectModal() {
+    if (!this.hasNewProjectModalTarget) return
+    const modal = this.newProjectModalTarget
+    if (modal.open) {
+      if (typeof modal.close === "function") modal.close()
+      else modal.removeAttribute("open")
+    }
+  }
+
+  handleNewProjectModalBackdrop(event) {
+    if (event.target === this.newProjectModalTarget) {
+      this.closeNewProjectModal()
+    }
+  }
+
+  selectProjectTemplate(event) {
+    const type = event.currentTarget.dataset.projectType
+    if (!type) return
+
+    if (this.hasNewProjectTypeInputTarget) {
+      this.newProjectTypeInputTarget.value = type
+    }
+
+    this.projectTypeOptionTargets.forEach((btn) => {
+      const selected = btn.dataset.projectType === type
+      btn.setAttribute("aria-checked", selected ? "true" : "false")
+      btn.className = `text-left p-2.5 rounded-lg border transition-all cursor-pointer flex flex-col gap-1 ${
+        selected
+          ? "bg-[#211811] border-[#d97706] shadow-[0_0_0_1px_rgba(217,119,6,0.25)]"
+          : "bg-[#121215] border-[#242220] hover:border-[#4a3a2b]"
+      }`
+    })
+
+    let templates = {}
+    try {
+      templates = JSON.parse(this.newProjectModalTarget?.dataset?.templates || "{}")
+    } catch (_e) {
+      templates = {}
+    }
+    const meta = templates[type]
+    if (!meta) return
+
+    if (this.hasNewProjectBpmInputTarget && meta.default_bpm) {
+      this.newProjectBpmInputTarget.value = String(Math.round(Number(meta.default_bpm)))
+    }
+    if (this.hasNewProjectTsSelectTarget && meta.time_signature) {
+      this.newProjectTsSelectTarget.value = meta.time_signature
+      this.applyNewProjectTimeSignature(meta.time_signature)
+    }
+    if (this.hasNewProjectTracksPreviewTarget && Array.isArray(meta.tracks)) {
+      this.newProjectTracksPreviewTarget.innerHTML = meta.tracks.map((name) => {
+        const safe = String(name).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        return `<span class="px-2 py-0.5 rounded bg-[#181716] border border-[#2b2825] font-mono text-[9.5px] text-[#a39e96]">${safe}</span>`
+      }).join("")
+    }
+  }
+
+  updateNewProjectTimeSignature(event) {
+    this.applyNewProjectTimeSignature(event.currentTarget.value)
+  }
+
+  applyNewProjectTimeSignature(sig) {
+    const [ numStr, denStr ] = String(sig || "4/4").split("/")
+    const num = Math.max(2, Math.min(12, parseInt(numStr, 10) || 4))
+    const den = [ 2, 4, 8, 16 ].includes(parseInt(denStr, 10)) ? parseInt(denStr, 10) : 4
+    if (this.hasNewProjectTsNumInputTarget) this.newProjectTsNumInputTarget.value = String(num)
+    if (this.hasNewProjectTsDenInputTarget) this.newProjectTsDenInputTarget.value = String(den)
   }
 
   syncTransportUi() {
@@ -1498,14 +1718,26 @@ export default class extends Controller {
   }
 
   onDocumentClick(event) {
-    if (!this.hasTrackCreatorBodyTarget || this.trackCreatorBodyTarget.dataset.collapsed === "true") return
-    if (this.hasTrackCreatorBoxTarget && this.trackCreatorBoxTarget.contains(event.target)) return
-    this.closeTrackCreator()
+    if (this.hasTrackCreatorBodyTarget && this.trackCreatorBodyTarget.dataset.collapsed !== "true") {
+      if (!this.hasTrackCreatorBoxTarget || !this.trackCreatorBoxTarget.contains(event.target)) {
+        this.closeTrackCreator()
+      }
+    }
+    if (this.hasProjectMenuDropdownTarget && !this.projectMenuDropdownTarget.classList.contains("hidden")) {
+      if (!this.hasProjectSwitcherTarget || !this.projectSwitcherTarget.contains(event.target)) {
+        this.closeProjectMenu()
+      }
+    }
   }
 
   onDocumentKeydown(event) {
-    if (event.key === "Escape" && this.hasTrackCreatorBodyTarget && this.trackCreatorBodyTarget.dataset.collapsed === "false") {
-      this.closeTrackCreator()
+    if (event.key === "Escape") {
+      if (this.hasTrackCreatorBodyTarget && this.trackCreatorBodyTarget.dataset.collapsed === "false") {
+        this.closeTrackCreator()
+      }
+      if (this.hasProjectMenuDropdownTarget && !this.projectMenuDropdownTarget.classList.contains("hidden")) {
+        this.closeProjectMenu()
+      }
     }
   }
 

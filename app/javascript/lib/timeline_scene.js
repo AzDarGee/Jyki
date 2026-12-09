@@ -247,7 +247,10 @@ export function buildTimelineScene(scene, state, theme) {
     razorPreview = null,
     animPhase = 0,
     tooltip = null,
-    activeTool = "select"
+    activeTool = "select",
+    playheadBar = 1.0,
+    editCursorBar = 1.0,
+    activeRecording = null
   } = state
 
   const cStage = parseCssColor(theme.stageBg, [ 0.047, 0.043, 0.039, 1 ])
@@ -288,15 +291,27 @@ export function buildTimelineScene(scene, state, theme) {
       (selectedTrackId !== null && Number(track.id) === Number(selectedTrackId))
     const isDropTrack = dropPreview && dropPreview.trackIndex === idx
 
-    // Subtle alternating lane shading + active/multi-selected track tint
-    const laneColor = isDropTrack
-      ? withAlpha(cTeal, theme.isLight ? 0.14 : 0.11)
-      : isSelectedTrack
-        ? withAlpha(cAmber, theme.isLight ? 0.10 : 0.065)
-        : (idx % 2 === 1 ? cLaneTint : withAlpha(cLaneTint, cLaneTint[3] * 0.45))
+    const isArmedTrack = Boolean(track.armed)
+    const isRecordingTrack = Boolean(
+      activeRecording &&
+      Array.isArray(activeRecording.trackIds) &&
+      activeRecording.trackIds.includes(Number(track.id))
+    )
+    const cCrimson = [ 0.937, 0.267, 0.267, 1.0 ]
+
+    // Subtle alternating lane shading + active/multi-selected/recording track tint
+    const laneColor = isRecordingTrack
+      ? withAlpha(cCrimson, theme.isLight ? 0.10 : 0.085)
+      : isDropTrack
+        ? withAlpha(cTeal, theme.isLight ? 0.14 : 0.11)
+        : isSelectedTrack
+          ? withAlpha(cAmber, theme.isLight ? 0.10 : 0.065)
+          : (idx % 2 === 1 ? cLaneTint : withAlpha(cLaneTint, cLaneTint[3] * 0.45))
 
     scene.pushRect(0, visTop, width, visH, laneColor)
-    if (isSelectedTrack && selectedTrackIds instanceof Set && selectedTrackIds.size > 1) {
+    if (isArmedTrack) {
+      scene.pushRect(0, visTop, 3, visH, withAlpha(cCrimson, isRecordingTrack ? 0.98 : 0.65))
+    } else if (isSelectedTrack && selectedTrackIds instanceof Set && selectedTrackIds.size > 1) {
       scene.pushRect(0, visTop, 2.5, visH, withAlpha(cAmber, 0.85))
     }
 
@@ -429,6 +444,27 @@ export function buildTimelineScene(scene, state, theme) {
         cObsidian
       })
     }
+
+    // Live Recording Clip Overlay (crimson growing waveform on every armed track)
+    if (
+      activeRecording &&
+      Array.isArray(activeRecording.trackIds) &&
+      activeRecording.trackIds.includes(Number(track.id))
+    ) {
+      emitLiveRecordingClip(scene, {
+        activeRecording,
+        laneTop,
+        laneHeight,
+        rulerHeight,
+        width,
+        height,
+        zoom,
+        scrollX,
+        ppb,
+        beatsPerBar,
+        cObsidian
+      })
+    }
   }
 
   // 6. Drop Ghost Preview (exact sample landing spot during drag-over!)
@@ -510,6 +546,29 @@ export function buildTimelineScene(scene, state, theme) {
     cObsidian
   })
 
+  // 9B. Separate Edit / Click Cursor (crisp teal hairline + ruler-edge chevron, independent from golden Playhead!)
+  if (typeof editCursorBar === "number" && Number.isFinite(editCursorBar)) {
+    const ecx = barToX(editCursorBar, zoom, scrollX)
+    if (ecx >= -4 && ecx <= width + 4) {
+      const ix = Math.floor(ecx)
+      const isSeparated = Math.abs(editCursorBar - (Number(playheadBar) || 1.0)) > 0.008
+      const lineAlpha = isSeparated ? 0.92 : 0.45
+      scene.pushRect(ix, rulerHeight, 1.5, Math.max(0, height - rulerHeight), withAlpha(cTeal, lineAlpha))
+      // Crisp teal inverted triangle cap anchored at bottom of ruler
+      scene.pushTriangle(ecx - 4.5, rulerHeight - 6, ecx + 4.5, rulerHeight - 6, ecx, rulerHeight + 1, withAlpha(cTeal, isSeparated ? 0.98 : 0.6))
+      if (isSeparated) {
+        const curLabel = formatBarBeat(editCursorBar, beatsPerBar)
+        const bw = curLabel.length * 5.8 + 10
+        const bx = Math.max(2, Math.min(width - bw - 2, ecx + 4))
+        scene.pushRect(bx, rulerHeight + 2, bw, 13, withAlpha(cObsidian, 0.9), 2)
+        scene.pushStrokeRect(bx, rulerHeight + 2, bw, 13, withAlpha(cTeal, 0.8), 1)
+        scene.pushText(curLabel, bx + 5, rulerHeight + 8.5, theme.accentTeal, {
+          font: "700 8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+        })
+      }
+    }
+  }
+
   // 10. Live Remote Collaborator Presence Cursors & Ghost Clip Previews (WebGPU/WebGL2/Canvas2D)
   const remotePeers = state.remotePeers
   if (remotePeers && remotePeers.size > 0) {
@@ -560,6 +619,83 @@ export function buildTimelineScene(scene, state, theme) {
     scene.pushText(tooltip.text, tx + 7, ty + th / 2, theme.textPrimary, {
       font: "600 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
     })
+  }
+}
+
+function emitLiveRecordingClip(scene, ctx) {
+  const {
+    activeRecording, laneTop, laneHeight, rulerHeight, width, height,
+    zoom, scrollX, ppb, beatsPerBar, cObsidian
+  } = ctx
+
+  const startBar = Number(activeRecording.startBar) || 1.0
+  const endBar = Math.max(startBar + 0.06, Number(activeRecording.endBar) || startBar + 0.06)
+  const x = barToX(startBar, zoom, scrollX)
+  const rawW = Math.max(14, (endBar - startBar) * ppb)
+  if (x + rawW < -2 || x > width + 2) return
+
+  const y = laneTop + 3
+  const h = laneHeight - 6
+  const visTop = Math.max(rulerHeight, y)
+  const visBottom = Math.min(height, y + h)
+  if (visBottom <= visTop) return
+
+  const visX = Math.max(0, x)
+  const visRight = Math.min(width, x + rawW)
+  const visW = visRight - visX
+  if (visW <= 0) return
+
+  const headerH = 15
+  const cRedBody = [ 0.55, 0.08, 0.1, 0.58 ]
+  const cRedHdr = [ 0.72, 0.11, 0.14, 0.82 ]
+  const cRedBorder = [ 0.97, 0.34, 0.34, 0.98 ]
+  const cRedWave = [ 0.99, 0.65, 0.65, 0.95 ]
+
+  scene.pushRect(visX, visTop, visW, visBottom - visTop, cRedBody, 2)
+  const hdrTop = Math.max(rulerHeight, y)
+  const hdrBot = Math.min(visBottom, y + headerH)
+  if (hdrBot > hdrTop) {
+    scene.pushRect(visX, hdrTop, visW, hdrBot - hdrTop, cRedHdr)
+  }
+  scene.pushStrokeRect(visX, visTop, visW, visBottom - visTop, cRedBorder, 1.5)
+
+  if (y + headerH / 2 > rulerHeight + 4 && rawW > 24) {
+    const srcTag = activeRecording.inputSource === "mic" ? "MIC" : "INT"
+    const label = `● REC [${srcTag}] ${formatBarBeat(startBar, beatsPerBar)} → ${formatBarBeat(endBar, beatsPerBar)}`
+    scene.pushText(label, x + 5, y + headerH / 2 + 0.5, "#fff1f2", {
+      font: "700 9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+      clipRect: { x: Math.max(0, x + 2), y: Math.max(rulerHeight, y), w: Math.max(0, visRight - Math.max(0, x + 2) - 2), h: headerH }
+    })
+  }
+
+  const contentTop = y + headerH + 2
+  const contentBottom = y + h - 2
+  const visContentTop = Math.max(rulerHeight, contentTop)
+  const visContentBottom = Math.min(height, contentBottom)
+  const contentH = contentBottom - contentTop
+
+  if (visContentBottom > visContentTop + 2 && contentH > 4) {
+    const midY = contentTop + contentH / 2
+    const peaks = activeRecording.livePeaks || []
+    const step = 2.5
+    const startDx = Math.max(2, Math.floor((visX - x) / step) * step)
+    const endDx = Math.min(rawW - 2, visRight - x)
+
+    if (midY >= visContentTop && midY <= visContentBottom) {
+      scene.pushRect(visX + 1, Math.floor(midY), Math.max(0, visW - 2), 1, withAlpha(cObsidian, 0.35))
+    }
+
+    for (let dx = startDx; dx < endDx; dx += step) {
+      const ratio = rawW > 0 ? Math.min(0.999, Math.max(0, dx / rawW)) : 0
+      const idx = peaks.length > 0 ? Math.floor(ratio * peaks.length) : 0
+      const ampNorm = peaks.length > 0 ? Math.max(0.06, peaks[idx] || 0.08) : 0.15
+      const amp = Math.min(contentH * 0.46, ampNorm * (contentH * 0.45))
+      const barTop = Math.max(visContentTop, midY - amp)
+      const barBot = Math.min(visContentBottom, midY + amp)
+      if (barBot > barTop) {
+        scene.pushRect(x + dx, barTop, 1.5, Math.max(1, barBot - barTop), cRedWave)
+      }
+    }
   }
 }
 

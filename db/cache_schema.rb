@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_191617) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_033141) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -106,7 +106,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_191617) do
     t.string "committed_at_label", default: "17:12 UTC", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "project_id"
+    t.bigint "parent_branch_id"
+    t.jsonb "snapshot_jsonb", default: {}, null: false
+    t.string "commit_message"
+    t.string "author_name", default: "producer", null: false
+    t.integer "version_number", default: 1, null: false
+    t.string "hlc_watermark"
     t.index ["name"], name: "index_crdt_branches_on_name"
+    t.index ["parent_branch_id"], name: "index_crdt_branches_on_parent_branch_id"
+    t.index ["project_id", "created_at"], name: "index_crdt_branches_on_project_id_and_created_at"
+    t.index ["project_id", "name"], name: "index_crdt_branches_on_project_id_and_name"
+    t.index ["project_id"], name: "index_crdt_branches_on_project_id"
   end
 
   create_table "midi_clips", force: :cascade do |t|
@@ -163,8 +174,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_191617) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "project_type", default: "beat", null: false
+    t.text "description"
     t.index ["crdt_branch_id"], name: "index_projects_on_crdt_branch_id"
+    t.index ["project_type"], name: "index_projects_on_project_type"
     t.index ["slug"], name: "index_projects_on_slug"
+    t.index ["user_id", "updated_at"], name: "index_projects_on_user_id_and_updated_at"
     t.index ["user_id"], name: "index_projects_on_user_id"
     t.index ["uuid"], name: "index_projects_on_uuid", unique: true
     t.check_constraint "bpm > 0::numeric", name: "check_projects_bpm_positive"
@@ -483,6 +498,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_191617) do
   add_foreign_key "automation_lanes", "projects", on_delete: :cascade
   add_foreign_key "automation_lanes", "track_clips", on_delete: :cascade
   add_foreign_key "automation_lanes", "tracks", on_delete: :cascade
+  add_foreign_key "crdt_branches", "crdt_branches", column: "parent_branch_id", on_delete: :nullify
+  add_foreign_key "crdt_branches", "projects", on_delete: :cascade
   add_foreign_key "midi_clips", "projects", on_delete: :cascade
   add_foreign_key "projects", "crdt_branches", on_delete: :nullify
   add_foreign_key "projects", "users", on_delete: :nullify

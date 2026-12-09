@@ -26,6 +26,11 @@ Rails.application.routes.draw do
 
   namespace :workstation do
     resources :sound_library_items, only: [ :create, :destroy ]
+    resources :projects, only: [ :index, :create, :update, :destroy ] do
+      member do
+        post :switch
+      end
+    end
   end
 
   # Studio Auth RBAC, Identity & Project Collaborator ACL Turbo Stream endpoints

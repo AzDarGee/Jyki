@@ -3,17 +3,11 @@
          data-zone="transport"
          aria-label="Primary Transport and Audio Engine Controls">
   <%# 1. Left: Sub-Navigation inside Create (Bookshelf Icon + Ideas | Song) — Hidden in DJ Mode %>
-  <div class="flex items-center gap-2 transition-opacity"
+  <div id="jyki_create_sub_nav"
+       class="flex items-center gap-2 transition-opacity"
        data-workstation-target="createSubNav">
     <% if user_signed_in? %>
-      <button id="jyki_sound_browser_toggle"
-              type="button"
-              data-action="click->workstation#toggleSoundBrowser"
-              title="Toggle Sound Libraries & Plugins Rack"
-              aria-label="Toggle Sound Libraries Browser"
-              class="w-7 h-7 rounded bg-[#161514] border border-[#3a2c1e] text-[#f59e0b] hover:border-[#d97706] flex items-center justify-center text-xs font-mono cursor-pointer transition-colors">
-        |||╲
-      </button>
+      <%= render "workstation/sound_browser_toggle" %>
     <% end %>
 
     <div class="flex items-center bg-[#0c0b0a] p-0.5 rounded border border-[#262320]"
@@ -63,10 +57,15 @@
               data-action="click->workstation#toggleRecord"
               data-workstation-target="recordButton"
               aria-label="Record Enable"
-              title="Master Record Arm"
+              title="Record Armed Track(s) onto Timeline (Shift+R)"
               class="w-7 h-7 rounded bg-[#1b1111] border border-[#dc2626]/60 hover:border-[#ef4444] text-[#ef4444] flex items-center justify-center text-xs cursor-pointer transition-all shadow-[0_0_8px_rgba(220,38,38,0.25)]">
         ⦿
       </button>
+      <span data-workstation-target="recordingStatusBadge"
+            class="hidden px-2 h-6 rounded bg-[#2a0f12] border border-[#ef4444]/70 text-[#fca5a5] font-mono text-[10px] font-semibold flex items-center gap-1 animate-pulse">
+        <span class="w-1.5 h-1.5 rounded-full bg-[#ef4444]"></span>
+        <span data-workstation-target="recordingStatusLabel">REC</span>
+      </span>
     </div>
 
     <%# Monospace Status Pill: BPM 128 | 4/4 | POS 1.1 · 00:00.00 | 48.0 kHz ⌄ / 24-bit ⌄ %>
@@ -102,11 +101,20 @@
               title="Click to cycle time signature (4/4, 3/4, 6/8, 5/4, 7/8)"
               class="text-[#e5e2dc] hover:text-[#f59e0b] font-semibold cursor-pointer"><%= transport[:time_signature] || "4/4" %></button>
       <span class="text-[#262320]">|</span>
-      <div class="flex items-center gap-1.5">
-        <span class="text-[#8e8a83]">POS</span>
+      <div class="flex items-center gap-1.5" title="Playback Playhead Position">
+        <span class="text-[#f59e0b]">POS</span>
         <span data-workstation-target="positionDisplay" class="text-[#f4f4f0] font-semibold min-w-[28px]"><%= transport[:position] %></span>
         <span data-workstation-target="timecodeDisplay" class="text-[#8e8a83] text-[10px] min-w-[52px]">00:00.00</span>
       </div>
+      <span class="text-[#262320]">|</span>
+      <button type="button"
+              data-action="click->workstation#jumpPlayheadToCursor"
+              data-workstation-target="editCursorButton"
+              title="Edit / Click Cursor Position (separate from Playhead) — Click to jump Playhead here"
+              class="flex items-center gap-1 text-[#2dd4bf] hover:text-[#5eead4] cursor-pointer transition-colors">
+        <span class="text-[10px] opacity-80">CUR</span>
+        <span data-workstation-target="editCursorDisplay" class="font-semibold min-w-[24px]"><%= transport[:position] %></span>
+      </button>
       <span class="text-[#262320]">|</span>
       <button type="button"
               data-action="click->workstation#cycleSampleRate"

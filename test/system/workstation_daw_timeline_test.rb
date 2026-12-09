@@ -37,6 +37,7 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
 
   teardown do
     Project.where(name: WorkstationController::WORKSTATION_PROJECT_NAME).destroy_all
+    Project.where(user_id: @user.id).destroy_all if @user
     @user&.destroy
   end
 
@@ -85,7 +86,8 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_includes [ "webgpu", "webgl2", "canvas2d" ], gpu_active
     assert_match(/WEBGPU/, find("[data-workstation-target='hudRendererLabel']").text)
 
-    # 2. Click anywhere on the timeline across ALL 3 rendering modes (WebGPU, WebGL2, Canvas2D) -> exact cursor placement!
+    # 2. Click anywhere on the timeline across ALL 3 rendering modes (WebGPU, WebGL2, Canvas2D) ->
+    #    Edit Cursor moves to the exact clicked bar while Playhead stays completely separate!
     canvas_rect = page.evaluate_script("(() => { const r = document.getElementById('jaku-daw-timeline-canvas').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()")
     [
       [ "webgpu", 170, 62 ],   # inside a clip body (~bar 3.50)
@@ -102,14 +104,14 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
         window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
       JS
       expected_bar = 1.0 + offset_x / 68.0
-      actual_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
-      assert_in_delta expected_bar, actual_bar, 0.03, "Clicking (#{offset_x}, #{offset_y}) in #{renderer_mode} should place cursor at bar #{expected_bar}"
-      playhead_left = page.evaluate_script("parseFloat(document.querySelector('[data-workstation-target=\"playheadLine\"]').style.left)")
-      assert_in_delta offset_x, playhead_left, 1.5, "Playhead DOM bar should align to exact click X in #{renderer_mode}"
+      actual_edit_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.editCursorBar)")
+      assert_in_delta expected_bar, actual_edit_bar, 0.03, "Clicking (#{offset_x}, #{offset_y}) in #{renderer_mode} should place edit cursor at bar #{expected_bar}"
+      actual_playhead_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+      assert_in_delta 1.0, actual_playhead_bar, 0.01, "Clicking timeline should keep Playhead separate at bar 1.0 in #{renderer_mode}"
     end
     find("[data-renderer='webgpu']").click
 
-    # Ruler drag still scrubs cursor smoothly
+    # Ruler drag scrubs Edit Cursor smoothly; Shift+Click on ruler scrubs Playhead explicitly
     scrub_x = canvas_rect["left"] + 230 # ~bar 4.38 at 68 px/bar
     scrub_y = canvas_rect["top"] + 16   # inside top ruler
     page.execute_script(<<~JS, scrub_x, scrub_y)
@@ -119,10 +121,11 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
       window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0] + 45, clientY: arguments[1] + 50 }));
     JS
 
-    playhead_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
-    assert_operator playhead_bar, :>, 4.5, "Cursor should scrub freely past bar 4.5 (got #{playhead_bar})"
-    assert_operator playhead_bar, :<, 5.5, "Cursor should land around bar 5.04 (got #{playhead_bar})"
-    assert_not_equal "1.1", find("[data-workstation-target='positionDisplay']").text
+    edit_cursor_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.editCursorBar)")
+    assert_operator edit_cursor_bar, :>, 4.5, "Edit cursor should scrub freely past bar 4.5 (got #{edit_cursor_bar})"
+    assert_operator edit_cursor_bar, :<, 5.5, "Edit cursor should land around bar 5.04 (got #{edit_cursor_bar})"
+    assert_not_equal "1.1", find("[data-workstation-target='editCursorDisplay']").text
+    assert_in_delta 1.0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)"), 0.01
 
     # Dragging on empty lane draws marquee and selects clips without needing Shift
     marquee_start_x = canvas_rect["left"] + 505 # right of Track 1 clips
@@ -139,14 +142,14 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_operator selected_count, :>=, 2, "Dragging on timeline should marquee-select clips (got #{selected_count})"
     assert_selector "#jaku-daw-clip-inspector", visible: true
 
-    # Clear selection by clicking empty spot (also moves cursor there!)
+    # Clear selection by clicking empty spot (moves Edit Cursor there without disturbing Playhead!)
     page.execute_script(<<~JS, canvas_rect["left"] + 503, canvas_rect["top"] + 28 + 34)
       const c = document.getElementById("jaku-daw-timeline-canvas");
       c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
       window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
     JS
     assert_equal 0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.selectedClipCount)")
-    assert_in_delta 1.0 + 503.0 / 68.0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)"), 0.04
+    assert_in_delta 1.0 + 503.0 / 68.0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.editCursorBar)"), 0.04
 
     # 3. Drag and drop uploaded WAV sample from Sound Browser ("My Samples") onto Track 2 at exact cursor drop position
     find("[data-library-tab='my_samples']").click
@@ -214,7 +217,7 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
       c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
       window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
     JS
-    cursor_bar_before_insert = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+    cursor_bar_before_insert = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.editCursorBar)")
     assert_in_delta 4.0, cursor_bar_before_insert, 0.08
 
     find("#sound_library_item_#{@midi_item.id} button[data-action*='insertLibraryItemAtCursor']").click
@@ -571,6 +574,143 @@ class WorkstationDawTimelineTest < ApplicationSystemTestCase
     assert_operator inside_range_count, :>=, 2, "Drag starting within a clip across multiple tracks should set overlapped clipSelection ranges for all involved clips (got #{inside_range_count})"
     assert_in_delta 1.5, inside_start, 0.2, "Inside-clip multi-select range start should match bar 1.5 (got #{inside_start})"
     assert_in_delta 4.0, inside_end, 0.2, "Inside-clip multi-select range end should match bar 4.0 (got #{inside_end})"
+  end
+
+  test "separates playhead from click cursor with zero jitter, records armed track onto timeline, checks out CRDT branches, and creates custom projects" do
+    sign_in @user
+    visit workstation_url
+    assert_selector "#jaku-daw-timeline-canvas[data-instance-count]"
+
+    canvas_rect = page.evaluate_script("(() => { const r = document.getElementById('jaku-daw-timeline-canvas').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()")
+
+    # --- 1. Separate Playhead vs Edit Cursor with ZERO jitter during live playback ---
+    find("[data-workstation-target='playButton']").click
+    sleep 0.25
+    ph_before = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+    assert_operator ph_before, :>, 1.05, "Playhead should be advancing during playback (got #{ph_before})"
+
+    # Click far ahead at bar 7.0 on the ruler and bar 5.0 on a track lane while playing
+    [ [ 408, 16 ], [ 272, 110 ] ].each do |offset_x, offset_y|
+      pre_ph = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+      page.execute_script(<<~JS, canvas_rect["left"] + offset_x, canvas_rect["top"] + offset_y)
+        const c = document.getElementById("jaku-daw-timeline-canvas");
+        c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+        window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+      JS
+      sleep 0.12
+      post_ph = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)")
+      edit_bar = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.editCursorBar)")
+      assert_in_delta 1.0 + offset_x / 68.0, edit_bar, 0.05, "Edit cursor should land where clicked"
+      assert_operator post_ph, :>=, pre_ph, "Playhead must continue smoothly forward without jitter (pre=#{pre_ph}, post=#{post_ph})"
+      assert_operator (post_ph - pre_ph), :<, 1.0, "Playhead must NOT jump to clicked bar #{edit_bar} (pre=#{pre_ph}, post=#{post_ph})"
+    end
+
+    # Pause & test explicit Jump Playhead to Edit Cursor via CUR transport button
+    find("[data-workstation-target='playButton']").click
+    find("[data-workstation-target='editCursorButton']").click
+    assert_in_delta 5.0, page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.playheadBar)"), 0.08
+    find("[data-workstation-target='stopButton']").click
+
+    # --- 2. Arm a Track & Record a Sample directly onto the Timeline ---
+    # Place edit cursor at bar 3.0 before recording
+    page.execute_script(<<~JS, canvas_rect["left"] + 136, canvas_rect["top"] + 16)
+      const c = document.getElementById("jaku-daw-timeline-canvas");
+      c.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX: arguments[0], clientY: arguments[1] }));
+    JS
+
+    # Arm Track 2 via its R button (Track 1 is armed by default; disarm Track 1 and arm Track 2!)
+    track_rows = all("[data-mixer-target='trackHeaderRow']")
+    track1_r = track_rows[0].find("button[data-flag='armed']")
+    track2_r = track_rows[1].find("button[data-flag='armed']")
+    track1_r.click if track1_r["aria-pressed"] == "true"
+    track2_r.click if track2_r["aria-pressed"] != "true"
+    assert_equal "true", track2_r["aria-pressed"]
+
+    clips_before_rec = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipCount)")
+    find("[data-workstation-target='recordButton']").click
+    assert_selector "#jaku-daw-timeline-canvas[data-recording='true']"
+    assert_selector "[data-workstation-target='recordingStatusBadge']", visible: true
+    sleep 0.45
+
+    # Stop recording -> creates a real playable WAV clip on Track 2 and uploads to Active Storage
+    find("[data-workstation-target='recordButton']").click
+    assert_selector "#jaku-daw-timeline-canvas[data-recording='false']"
+    assert_selector "#jaku-daw-timeline-canvas[data-last-recorded-clip-id]"
+    assert_selector "#jaku-daw-timeline-canvas[data-last-recorded-item-id]"
+    clips_after_rec = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.clipCount)")
+    assert_equal clips_before_rec + 1, clips_after_rec, "Recording armed track should add a new audio clip directly to the timeline"
+    assert_text(/REC TAKE 1/)
+
+    # Stop transport
+    find("[data-workstation-target='stopButton']").click
+
+    # --- 3. Real CRDT Version History & Branching applied to the Current Project ---
+    find("[data-right-sidebar-target='railButton'][data-tool='branches']").click
+    assert_selector "#crdt_branches_list"
+
+    # Commit v1 baseline branch with current BPM (128) & tracks
+    initial_tracks = page.evaluate_script("Number(document.getElementById('jaku-daw-timeline-canvas').dataset.trackCount)")
+    find("[data-right-sidebar-target='branchNameInput']").set("v1-studio-baseline")
+    find("[data-right-sidebar-target='branchMessageInput']").set("Baseline 128 BPM with recorded take")
+    click_button "Commit Branch"
+    assert_selector "#crdt_branches_list", text: "v1-studio-baseline"
+
+    # Mutate current project: change BPM to 156 and add a new MIDI track
+    find("[data-workstation-target='bpmEditButton']").click
+    bpm_in = find("[data-workstation-target='bpmInput']")
+    bpm_in.set("156")
+    bpm_in.send_keys(:enter)
+    assert_equal "156", find("[data-workstation-target='bpmDisplay']").text
+
+    find("[data-workstation-target='trackCreatorToggleBtn']").click
+    find("#jaku-add-empty-track-body button[data-track-kind='midi']").click
+    assert_selector "#jaku-daw-timeline-canvas[data-track-count='#{initial_tracks + 1}']"
+
+    # Commit v2 branch
+    find("[data-right-sidebar-target='branchNameInput']").set("v2-fast-156-pass")
+    click_button "Commit Branch"
+    assert_selector "#crdt_branches_list", text: "v2-fast-156-pass"
+
+    # Checkout v1-studio-baseline -> MUST actually restore BPM=128 and original track count on the live DAW!
+    v1_card = find("#crdt_branches_list [data-branch-id]", text: "v1-studio-baseline")
+    within(v1_card) do
+      click_button "Merge / Checkout Delta"
+    end
+    assert_selector "#crdt_checkout_notice", text: /Checked out v1-studio-baseline/
+    assert_equal "128", find("[data-workstation-target='bpmDisplay']").text
+    assert_selector "#jaku-daw-timeline-canvas[data-track-count='#{initial_tracks}']"
+
+    # --- 4. Create Your Own Projects (Albums, Ringtones, Ads, Comedy, Beats, etc.) ---
+    find("[data-workstation-target='newProjectButton']").click
+    assert_selector "dialog#jaku-new-project-modal[open]"
+
+    # Select Comedy / Sketch template -> BPM auto-updates to 100
+    find("dialog#jaku-new-project-modal button[data-project-type='comedy']").click
+    assert_equal "100", find("#new_project_bpm_input").value
+
+    fill_in "new_project_name_input", with: "Late Night Standup Set"
+    fill_in "new_project_description_input", with: "Live club set with mic & rimshots"
+    within("dialog#jaku-new-project-modal") do
+      click_button "Create & Open Project"
+    end
+
+    # Workstation opens the brand-new Comedy project with its starter tracks & header badge
+    assert_selector "[data-workstation-target='activeProjectName']", text: "Late Night Standup Set"
+    assert_selector "#jyki_project_switcher", text: "COMEDY"
+    assert_equal "100", find("[data-workstation-target='bpmDisplay']").text
+    assert_selector "#jaku-daw-timeline-canvas[data-track-count='4']"
+
+    # Open Project Switcher menu and verify both projects are listed
+    find("[data-workstation-target='projectMenuButton']").click
+    assert_selector "#jyki_project_menu_dropdown", visible: true
+    assert_selector "#jyki_project_menu_dropdown", text: "Late Night Standup Set"
+    assert_selector "#jyki_project_menu_dropdown", text: "Jaku Workstation Session"
+
+    logs = page.driver.browser.logs.get(:browser).select do |entry|
+      entry.level == "SEVERE" && !entry.message.include?("jyki_master_meter.wasm")
+    end
+    assert_empty logs, "Expected zero severe browser console errors, got: #{logs.map(&:message).join('; ')}"
   end
 
   private

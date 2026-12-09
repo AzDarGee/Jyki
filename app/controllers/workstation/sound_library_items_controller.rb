@@ -71,6 +71,11 @@ module Workstation
       def extract_uploaded_files
         return [] if params[:sound_library_item].blank?
 
+        raw_item = params[:sound_library_item]
+        if raw_item.respond_to?(:[]) && raw_item[:file].present?
+          return [ raw_item[:file] ].reject(&:blank?)
+        end
+
         permitted = params.expect(sound_library_item: [ files: [] ])
         Array(permitted[:files]).reject(&:blank?)
       end
@@ -83,6 +88,28 @@ module Workstation
           end
 
         respond_to do |format|
+          format.json do
+            render json: {
+              status: created_items.any? ? "ok" : "error",
+              total_count: total_count,
+              notice: notice_message,
+              errors: errors,
+              items: created_items.map do |item|
+                {
+                  id: item.id,
+                  title: item.title,
+                  kind: item.kind,
+                  subtitle: item.subtitle_label,
+                  url: item.file.attached? ? rails_blob_path(item.file, disposition: "inline", only_path: true) : nil,
+                  card_html: render_to_string(
+                    partial: "workstation/sound_library_item_card",
+                    formats: [ :html ],
+                    locals: { item: item, visible: true }
+                  )
+                }
+              end
+            }, status: status
+          end
           format.turbo_stream do
             streams = []
 

@@ -153,27 +153,41 @@ class StudioSyncChannel < ApplicationCable::Channel
     payload = data.to_h.with_indifferent_access
     branch_name = payload[:branch_name].to_s.strip.presence || "snapshot-#{Time.current.utc.strftime('%H%M%S')}"
     hlc = payload[:hlc].presence || CrdtSyncEngine.generate_hlc(node_id: peer_metadata[:node_id])
-    short_hlc = hlc.to_s.split("-").first(2).join("-")
-    encoded = Base64.strict_encode64("branch:#{branch_name}:#{short_hlc}")[0, 22]
 
-    branch = CrdtBranch.find_or_initialize_by(name: branch_name)
-    branch.delta_vector = "AQt/#{encoded}=="
-    branch.committed_at_label = "#{Time.current.utc.strftime('%H:%M:%S')} UTC"
-    branch.save!
+    existing = @project.crdt_branches.find_by(name: branch_name)
+    project_state = nil
+    action_kind = "commit"
 
-    @project.update_column(:crdt_branch_id, branch.id)
-    @project.crdt_branch = branch
-
-    ActionCable.server.broadcast(
-      @stream_name,
-      {
-        type: "branch_switched",
-        origin_node_id: peer_metadata[:node_id],
+    if existing
+      CrdtSyncEngine.checkout_branch!(
+        @project,
+        existing,
         actor: peer_metadata[:username],
+        origin_node_id: peer_metadata[:node_id],
         hlc: hlc,
-        branch: CrdtSyncEngine.serialize_branch(branch),
-        branches: CrdtBranch.order(:id).map { |b| CrdtSyncEngine.serialize_branch(b) }
-      }
+        mode: payload[:mode].presence || "checkout"
+      )
+      branch = existing
+      action_kind = payload[:mode].to_s == "merge" ? "merge" : "checkout"
+      project_state = WorkstationController.build_hydration_payload(@project.reload, user: nil)
+    else
+      branch = CrdtSyncEngine.commit_branch!(
+        @project,
+        name: branch_name,
+        commit_message: payload[:commit_message],
+        author: peer_metadata[:username],
+        hlc: hlc
+      )
+    end
+
+    self.class.broadcast_branch_switched(
+      @project,
+      branch,
+      origin_node_id: peer_metadata[:node_id],
+      actor: peer_metadata[:username],
+      hlc: hlc,
+      action_kind: action_kind,
+      project_state: project_state
     )
   end
 
@@ -209,18 +223,21 @@ class StudioSyncChannel < ApplicationCable::Channel
       )
     end
 
-    def broadcast_branch_switched(project, branch, origin_node_id: "rest_api", actor: "studio", hlc: nil)
+    def broadcast_branch_switched(project, branch, origin_node_id: "rest_api", actor: "studio", hlc: nil, action_kind: "checkout", project_state: nil)
       return if project.nil? || branch.nil?
 
+      scoped_branches = CrdtBranch.for_project(project).includes(:parent_branch).to_a
       ActionCable.server.broadcast(
         stream_name_for(project),
         {
           type: "branch_switched",
+          action_kind: action_kind,
           origin_node_id: origin_node_id,
           actor: actor,
           hlc: hlc || CrdtSyncEngine.generate_hlc(node_id: origin_node_id),
-          branch: CrdtSyncEngine.serialize_branch(branch),
-          branches: CrdtBranch.order(:id).map { |b| CrdtSyncEngine.serialize_branch(b) }
+          branch: CrdtSyncEngine.serialize_branch(branch, active_branch_id: project.crdt_branch_id),
+          branches: scoped_branches.map { |b| CrdtSyncEngine.serialize_branch(b, active_branch_id: project.crdt_branch_id) },
+          project_state: project_state
         }
       )
     end

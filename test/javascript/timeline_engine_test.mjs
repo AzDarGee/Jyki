@@ -19,6 +19,7 @@ register("data:text/javascript," + encodeURIComponent(loaderCode))
 const geom = await import("lib/timeline_geometry")
 const sceneMod = await import("lib/timeline_scene")
 const renderMod = await import("lib/timeline_renderers")
+const recorderMod = await import("lib/timeline_recorder")
 
 test("coordinate transforms barToX / xToBar respect zoom and horizontal scrollX", () => {
   assert.equal(geom.pixelsPerBar(100), 68)
@@ -530,4 +531,78 @@ test("hitTestTimeline and buildTimelineScene support multi-clip overlapped clipS
   sceneMod.buildTimelineScene(scene, state, theme)
   const durationBadges = scene.texts.filter((t) => t.text === "2.50b")
   assert.equal(durationBadges.length, 2, "Both selected clips should render their exact 2.50b overlapped range badge")
+})
+
+test("hitTestTimeline detects golden playhead handle vs independent ruler click and buildTimelineScene renders separate editCursorBar and live activeRecording waveform", () => {
+  const state = {
+    rulerHeight: 28,
+    laneHeight: 68,
+    zoom: 100,
+    scrollX: 0,
+    scrollY: 0,
+    tracks: [
+      { id: 1, name: "01. Armed Mic", kind: "audio", armed: true, clips: [], automation: [] }
+    ],
+    autoLanes: false,
+    playheadBar: 3.0 // x = (3.0 - 1.0) * 68 = 136
+  }
+
+  assert.equal(geom.hitTestTimeline(136, 8, state).kind, "playhead-handle")
+  assert.equal(geom.hitTestTimeline(340, 16, state).kind, "ruler")
+
+  const scene = new sceneMod.TimelineScene(1024)
+  const theme = sceneMod.resolveThemeTokens(null)
+  sceneMod.buildTimelineScene(
+    scene,
+    {
+      width: 800,
+      height: 220,
+      zoom: 100,
+      scrollX: 0,
+      scrollY: 0,
+      beatsPerBar: 4,
+      totalBars: 16,
+      tracks: state.tracks,
+      playheadBar: 2.5,
+      editCursorBar: 6.0,
+      activeRecording: {
+        startBar: 1.5,
+        endBar: 3.25,
+        trackIds: [ 1 ],
+        livePeaks: [ 0.2, 0.55, 0.85, 0.4, 0.72 ],
+        inputSource: "mic"
+      }
+    },
+    theme
+  )
+
+  assert.ok(scene.texts.some((t) => t.text === "6.1"), "Separated edit cursor should display its bar.beat badge")
+  assert.ok(scene.texts.some((t) => t.text.includes("● REC [MIC]")), "Live recording clip should render on armed track")
+})
+
+test("encodePcmToWav produces valid 16-bit PCM RIFF/WAVE binary buffer", () => {
+  const sampleRate = 48000
+  const samples = new Float32Array(480)
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.5
+  }
+
+  const wavBuf = recorderMod.encodePcmToWav(samples, sampleRate)
+  assert.equal(wavBuf.byteLength, 44 + samples.length * 2)
+
+  const view = new DataView(wavBuf)
+  const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3))
+  const wave = String.fromCharCode(view.getUint8(8), view.getUint8(9), view.getUint8(10), view.getUint8(11))
+  const fmt = String.fromCharCode(view.getUint8(12), view.getUint8(13), view.getUint8(14), view.getUint8(15))
+  const dataTag = String.fromCharCode(view.getUint8(36), view.getUint8(37), view.getUint8(38), view.getUint8(39))
+
+  assert.equal(riff, "RIFF")
+  assert.equal(wave, "WAVE")
+  assert.equal(fmt, "fmt ")
+  assert.equal(dataTag, "data")
+  assert.equal(view.getUint16(20, true), 1)
+  assert.equal(view.getUint16(22, true), 1)
+  assert.equal(view.getUint32(24, true), sampleRate)
+  assert.equal(view.getUint16(34, true), 16)
+  assert.equal(view.getUint32(40, true), samples.length * 2)
 })

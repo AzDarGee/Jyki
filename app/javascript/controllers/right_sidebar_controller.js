@@ -19,6 +19,7 @@ export default class extends Controller {
     "chatRecipientInput",
     "chatBodyInput",
     "branchNameInput",
+    "branchMessageInput",
     "roundtripSyncReadout",
     "crdtNodeIdInput",
     "noteTuningSelect",
@@ -35,13 +36,7 @@ export default class extends Controller {
   }
 
   connect() {
-    if (this.hasDockPanelTarget) {
-      this.isDockedOpen = !this.dockPanelTarget.classList.contains("hidden")
-    }
-    const visiblePanel = this.toolPanelTargets.find((p) => !p.classList.contains("hidden"))
-    if (visiblePanel?.dataset?.panelName) {
-      this.activeTool = visiblePanel.dataset.panelName
-    }
+    this.syncStateFromDom()
     this.boundCrdtReady = () => this.syncHiddenNodeInputs()
     this.boundRemoteDelta = (e) => this.onRemoteCrdtDelta(e.detail)
     this.boundBranchSwitched = (e) => this.onRemoteBranchSwitched(e.detail)
@@ -54,6 +49,21 @@ export default class extends Controller {
     this.element.addEventListener("crdt:chat-message", this.boundChatMessage)
     this.element.addEventListener("workstation:apply-ui-state", this.boundApplyUiState)
     this.syncHiddenNodeInputs()
+  }
+
+  dockPanelTargetConnected() {
+    this.syncStateFromDom()
+    this.syncHiddenNodeInputs()
+  }
+
+  syncStateFromDom() {
+    if (this.hasDockPanelTarget) {
+      this.isDockedOpen = !this.dockPanelTarget.classList.contains("hidden")
+    }
+    const visiblePanel = this.toolPanelTargets.find((p) => !p.classList.contains("hidden"))
+    if (visiblePanel?.dataset?.panelName) {
+      this.activeTool = visiblePanel.dataset.panelName
+    }
   }
 
   disconnect() {
@@ -173,34 +183,98 @@ export default class extends Controller {
     }
 
     const listEl = document.getElementById("crdt_branches_list")
-    if (listEl && branch.id && !document.getElementById(`crdt_branch_${branch.id}`)) {
-      const card = document.createElement("div")
-      card.id = `crdt_branch_${branch.id}`
-      card.className = "p-3 rounded-md bg-[#121215] border border-[#222120] flex flex-col gap-1.5"
-      card.innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-mono font-semibold text-[#f4f4f0] truncate">${this.escapeHtml(branch.name)}</span>
-          <span class="text-[10px] font-mono text-[#6e6a64] shrink-0">${this.escapeHtml(branch.committed_at_label || "now")}</span>
-        </div>
-        <div class="text-[10px] font-mono text-[#7c7872] truncate">
-          Yjs Delta: ${this.escapeHtml(branch.delta_vector || "")}
-        </div>
-        <form class="inline" method="post" action="/right_sidebar/branches/${branch.id}/checkout" data-turbo="true">
-          <button type="submit" data-action="click->right-sidebar#pulseCrdtCheckout"
-                  class="self-start mt-1 px-2.5 py-1 rounded bg-[#18181b] hover:bg-[#222226] border border-[#2e2c29] text-[11px] font-mono text-[#d4d0c8] transition cursor-pointer">
-            Merge / Checkout Delta
-          </button>
-        </form>
-      `
-      listEl.prepend(card)
+    const branchesList = Array.isArray(data.branches) && data.branches.length > 0 ? data.branches : [ branch ]
+    const projectUuid = this.element.dataset.workstationProjectUuidValue || this.element.dataset.crdtSyncProjectUuidValue || ""
+    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content || ""
+
+    if (listEl) {
+      if (Array.isArray(data.branches) && data.branches.length > 0) {
+        listEl.innerHTML = branchesList.map((b) => this.renderBranchCardHtml(b, projectUuid, csrfToken)).join("")
+      } else if (branch.id && !document.getElementById(`crdt_branch_${branch.id}`)) {
+        listEl.insertAdjacentHTML("afterbegin", this.renderBranchCardHtml(branch, projectUuid, csrfToken))
+      }
+    }
+
+    if (data.project_state && typeof data.project_state === "object") {
+      this.element.dispatchEvent(
+        new CustomEvent("workstation:hydrate-branch", {
+          bubbles: true,
+          detail: data.project_state
+        })
+      )
     }
 
     const notice = document.getElementById("crdt_checkout_notice")
     if (notice) {
+      const verb = data.action_kind === "merge" ? "Merged" : (data.action_kind === "commit" ? "Committed" : "Checked out")
       notice.className = "px-2.5 py-1.5 rounded bg-[#0d2822] border border-[#115e59] text-[10px] font-mono text-[#2dd4bf]"
-      notice.textContent = `⚡ Synced CRDT branch: ${branch.name}`
+      notice.textContent = `⚡ ${verb} CRDT branch: ${branch.name}`
     }
     this.pulseCrdtCheckout()
+  }
+
+  renderBranchCardHtml(branch, projectUuid, csrfToken) {
+    const isActive = Boolean(branch.active)
+    const summary = branch.summary || {}
+    const version = branch.version_number || 1
+    const cardBorder = isActive ? "bg-[#131a18] border-[#14b8a6]/60" : "bg-[#121215] border-[#222120]"
+    const activePill = isActive
+      ? "<span class=\"px-1.5 py-0.2 rounded bg-[#0d2822] border border-[#14b8a6]/60 text-[8.5px] font-mono font-bold text-[#2dd4bf] shrink-0\">ACTIVE</span>"
+      : ""
+    const msgRow = branch.commit_message
+      ? `<div class="text-[10.5px] text-[#c4bfb6] leading-snug">${this.escapeHtml(branch.commit_message)}</div>`
+      : ""
+    const summaryRow = summary.has_snapshot
+      ? `<div class="flex flex-wrap items-center gap-1.5 text-[9.5px] font-mono text-[#8e8a83]">
+          <span class="text-[#f5a623]">${this.escapeHtml(summary.bpm)} BPM</span>
+          <span>·</span>
+          <span>${Number(summary.track_count || 0)} tracks</span>
+          <span>·</span>
+          <span>${Number(summary.clip_count || 0)} clips</span>
+        </div>`
+      : ""
+    const mergeOnlyBtn = isActive
+      ? ""
+      : `<form class="inline" method="post" action="/right_sidebar/branches/${branch.id}/checkout" data-turbo="true">
+          <input type="hidden" name="authenticity_token" value="${this.escapeHtml(csrfToken)}" />
+          <input type="hidden" name="project_uuid" value="${this.escapeHtml(projectUuid)}" />
+          <input type="hidden" name="mode" value="merge" />
+          <button type="submit" data-action="click->right-sidebar#pulseCrdtCheckout"
+                  class="px-2 py-1 rounded bg-[#161514] hover:bg-[#231911] border border-[#2e2c29] hover:border-[#6b4926] text-[10px] font-mono text-[#f3be7a] transition cursor-pointer">
+            Merge Only
+          </button>
+        </form>`
+
+    return `
+      <div id="crdt_branch_${branch.id}" data-branch-id="${branch.id}" data-branch-active="${isActive ? "true" : "false"}"
+           class="p-3 rounded-md flex flex-col gap-1.5 border transition-colors ${cardBorder}">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="px-1 py-0.2 rounded bg-[#1b1a18] border border-[#2e2c29] text-[9px] font-mono text-[#f3be7a] shrink-0">v${version}</span>
+            <span class="text-xs font-mono font-semibold text-[#f4f4f0] truncate">${this.escapeHtml(branch.name)}</span>
+            ${activePill}
+          </div>
+          <span class="text-[10px] font-mono text-[#6e6a64] shrink-0">${this.escapeHtml(branch.committed_at_label || "now")}</span>
+        </div>
+        ${msgRow}
+        ${summaryRow}
+        <div class="text-[10px] font-mono text-[#7c7872] truncate">
+          Yjs Delta: ${this.escapeHtml(branch.delta_vector || "")}
+        </div>
+        <div class="flex items-center gap-1.5 mt-1">
+          <form class="inline" method="post" action="/right_sidebar/branches/${branch.id}/checkout" data-turbo="true">
+            <input type="hidden" name="authenticity_token" value="${this.escapeHtml(csrfToken)}" />
+            <input type="hidden" name="project_uuid" value="${this.escapeHtml(projectUuid)}" />
+            <input type="hidden" name="mode" value="checkout" />
+            <button type="submit" data-action="click->right-sidebar#pulseCrdtCheckout"
+                    class="px-2.5 py-1 rounded bg-[#18181b] hover:bg-[#222226] border border-[#2e2c29] text-[10.5px] font-mono text-[#d4d0c8] transition cursor-pointer">
+              Merge / Checkout Delta
+            </button>
+          </form>
+          ${mergeOnlyBtn}
+        </div>
+      </div>
+    `
   }
 
   onRemoteChatMessage(data) {
@@ -377,8 +451,9 @@ export default class extends Controller {
   }
 
   resetBranchInput(event) {
-    if (event.detail?.success && this.hasBranchNameInputTarget) {
-      this.branchNameInputTarget.value = ""
+    if (event.detail?.success) {
+      if (this.hasBranchNameInputTarget) this.branchNameInputTarget.value = ""
+      if (this.hasBranchMessageInputTarget) this.branchMessageInputTarget.value = ""
     }
     this.ensureRootUrlLocked()
   }

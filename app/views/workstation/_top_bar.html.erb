@@ -34,6 +34,13 @@
       <span>📊</span>
       <span>WAVE</span>
     </button>
+
+    <% unless is_studio_page %>
+      <%= render "workstation/project_switcher",
+            project: local_assigns[:project],
+            user_projects: local_assigns[:user_projects],
+            user_project_track_counts: local_assigns[:user_project_track_counts] %>
+    <% end %>
   </div>
 
   <%# 2. Center: Top-Level Mode Switcher (Create | DJ | Studio) %>

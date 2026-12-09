@@ -1,19 +1,73 @@
 <%# Single CRDT Branch Snapshot Card %>
+<%
+  active_project = local_assigns[:project]
+  is_active = branch.active_for?(active_project)
+  summary = branch.snapshot_summary
+%>
 <div id="<%= dom_id(branch) %>"
-     class="p-3 rounded-md bg-[#121215] border border-[#222120] flex flex-col gap-1.5">
+     data-branch-id="<%= branch.id %>"
+     data-branch-active="<%= is_active ? 'true' : 'false' %>"
+     class="p-3 rounded-md flex flex-col gap-1.5 border transition-colors <%= is_active ? 'bg-[#131a18] border-[#14b8a6]/60' : 'bg-[#121215] border-[#222120]' %>">
   <div class="flex items-center justify-between gap-2">
-    <span class="text-xs font-mono font-semibold text-[#f4f4f0] truncate"><%= branch.name %></span>
+    <div class="flex items-center gap-1.5 min-w-0">
+      <span class="px-1 py-0.2 rounded bg-[#1b1a18] border border-[#2e2c29] text-[9px] font-mono text-[#f3be7a] shrink-0">
+        v<%= branch.version_number %>
+      </span>
+      <span class="text-xs font-mono font-semibold text-[#f4f4f0] truncate"><%= branch.name %></span>
+      <% if is_active %>
+        <span class="px-1.5 py-0.2 rounded bg-[#0d2822] border border-[#14b8a6]/60 text-[8.5px] font-mono font-bold text-[#2dd4bf] shrink-0">
+          ACTIVE
+        </span>
+      <% end %>
+    </div>
     <span class="text-[10px] font-mono text-[#6e6a64] shrink-0"><%= branch.committed_at_label %></span>
   </div>
+
+  <% if branch.commit_message.present? %>
+    <div class="text-[10.5px] text-[#c4bfb6] leading-snug">
+      <%= branch.commit_message %>
+    </div>
+  <% end %>
+
+  <% if summary[:has_snapshot] %>
+    <div class="flex flex-wrap items-center gap-1.5 text-[9.5px] font-mono text-[#8e8a83]">
+      <span class="text-[#f5a623]"><%= summary[:bpm] %> BPM</span>
+      <span>·</span>
+      <span><%= summary[:track_count] %> <%= "track".pluralize(summary[:track_count]) %></span>
+      <span>·</span>
+      <span><%= summary[:clip_count] %> <%= "clip".pluralize(summary[:clip_count]) %></span>
+      <% if branch.parent_branch.present? %>
+        <span>·</span>
+        <span class="truncate">↳ <%= branch.parent_branch.name.truncate(16) %></span>
+      <% end %>
+    </div>
+  <% end %>
+
   <div class="text-[10px] font-mono text-[#7c7872] truncate">
     Yjs Delta: <%= branch.delta_vector %>
   </div>
-  <%= button_to checkout_right_sidebar_branch_path(branch),
-        method: :post,
-        form: { data: { turbo: true }, class: "inline" },
-        data: { action: "click->right-sidebar#pulseCrdtCheckout" },
-        class: "self-start mt-1 px-2.5 py-1 rounded bg-[#18181b] hover:bg-[#222226] border border-[#2e2c29] text-[11px] font-mono text-[#d4d0c8] transition cursor-pointer" do %>
-    Merge / Checkout Delta
-  <% end %>
+
+  <div class="flex items-center gap-1.5 mt-1">
+    <%= button_to checkout_right_sidebar_branch_path(branch),
+          method: :post,
+          params: { project_uuid: active_project&.uuid, mode: "checkout" },
+          form: { data: { turbo: true, action: "turbo:submit-start->right-sidebar#attachCrdtMetadata" }, class: "inline" },
+          data: { action: "click->right-sidebar#pulseCrdtCheckout", turbo_submits_with: "Applying..." },
+          class: "px-2.5 py-1 rounded text-[10.5px] font-mono transition cursor-pointer #{is_active ? 'bg-[#0f2422] hover:bg-[#133330] border border-[#14b8a6]/50 text-[#2dd4bf]' : 'bg-[#18181b] hover:bg-[#222226] border border-[#2e2c29] text-[#d4d0c8]'}" do %>
+      Merge / Checkout Delta
+    <% end %>
+
+    <% unless is_active %>
+      <%= button_to checkout_right_sidebar_branch_path(branch),
+            method: :post,
+            params: { project_uuid: active_project&.uuid, mode: "merge" },
+            form: { data: { turbo: true, action: "turbo:submit-start->right-sidebar#attachCrdtMetadata" }, class: "inline" },
+            data: { action: "click->right-sidebar#pulseCrdtCheckout", turbo_submits_with: "Merging..." },
+            title: "Non-destructively merge tracks, clips & markers from this branch into the active project",
+            class: "px-2 py-1 rounded bg-[#161514] hover:bg-[#231911] border border-[#2e2c29] hover:border-[#6b4926] text-[10px] font-mono text-[#f3be7a] transition cursor-pointer" do %>
+        Merge Only
+      <% end %>
+    <% end %>
+  </div>
 </div>
 
