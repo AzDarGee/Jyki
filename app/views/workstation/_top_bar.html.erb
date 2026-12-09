@@ -7,6 +7,9 @@
     "saffron" => [ "🔥", "Saffron" ],
     "frost" => [ "☀️", "Frost" ]
   }[current_theme_id] || [ "🌙", "Dark" ]
+  is_studio_page = local_assigns[:active_page] == "studio" || current_page?(studio_path)
+  active_tab_class = "h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e] shadow-sm flex items-center"
+  inactive_tab_class = "h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer text-zinc-400 hover:text-zinc-200 border border-transparent flex items-center"
 %>
 <header class="h-10 px-3 border-b border-[#221f1d] bg-[#09090b] flex items-center justify-between shrink-0"
         data-zone="header">
@@ -33,28 +36,51 @@
     </button>
   </div>
 
-  <%# 2. Center: Top-Level Mode Switcher (Create | DJ) %>
+  <%# 2. Center: Top-Level Mode Switcher (Create | DJ | Studio) %>
   <div class="flex items-center bg-[#121110] p-0.5 rounded-md border border-[#262320]"
        role="tablist"
        aria-label="Workspace Mode Switcher">
-    <button type="button"
-            role="tab"
-            aria-selected="true"
-            data-mode="create"
-            data-workstation-target="modeTab"
-            data-action="click->workstation#switchMode"
-            class="h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e] shadow-sm">
-      Create
-    </button>
-    <button type="button"
-            role="tab"
-            aria-selected="false"
-            data-mode="dj"
-            data-workstation-target="modeTab"
-            data-action="click->workstation#switchMode"
-            class="h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer text-zinc-400 hover:text-zinc-200 border border-transparent">
-      DJ
-    </button>
+    <% if is_studio_page %>
+      <%= link_to "Create", root_path,
+            role: "tab",
+            aria: { selected: "false" },
+            data: { mode: "create", turbo_frame: "_top" },
+            class: inactive_tab_class %>
+      <%= link_to "DJ", root_path(mode: "dj"),
+            role: "tab",
+            aria: { selected: "false" },
+            data: { mode: "dj", turbo_frame: "_top" },
+            class: inactive_tab_class %>
+      <%= link_to "Studio", studio_path,
+            role: "tab",
+            aria: { selected: "true" },
+            data: { mode: "studio", turbo_frame: "_top" },
+            class: active_tab_class %>
+    <% else %>
+      <button type="button"
+              role="tab"
+              aria-selected="true"
+              data-mode="create"
+              data-workstation-target="modeTab"
+              data-action="click->workstation#switchMode"
+              class="<%= active_tab_class %>">
+        Create
+      </button>
+      <button type="button"
+              role="tab"
+              aria-selected="false"
+              data-mode="dj"
+              data-workstation-target="modeTab"
+              data-action="click->workstation#switchMode"
+              class="<%= inactive_tab_class %>">
+        DJ
+      </button>
+      <%= link_to "Studio", studio_path,
+            role: "tab",
+            aria: { selected: "false" },
+            data: { mode: "studio", turbo_frame: "_top" },
+            class: inactive_tab_class %>
+    <% end %>
   </div>
 
   <%# 3. Right: User Identity / Studio Auth Trigger Pill %>

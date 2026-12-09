@@ -233,7 +233,7 @@ export default class extends Controller {
         this.applyTheme(state.theme, { persist: false })
       }
     }
-    if (typeof state.mode === "string" && (state.mode === "create" || state.mode === "dj")) {
+    if (typeof state.mode === "string" && (state.mode === "create" || state.mode === "dj" || state.mode === "studio")) {
       if (state.mode !== this.modeValue) {
         this.switchMode(state.mode, { persist: false })
       }

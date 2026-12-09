@@ -1,6 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 import { HybridLogicalClock } from "lib/crdt_clock"
 import { getJykiMasterBus } from "lib/master_audio_bus"
+import { MasterMeterEngine } from "lib/master_meter_engine"
 
 export default class extends Controller {
   static targets = [
@@ -16,6 +17,12 @@ export default class extends Controller {
     "loopButton",
     "synthButton",
     "masterAudioSyncButton",
+    "masterAudioSyncLabel",
+    "masterBusSourceButton",
+    "masterMeterCanvas",
+    "meterBarL",
+    "meterBarR",
+    "lufsReadout",
     "modeButton",
     "themeButton",
     "dawWorkspace",
@@ -39,7 +46,8 @@ export default class extends Controller {
   static values = {
     project: Object,
     userId: { type: Number, default: 0 },
-    masterAudioSync: { type: Boolean, default: true }
+    masterAudioSync: { type: Boolean, default: true },
+    masterMeterMode: { type: String, default: "wave" }
   }
 
   connect() {
@@ -78,6 +86,20 @@ export default class extends Controller {
     this.masterBus.setSyncEnabled(this.masterAudioSyncValue, { broadcast: false, notify: false })
     this.unsubscribeMasterBus = this.masterBus.subscribe((evt) => this.onMasterBusEvent(evt))
     this.syncMasterAudioSyncButtonUi()
+    this.syncMasterBusSourceButtons()
+
+    this.masterMeterEngine = new MasterMeterEngine({
+      masterBus: this.masterBus,
+      initialMode: this.masterMeterModeValue || "wave",
+      onTargets: () => ({
+        canvas: this.hasMasterMeterCanvasTarget ? this.masterMeterCanvasTarget : null,
+        barL: this.hasMeterBarLTarget ? this.meterBarLTarget : null,
+        barR: this.hasMeterBarRTarget ? this.meterBarRTarget : null,
+        lufsEl: this.hasLufsReadoutTarget ? this.lufsReadoutTarget : null
+      })
+    })
+    this.masterMeterEngine.initWasm()
+    this.masterMeterEngine.start()
     this.dragState = null
     this.debounceTimers = {}
     this.remotePeers = new Map()
@@ -115,6 +137,7 @@ export default class extends Controller {
   }
 
   disconnect() {
+    if (this.masterMeterEngine) this.masterMeterEngine.stop()
     if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
     if (this.rafId) cancelAnimationFrame(this.rafId)
     if (this.boundResize) window.removeEventListener("resize", this.boundResize)
@@ -296,13 +319,69 @@ export default class extends Controller {
   }
 
   syncMasterAudioSyncButtonUi() {
-    if (!this.hasMasterAudioSyncButtonTarget) return
     const synced = Boolean(this.masterAudioSyncValue)
-    this.masterAudioSyncButtonTarget.setAttribute("aria-pressed", synced ? "true" : "false")
-    this.masterAudioSyncButtonTarget.textContent = synced ? "🔗 Master Sync ON" : "⛓ Master Split"
+    if (this.hasMasterAudioSyncButtonTarget) {
+      this.masterAudioSyncButtonTargets.forEach((btn) => {
+        btn.setAttribute("aria-pressed", synced ? "true" : "false")
+        const hasLabelChild = btn.querySelector("[data-studio-target='masterAudioSyncLabel']") !== null
+        if (hasLabelChild) {
+          btn.className = `h-6 px-2 rounded font-mono text-[9px] font-bold uppercase flex items-center gap-1 cursor-pointer transition-colors ${synced ? "bg-[#0f2422] border border-[#14b8a6]/70 text-[#2dd4bf]" : "bg-[#231911] border border-[#7c3f1c] text-[#f59e0b]"}`
+          const iconSpan = btn.querySelector("span:first-child")
+          if (iconSpan) iconSpan.textContent = synced ? "🔗" : "⛓"
+        } else {
+          btn.textContent = synced ? "🔗 Master Sync ON" : "⛓ Master Split"
+        }
+      })
+    }
+    if (this.hasMasterAudioSyncLabelTarget) {
+      this.masterAudioSyncLabelTargets.forEach((el) => {
+        el.textContent = synced ? "Master Sync ON" : "Master Split"
+      })
+    }
+  }
+
+  toggleMasterMeterMode() {
+    if (!this.masterMeterEngine) return
+    const nextMode = this.masterMeterEngine.toggleMode()
+    this.masterMeterModeValue = nextMode
+    this.persistStudioUiState({ master_meter_mode: nextMode })
+  }
+
+  toggleMasterBusSource(event) {
+    const sourceName = event.currentTarget?.dataset?.busSource
+    if (!sourceName || !this.masterBus) return
+    const currentlyEnabled = this.masterBus.isSourceEnabled(sourceName)
+    this.masterBus.setSourceEnabled(sourceName, !currentlyEnabled, { broadcast: true, notify: true })
+    this.syncMasterBusSourceButtons()
+    this.persistStudioUiState({
+      master_audio_sources: {
+        workstation: this.masterBus.isSourceEnabled("workstation"),
+        dj: this.masterBus.isSourceEnabled("dj"),
+        studio: this.masterBus.isSourceEnabled("studio")
+      }
+    })
+  }
+
+  syncMasterBusSourceButtons() {
+    if (!this.hasMasterBusSourceButtonTarget || !this.masterBus) return
+    const activeClasses = {
+      workstation: "bg-[#122624] border-[#1f5c54] text-[#2dd4bf]",
+      dj: "bg-[#231911] border-[#5c3d1e] text-[#f5a623]",
+      studio: "bg-[#1a1626] border-[#4c3a7a] text-[#c4b5fd]"
+    }
+    this.masterBusSourceButtonTargets.forEach((btn) => {
+      const source = btn.dataset.busSource
+      const enabled = this.masterBus.isSourceEnabled(source)
+      btn.setAttribute("aria-pressed", enabled ? "true" : "false")
+      btn.className = `h-5 px-1.5 rounded-xs border cursor-pointer transition-colors ${enabled ? (activeClasses[source] || activeClasses.workstation) : "bg-[#141312] border-[#262320] text-[#52525b] line-through"}`
+    })
   }
 
   async persistStudioMasterSyncPreference(synced) {
+    return this.persistStudioUiState({ master_audio_sync: Boolean(synced) })
+  }
+
+  async persistStudioUiState(patch) {
     const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
     try {
       await fetch("/workstation/ui_state", {
@@ -314,7 +393,7 @@ export default class extends Controller {
         },
         body: JSON.stringify({
           project_uuid: this.project?.uuid,
-          ui_state: { master_audio_sync: Boolean(synced), updated_at_ms: Date.now() }
+          ui_state: { ...patch, updated_at_ms: Date.now() }
         })
       })
     } catch (_e) {
@@ -327,6 +406,11 @@ export default class extends Controller {
     if (evt.type === "sync-state") {
       this.masterAudioSyncValue = Boolean(evt.syncEnabled)
       this.syncMasterAudioSyncButtonUi()
+      this.syncMasterBusSourceButtons()
+      return
+    }
+    if (evt.type === "source-state") {
+      this.syncMasterBusSourceButtons()
       return
     }
     if (!this.masterAudioSyncValue) return

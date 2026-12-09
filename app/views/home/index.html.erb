@@ -15,12 +15,16 @@
      data-studio-project-value="<%= @studio_payload_json %>"
      data-studio-user-id-value="<%= current_user&.id || 0 %>"
      data-studio-master-audio-sync-value="<%= master_sync_on %>"
+     data-studio-master-meter-mode-value="<%= ui_state["master_meter_mode"] || "wave" %>"
      data-crdt-sync-project-uuid-value="<%= @project.uuid %>"
      data-crdt-sync-project-id-value="<%= @project.id %>"
      data-crdt-sync-current-username-value="<%= current_handle %>"
      data-crdt-sync-current-role-value="<%= current_role %>"
      data-crdt-sync-branch-name-value="<%= active_branch&.name %>"
      data-crdt-sync-branch-vector-value="<%= active_branch&.delta_vector %>">
+
+  <%= render "workstation/top_bar", ui_state: ui_state, active_page: "studio" %>
+  <%= render "workstation/master_meter", transport: @transport, ui_state: ui_state %>
 
   <!-- 1. TOP TRANSPORT, WORKSPACE MODE & RAGA THEME BAR -->
   <header class="daw-transport-bar px-3 sm:px-6 py-2.5 sm:py-3 gap-2.5 sm:gap-4">

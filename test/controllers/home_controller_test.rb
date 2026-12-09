@@ -24,6 +24,13 @@ class HomeControllerTest < ActionDispatch::IntegrationTest
     assert_operator project.automation_lanes.count, :>=, 1
 
     assert_select "#saanskara-daw[data-controller*='studio'][data-controller*='crdt-sync'][data-theme='midnight'][data-studio-project-value]"
+    assert_select "#saanskara-daw header[data-zone='header']"
+    assert_select "#saanskara-daw header[data-zone='header'] [data-mode='studio'][aria-selected='true']", text: /Studio/
+    assert_select "#saanskara-daw header[data-zone='header'] a[data-mode='create'][href='#{root_path}']", text: /Create/
+    assert_select "#saanskara-daw section[data-zone='master-meter'] canvas[data-studio-target='masterMeterCanvas'][data-action='click->studio#toggleMasterMeterMode']"
+    assert_select "#saanskara-daw section[data-zone='master-meter'] button[data-studio-target='masterAudioSyncButton']"
+    assert_select "#saanskara-daw section[data-zone='master-meter'] button[data-studio-target='masterBusSourceButton']", count: 3
+    assert_select "#saanskara-daw section[data-zone='master-meter'] [data-studio-target='lufsReadout']", text: /LUFS/
     assert_select "#saanskara-daw .daw-transport-bar", /Saanskara Studio DAW/
     assert_select "#saanskara-daw #crdt-presence-strip [data-crdt-sync-target='connectionBadge']", /CRDT Sync/
     assert_select "#saanskara-daw #crdt-presence-strip select[data-crdt-sync-target='branchSelect'] option"
