@@ -35,7 +35,7 @@ module Middleware
         "Expires" => (Time.now + 1.year).httpdate
       }
 
-      [200, headers, [body.to_json]]
+      [ 200, headers, [ body.to_json ] ]
     end
 
     private

@@ -76,7 +76,7 @@ module SpandaLoader
         epsilon = 1e-6
 
         moments.each do |(dt, a1, p1, a2, p2, dharma, vuln, e1, e2)|
-          effective_ego = [e1 * e2, epsilon].max
+          effective_ego = [ e1 * e2, epsilon ].max
           phase_sync = Math.cos(p1 - p2)
           instant_spanda = ((a1 * a2 * phase_sync * dharma) + vuln) / effective_ego
 
@@ -88,7 +88,7 @@ module SpandaLoader
         lila_real = magnitude * Math.cos(lila_freq * total_time)
         lila_imag = magnitude * Math.sin(lila_freq * total_time)
 
-        [magnitude, lila_real, lila_imag]
+        [ magnitude, lila_real, lila_imag ]
       end
     end
 

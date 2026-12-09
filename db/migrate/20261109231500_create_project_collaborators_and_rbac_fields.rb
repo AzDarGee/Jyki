@@ -23,4 +23,3 @@ class CreateProjectCollaboratorsAndRbacFields < ActiveRecord::Migration[8.1]
     add_index :project_collaborators, [ :project_slug, :username ], unique: true, if_not_exists: true
   end
 end
-

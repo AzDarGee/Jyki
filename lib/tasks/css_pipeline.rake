@@ -9,4 +9,4 @@ namespace :tailwindcss do
   end
 end
 
-Rake::Task["assets:precompile"].enhance(["tailwindcss:build"])
+Rake::Task["assets:precompile"].enhance([ "tailwindcss:build" ])

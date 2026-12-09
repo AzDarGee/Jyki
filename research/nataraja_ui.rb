@@ -184,12 +184,12 @@ def bring_app_to_front
 
   objc = Fiddle.dlopen('/usr/lib/libobjc.A.dylib')
   ptr  = Fiddle::TYPE_VOIDP
-  get_class = Fiddle::Function.new(objc['objc_getClass'], [ptr], ptr)
-  sel       = Fiddle::Function.new(objc['sel_registerName'], [ptr], ptr)
+  get_class = Fiddle::Function.new(objc['objc_getClass'], [ ptr ], ptr)
+  sel       = Fiddle::Function.new(objc['sel_registerName'], [ ptr ], ptr)
   msg       = objc['objc_msgSend']
-  send_obj  = Fiddle::Function.new(msg, [ptr, ptr], ptr)
-  send_long = Fiddle::Function.new(msg, [ptr, ptr, Fiddle::TYPE_LONG], Fiddle::TYPE_CHAR)
-  send_bool = Fiddle::Function.new(msg, [ptr, ptr, Fiddle::TYPE_INT], Fiddle::TYPE_VOID)
+  send_obj  = Fiddle::Function.new(msg, [ ptr, ptr ], ptr)
+  send_long = Fiddle::Function.new(msg, [ ptr, ptr, Fiddle::TYPE_LONG ], Fiddle::TYPE_CHAR)
+  send_bool = Fiddle::Function.new(msg, [ ptr, ptr, Fiddle::TYPE_INT ], Fiddle::TYPE_VOID)
 
   app = send_obj.call(get_class.call('NSApplication'), sel.call('sharedApplication'))
   send_long.call(app, sel.call('setActivationPolicy:'), 0) # 0 = Regular

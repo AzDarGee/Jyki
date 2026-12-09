@@ -53,4 +53,3 @@ class StudioChatMessage < ApplicationRecord
       self.sent_at_label = Time.current.utc.strftime("%H:%M") if sent_at_label.blank?
     end
 end
-

@@ -131,7 +131,7 @@ if __FILE__ == $PROGRAM_NAME
 
   # Pack a 16-byte binary delta in Ruby:
   # Opcode=1 (EQ Band), Track=0, Band=0, Gain=1.45, Freq=1000.0, Q=0.707
-  binary_packet_16b = [1, 0, 0, 1.45, 1000.0, 0.707].pack('CCs<fff')
+  binary_packet_16b = [ 1, 0, 0, 1.45, 1000.0, 0.707 ].pack('CCs<fff')
 
   t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
   NativeDawCore.apply_binary_delta(binary_packet_16b)

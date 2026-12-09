@@ -16,9 +16,9 @@ gem "solid_cache"
 gem "solid_queue"
 gem "solid_cable"
 
-gem 'omniauth'
-gem 'omniauth-rails_csrf_protection'
-gem 'omniauth-google-oauth2'
+gem "omniauth"
+gem "omniauth-rails_csrf_protection"
+gem "omniauth-google-oauth2"
 
 gem "bootsnap", require: false
 gem "kamal", require: false

@@ -16,4 +16,4 @@ namespace :native do
 end
 
 # Automatically hook into `rails assets:precompile` so Kamal/Docker builds it for free!
-Rake::Task["assets:precompile"].enhance(["native:compile"]) if Rake::Task.task_defined?("assets:precompile")
+Rake::Task["assets:precompile"].enhance([ "native:compile" ]) if Rake::Task.task_defined?("assets:precompile")

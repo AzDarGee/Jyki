@@ -26,4 +26,3 @@ class CreateStudioChatMessagesAndCrdtBranches < ActiveRecord::Migration[8.1]
     add_index :crdt_branches, :name
   end
 end
-

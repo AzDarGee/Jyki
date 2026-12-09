@@ -9,7 +9,7 @@ lib = Fiddle.dlopen(File.expand_path("libparallel.#{ext}", __dir__))
 # Bind the C function
 parallel_process = Fiddle::Function.new(
   lib['parallel_process_buffer'],
-  [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT, Fiddle::TYPE_INT],
+  [ Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT, Fiddle::TYPE_INT ],
   Fiddle::TYPE_VOID
   # Note: In Ruby 3+, Fiddle releases the GVL or you can wrap it in a Ractor
   # so the main UI thread never skips a single frame!

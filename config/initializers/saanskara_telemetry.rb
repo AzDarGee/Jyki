@@ -25,7 +25,7 @@ module SaanskaraTelemetry
     # 2. High-Resolution Process CPU Time (User + System in Seconds) via C getrusage()
     def cpu_times
       t = Process.times
-      [t.utime, t.stime, t.utime + t.stime]
+      [ t.utime, t.stime, t.utime + t.stime ]
     end
 
     # 3. GPU Telemetry (macOS IOKit AGX/PerformanceStatistics or Linux DRM/nvidia-smi)
@@ -112,7 +112,7 @@ module SaanskaraTelemetry
       # Also print directly to STDOUT in dev so you always see it in `bin/dev`!
       $stdout.puts(msg) if Rails.env.development?
 
-      [status, headers, response]
+      [ status, headers, response ]
     end
   end
 end

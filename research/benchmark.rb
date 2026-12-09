@@ -56,7 +56,7 @@ avg_us = (avg_ns / 1000.0).round(3)
 
 puts "⚡ C DSP Time for 128-Sample Quantum (16-Band EQ): #{avg_us} µs (#{avg_ns} nanoseconds!)\n\n"
 
-[44_100, 48_000, 96_000, 176_400, 192_000, 384_000].each do |rate|
+[ 44_100, 48_000, 96_000, 176_400, 192_000, 384_000 ].each do |rate|
   deadline_us = (128.0 / rate) * 1_000_000.0
   cpu_load_pct = ((avg_us / deadline_us) * 100.0).round(2)
   puts format(
