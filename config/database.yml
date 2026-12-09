@@ -29,6 +29,8 @@ development:
 test:
   <<: *default
   database: jyki_test
+  username: postgres
+  host: localhost
   queue:
     <<: *default
 #    database: jyki_test_queue
