@@ -13,6 +13,7 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
     end
     Project.where(name: WorkstationController::WORKSTATION_PROJECT_NAME).destroy_all
     Project.where(slug: "saanskara-raga-session").destroy_all
+    ProjectCollaborator.where(username: [ "sync_peer_a", "sync_peer_b" ]).destroy_all
     CrdtBranch.where("name LIKE ? OR name LIKE ?", "realtime-%", "snapshot-%").destroy_all
     StudioChatMessage.where("body LIKE ?", "CRDT live%").destroy_all
     User.where(username: [ "sync_peer_a", "sync_peer_b" ]).destroy_all
@@ -41,6 +42,9 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
       assert_selector "#jaku_workstation[data-crdt-connected='true']", wait: 10
       assert_selector "#jyki_right_sidebar"
     end
+
+    workstation_project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
+    workstation_project.grant_collaborator!(user: user_b, role: "EDITOR")
 
     Capybara.using_session(:peer_b) do
       sign_in_via_drawer(user_b.email, "password123")
@@ -197,12 +201,33 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
   end
 
   test "syncs all edits in real time between two live browsers on Studio view" do
+    user_a = User.create!(
+      username: "sync_peer_a",
+      email: "sync_peer_a@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+    user_b = User.create!(
+      username: "sync_peer_b",
+      email: "sync_peer_b@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+
+    studio_project = StudioBootstrapper.ensure_default_project!
+    studio_project.grant_collaborator!(user: user_a, role: "OWNER")
+    studio_project.grant_collaborator!(user: user_b, role: "EDITOR")
+
     Capybara.using_session(:peer_a) do
+      sign_in_via_drawer(user_a.email, "password123")
       visit studio_url
       assert_selector "#saanskara-daw[data-crdt-connected='true']", wait: 10
     end
 
     Capybara.using_session(:peer_b) do
+      sign_in_via_drawer(user_b.email, "password123")
       visit studio_url
       assert_selector "#saanskara-daw[data-crdt-connected='true']", wait: 10
       assert_selector "#saanskara-daw[data-crdt-peer-count='2']", wait: 10
@@ -251,14 +276,15 @@ class CrdtRealtimeSyncTest < ApplicationSystemTestCase
       assert_selector "[data-studio-target='clipCountBadge']", text: "#{@studio_initial_clips + 1} Clips", wait: 8
     end
 
-    # Verify Peer B received all Studio edits in real time (NO reload!)
+    # Verify Peer B received all Studio edits in real time (NO reload!),
+    # while keeping Peer B's own theme ("midnight") untouched!
     Capybara.using_session(:peer_b) do
-      assert_selector "#saanskara-daw[data-theme='saffron']", wait: 8
+      assert_selector "[data-studio-target='trackCountBadge']", text: "#{@studio_initial_tracks + 1} Tracks", wait: 8
+      assert_selector "#saanskara-daw[data-theme='midnight']"
       assert_equal "138.0", find("[data-studio-target='bpmInput']").value
       assert_equal "yaman", find("[data-studio-target='scaleSelect']").value
       assert_selector "[data-track-row-id='#{@studio_track_id}'] button[data-field='muted'][aria-pressed='true']", wait: 8
       assert_selector "[data-track-volume-label='#{@studio_track_id}']", text: "-5.5 dB", wait: 8
-      assert_selector "[data-studio-target='trackCountBadge']", text: "#{@studio_initial_tracks + 1} Tracks", wait: 8
       assert_selector "[data-track-row-id='#{@studio_new_track_id}']", wait: 8
       assert_selector "[data-studio-target='clipCountBadge']", text: "#{@studio_initial_clips + 1} Clips", wait: 8
     end

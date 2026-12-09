@@ -141,6 +141,11 @@ class JykiMasterAudioBus {
         }
     }
 
+    isSourceEnabled(sourceName) {
+        if (!VALID_SOURCES.includes(sourceName)) return false
+        return this.syncEnabled ? true : Boolean(this.sourcesEnabled[sourceName])
+    }
+
     setSourceEnabled(sourceName, enabled, { broadcast = true, notify = true } = {}) {
         if (!VALID_SOURCES.includes(sourceName)) return
         const next = Boolean(enabled)
