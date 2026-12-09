@@ -72,7 +72,7 @@ The Jyki repository is a **Ruby on Rails 8.1.4** (`Ruby 4.0.9`) application comb
   - Core DAW tables: `projects`, `tracks`, `audio_samples`, `midi_clips`, `track_clips`, `automation_lanes`.
   - Collaboration & Auth tables: `crdt_branches`, `project_collaborators`, `studio_chat_messages`, `users` (Devise + Google OAuth2).
   - Rails 8 Solid Trifecta tables in the same PostgreSQL database: `solid_cable_messages`, `solid_cache_entries`, and 14 `solid_queue_*` tables.
-- **CRDT & Real-Time Sync (`app/services/crdt_sync_engine.rb`, `app/channels/studio_sync_channel.rb`, `app/javascript/lib/crdt_clock.js`, `app/javascript/controllers/crdt_sync_controller.js`):**
+- **CRDT & Real-Time Sync (`app/services/crdt_sync_engine.rb`, `app/channels/studio_sync_channel.rb`, `../../app/javascript/lib/crdt_clock-backup.js`, `app/javascript/controllers/crdt_sync_controller.js`):**
   - `HybridLogicalClock` (JS) and `CrdtSyncEngine.generate_hlc` / `compare_hlc` (Ruby) use canonical 13-digit wall-clock ms + 4-hex-digit monotonic counter + node ID (`%013d-%04x-%s`).
   - `CrdtSyncEngine.apply_delta!` performs per-field HLC comparison against `record.state_jsonb["hlc"][canonical_field]` inside `record.with_lock`, checks `project.state_jsonb["tombstones"][entity_uuid]`, advances `CrdtBranch#delta_vector`, and broadcasts `crdt_delta_ack` via `StudioSyncChannel`.
 - **Frontend Stimulus Controllers (`app/javascript/controllers/`):**
@@ -93,7 +93,7 @@ The Jyki repository is a **Ruby on Rails 8.1.4** (`Ruby 4.0.9`) application comb
 ### Proposed Changes
 Create `debrief.md` in the repository root structured into the 9 required architectural sections:
 - **Sections 1–3 (Architecture, DAW Glossary, and Database Schema):** Introduce Jyki's 3-layer Rails 8.1.4 + Hotwire + `<canvas>` + WebAudio architecture, translate the 6 core DAW concepts (`PPQN`, `Sample Rate & Frames`, `AudioSample`/`MidiClip` vs. `TrackClip`, unified `tracks` table with `deck_number: 1..6`, `automation_lanes`, and `waveform_peaks_binary`) using studio analogies, and walk through all 10 domain tables plus the PostgreSQL Solid Trifecta tables (`solid_cable_messages`, `solid_cache_entries`, `solid_queue_*`) with an ER diagram.
-- **Sections 4–5 (CRDT Collaboration & Frontend Lifecycles):** Document the field-level Last-Write-Wins Element-Set CRDT engine (`CrdtSyncEngine.apply_delta!`), Hybrid Logical Clocks (`crdt_clock.js`), tombstones, and two-speed networking (`ephemeral_telemetry` vs. `crdt_delta` over `StudioSyncChannel`), followed by step-by-step lifecycles for the 4 core user actions across the 10 Stimulus controllers.
+- **Sections 4–5 (CRDT Collaboration & Frontend Lifecycles):** Document the field-level Last-Write-Wins Element-Set CRDT engine (`CrdtSyncEngine.apply_delta!`), Hybrid Logical Clocks (`crdt_clock-backup.js`), tombstones, and two-speed networking (`ephemeral_telemetry` vs. `crdt_delta` over `StudioSyncChannel`), followed by step-by-step lifecycles for the 4 core user actions across the 10 Stimulus controllers.
 - **Sections 6–9 (Raga Theme Engine, Telemetry & Native DSP, Repository Map, and Founder's Playbook):** Document the zero-Node `grass` + Tailwind v4 CSS pipeline (`bin/css-pipeline`, `bin/scss-new`, `_theme_engine.scss`), request telemetry (`saanskara_telemetry.rb`), native C11/Fiddle DSP (`app/lib/saanskara_dsp.rb`, `ext/saanskara_dsp/fast_math.c`, `research/dsp/`), Coolify + self-hosted Supabase deployment (`config/database.yml`, `Dockerfile`, `config/deploy.yml`), a complete annotated file tree, and the Founder's "Where Do I Go To Change X?" cheat sheet and next engineering milestones.
 
 ### Data Models / Contracts
@@ -105,7 +105,7 @@ Create `debrief.md` in the repository root structured into the 9 required archit
 - **Sample Frame & Waveform Binary Packing (`AudioSample`):**
   - `sample_rate = 48_000 Hz`, `bit_depth = 24`, `channels = 2`.
   - `waveform_peaks_binary`: Packed 16-bit little-endian signed integers (`Array#pack("s<*")` / `String#unpack("s<*")` normalized by `/ 32767.0` in `AudioSample#decoded_peaks`).
-- **HLC Timestamp Format (`CrdtSyncEngine` & `crdt_clock.js`):**
+- **HLC Timestamp Format (`CrdtSyncEngine` & `crdt_clock-backup.js`):**
   - Format: `format("%013d-%04x-%s", wall_ms, counter, clean_node)` (e.g., `1731273600123-0001-node_a1b2c3`).
   - Per-entity `state_jsonb` structure:
     ```json
@@ -194,7 +194,7 @@ Because this task produces a technical architecture guide (`debrief.md`) without
 ### ✓ Step 2: Author CRDT Collaboration Engine and Frontend Action Lifecycles (Sections 4–5)
 `debrief.md` includes Sections 4 and 5 detailing the HLC CRDT collaboration protocol, two-speed ActionCable networking, and step-by-step lifecycles for the 4 core user actions.
 
-- Author **Section 4 (How the Real-Time Multi-User Collaboration Works)** using the Ottawa-to-Mumbai concurrent edit scenario to explain Hybrid Logical Clocks (`<13-digit-wall-ms>-<4-hex-counter>-<node_id>`) in `app/javascript/lib/crdt_clock.js` and `app/services/crdt_sync_engine.rb`, field-level `state_jsonb["hlc"]` conflict resolution, tombstone deletion protection (`state_jsonb["tombstones"]`), and two-speed networking (`ephemeral_telemetry` at ~28fps vs. persistent `crdt_delta` on `StudioSyncChannel`).
+- Author **Section 4 (How the Real-Time Multi-User Collaboration Works)** using the Ottawa-to-Mumbai concurrent edit scenario to explain Hybrid Logical Clocks (`<13-digit-wall-ms>-<4-hex-counter>-<node_id>`) in `../../app/javascript/lib/crdt_clock-backup.js` and `app/services/crdt_sync_engine.rb`, field-level `state_jsonb["hlc"]` conflict resolution, tombstone deletion protection (`state_jsonb["tombstones"]`), and two-speed networking (`ephemeral_telemetry` at ~28fps vs. persistent `crdt_delta` on `StudioSyncChannel`).
 - Include a Mermaid sequence diagram in Section 4 illustrating concurrent edits and 30fps ephemeral cursor/fader whispers versus database-persisted CRDT deltas.
 - Author **Section 5 (The Frontend Architecture: Canvas, WebAudio & Stimulus)** explaining how `app/views/workstation/index.html.erb` (and legacy `app/views/home/index.html.erb`) coordinate the 10 Stimulus controllers (`workstation`, `daw_timeline`, `dj_deck`, `dj_beatgrid`, `mixer`, `crdt_sync`, `right_sidebar`, `auth_drawer`, `theme_bootstrap`, `studio`).
 - Document the step-by-step lifecycle (Click -> Stimulus -> Canvas/WebAudio -> ActionCable/Controller -> PostgreSQL) for the 4 everyday actions: (1) Pressing Play on the Transport Bar, (2) Dragging a Clip to a new bar on the DAW Canvas, (3) Muting a track or adjusting Volume/Pan, and (4) Switching between DAW Timeline Mode and 6-Deck DJ Mode.

@@ -14,7 +14,7 @@ The engine enables multiple concurrent collaborators (authenticated users or mul
 ### Scope
 
 #### In Scope
-1. **HLC & LWW-Element-Map CRDT Resolver (`CrdtSyncEngine` & `crdt_clock.js`):**
+1. **HLC & LWW-Element-Map CRDT Resolver (`CrdtSyncEngine` & `crdt_clock-backup.js`):**
    - Deterministic HLC timestamp generation, parsing, and lexicographical comparison (`"<wall_ms>-<logical_counter>-<node_id>"`).
    - Per-field watermark storage in `state_jsonb["hlc"]` across `Project`, `Track`, `TrackClip`, `MidiClip`, and `AutomationLane`.
    - Row-level locking (`record.with_lock`) during delta application so concurrent edits to different fields on the same record merge losslessly without `ActiveRecord::StaleObjectError`.
@@ -24,7 +24,7 @@ The engine enables multiple concurrent collaborators (authenticated users or mul
    - Project stream (`"studio_project_#{project.uuid}"`) supporting `presence_join`/`presence_leave`, `crdt_delta`, `ephemeral_telemetry` (zero DB writes), `chat_message`, `add_collaborator`, and `switch_or_snapshot_branch`.
    - Dual-path persistence: existing REST endpoints (`ProjectsController`, `TracksController`, `TrackClipsController`) also apply updates through `CrdtSyncEngine` and broadcast `crdt_delta_ack`.
 3. **Frontend CRDT Client & Collaborative Canvas (`crdt_sync_controller.js` & `studio_controller.js`):**
-   - Client-side `HybridLogicalClock` and LWW register comparison in `app/javascript/lib/crdt_clock.js` pinned in `config/importmap.rb`.
+   - Client-side `HybridLogicalClock` and LWW register comparison in `../../app/javascript/lib/crdt_clock-backup.js` pinned in `config/importmap.rb`.
    - Dedicated `crdt_sync_controller.js` handling ActionCable WebSocket lifecycle, `pendingDeltas` offline queue & reconnect flush, 30fps throttled `ephemeral_telemetry`, and DOM event coordination with `studio_controller.js`.
    - Multi-user ghost cursors (colored flag + username + tick position) and ghost clip drag previews rendered at 60fps on the DAW `<canvas>`.
 4. **Collaboration HUD & Drawer (`app/views/home/index.html.erb`):**
@@ -83,8 +83,8 @@ The engine enables multiple concurrent collaborators (authenticated users or mul
 ---
 
 ### Key Decisions
-1. **Dedicated Sync Controller (`crdt_sync_controller.js` + `crdt_clock.js`):**
-   - Isolate WebSocket lifecycle, HLC clock state, peer presence roster, offline `pendingDeltas` queue, live CRDT vector log, and studio chat in `app/javascript/controllers/crdt_sync_controller.js` + `app/javascript/lib/crdt_clock.js`.
+1. **Dedicated Sync Controller (`crdt_sync_controller.js` + `crdt_clock-backup.js`):**
+   - Isolate WebSocket lifecycle, HLC clock state, peer presence roster, offline `pendingDeltas` queue, live CRDT vector log, and studio chat in `app/javascript/controllers/crdt_sync_controller.js` + `../../app/javascript/lib/crdt_clock-backup.js`.
    - Communicate state deltas (`crdt:local-change`, `crdt:remote-delta`) and ephemeral telemetry (`crdt:local-telemetry`, `crdt:remote-telemetry`) with `studio_controller.js` via custom DOM events on `#saanskara-daw`.
 2. **Dual-Path Mutation Transport (ActionCable RPC + REST Fallback):**
    - Live client mutations transmit over `StudioSyncChannel#crdt_delta` for immediate peer fan-out, while also upgrading `ProjectsController`, `TracksController`, and `TrackClipsController` to delegate mutations through `CrdtSyncEngine.apply_delta!` so HTTP fallback requests and controller integration tests maintain identical HLC watermarks.
@@ -129,7 +129,7 @@ The engine enables multiple concurrent collaborators (authenticated users or mul
   - `switch_or_snapshot_branch(data)`: creates or switches `@project.crdt_branch` and broadcasts `type: "branch_switched"`.
 
 #### 3. Frontend HLC Clock, CRDT Controller & Canvas Ghost Rendering (`app/javascript/`)
-- **`app/javascript/lib/crdt_clock.js`:**
+- **`../../app/javascript/lib/crdt_clock-backup.js`:**
   - Exports `HybridLogicalClock` class with `now()`, `receive(remoteHlcString)`, ` static parse(hlc)`, `static compare(a, b)`, and `shouldApply(localHlcMap, field, incomingHlc)`.
 - **`app/javascript/controllers/crdt_sync_controller.js`:**
   - Instantiates `HybridLogicalClock` with a unique per-tab `node_id` (stored in `sessionStorage` so two tabs in the same browser get two distinct `node_id`s and colors).
@@ -230,7 +230,7 @@ app/
 │   │   ├── crdt_sync_controller.js         (Added: ActionCable client, HLC queue, vector feed, chat/branch UI)
 │   │   └── studio_controller.js            (Modified: emit deltas/telemetry, apply remote deltas, draw ghost cursors)
 │   └── lib/
-│       └── crdt_clock.js                   (Added: HybridLogicalClock & LWW register helpers)
+│       └── crdt_clock-backup.js                   (Added: HybridLogicalClock & LWW register helpers)
 ├── services/
 │   ├── crdt_sync_engine.rb                 (Added: HLC parser/comparator & row-locked LWW-Element-Map resolver)
 │   └── studio_bootstrapper.rb              (Modified: ensure default branches/collaborators/messages & serialize HLC state)
@@ -261,7 +261,7 @@ graph LR
   subgraph BrowserClient[Browser Tab: Stimulus + Canvas2D]
     Studio[studio_controller.js]
     Sync[crdt_sync_controller.js]
-    Clock[crdt_clock.js HLC]
+    Clock[crdt_clock-backup.js HLC]
     Canvas[60fps DAW Canvas]
     HUD[Collaboration HUD & Drawer]
     Studio <-->|DOM Events| Sync
@@ -354,9 +354,9 @@ All components will be validated through fast Minitest unit, channel, and integr
 - Add ActionCable channel and controller integration tests verifying subscription presence, `crdt_delta` persistence and peer broadcast, `ephemeral_telemetry` zero-DB passthrough, chat persistence, and branch switching.
 
 ### ✓ Step 3: Build Client HLC Clock, CRDT Sync Controller & Ghost Canvas Renderer
-`crdt_clock.js` and `crdt_sync_controller.js` manage client HLC watermarks, ActionCable RPCs, offline delta queuing, and ghost cursor/clip drag previews on the `<canvas>` in `studio_controller.js`.
+`crdt_clock-backup.js` and `crdt_sync_controller.js` manage client HLC watermarks, ActionCable RPCs, offline delta queuing, and ghost cursor/clip drag previews on the `<canvas>` in `studio_controller.js`.
 
-- Pin `@rails/actioncable` (`actioncable.esm.js`) and `lib/crdt_clock` in `config/importmap.rb`, and create `app/javascript/lib/crdt_clock.js` implementing `HybridLogicalClock` (`now()`, `receive()`, `compare()`, `shouldApplyField()`).
+- Pin `@rails/actioncable` (`actioncable.esm.js`) and `lib/crdt_clock` in `config/importmap.rb`, and create `../../app/javascript/lib/crdt_clock-backup.js` implementing `HybridLogicalClock` (`now()`, `receive()`, `compare()`, `shouldApplyField()`).
 - Create `app/javascript/controllers/crdt_sync_controller.js` managing the `StudioSyncChannel` subscription, active peer roster, 30fps throttled `ephemeral_telemetry` emission, outbound `crdt_delta` dispatch with `pendingDeltas` offline queue flush on reconnect, live CRDT vector operation feed, studio chat submission, and branch snapshot/checkout actions.
 - Update `app/javascript/controllers/studio_controller.js` to emit local mutations and pointer/fader telemetry events to `crdt_sync_controller.js`, apply inbound remote `crdt_delta_ack` payloads when `remote_hlc > local_hlc`, and render remote collaborator ghost cursors (colored flag + username + tick) and ghost clip drag previews on the DAW `<canvas>`.
 

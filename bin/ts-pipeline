@@ -1,0 +1,35 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+require "fileutils"
+
+ROOT    = File.expand_path("..", __dir__)
+TS_DIR  = File.join(ROOT, "app/typescript")
+JS_DIR  = File.join(ROOT, "app/javascript")
+BIN     = File.join(ROOT, "bin/jyki_ts_strip")
+
+compile_file = lambda do |ts_file|
+  return if ts_file.end_with?(".d.ts") # Type-only declaration files produce no JS!
+  rel    = ts_file.delete_prefix("#{TS_DIR}/")
+  js_out = File.join(JS_DIR, rel.sub(/\.ts$/, ".js"))
+  FileUtils.mkdir_p(File.dirname(js_out))
+  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  ok = system(BIN, ts_file, js_out)
+  ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
+  puts "🔷 [oxc-ts] #{rel} -> .js (#{ms}ms)" if ok
+  ok
+end
+
+# Initial full pass
+Dir.glob("#{TS_DIR}/**/*.ts").each { |f| compile_file.call(f) }
+
+if ARGV.include?("--watch")
+  puts "🔥 [Saanskara TS] Watching #{TS_DIR}/**/*.ts -> #{JS_DIR}/..."
+  snapshot = -> { Dir.glob("#{TS_DIR}/**/*.ts").to_h { |f| [f, File.mtime(f).to_f] } }
+  last = snapshot.call
+  loop do
+    sleep 0.2
+    curr = snapshot.call
+    curr.each { |f, mtime| compile_file.call(f) if last[f] != mtime }
+    last = curr
+  end
+end

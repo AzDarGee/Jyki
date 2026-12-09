@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "lib/*": ["app/typescript/lib/*"],
+      "controllers/*": ["app/typescript/controllers/*"],
+      "@hotwired/stimulus": ["app/typescript/types/shims.d.ts"]
+    }
+  },
+  "include": ["app/typescript/**/*.ts"]
+}

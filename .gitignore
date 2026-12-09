@@ -43,5 +43,7 @@
 research/*.dylib
 /public/wasm/*
 
+# Rust Targets
 /ext/spanda_engine/target/*
 /ext/master_meter/target/*
+/ext/ts_stripper/target/*

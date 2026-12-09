@@ -1,0 +1,11 @@
+[package]
+name = "jyki_ts_strip"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+oxc = { version = "0.161", features = ["semantic", "transformer", "codegen"] }
+
+[profile.release]
+lto = true
+strip = true
