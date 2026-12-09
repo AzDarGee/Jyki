@@ -23,7 +23,7 @@ gem "omniauth-google-oauth2"
 gem "bootsnap", require: false
 gem "kamal", require: false
 gem "thruster", require: false
-gem "image_processing", "~> 2.2"
+gem "image_processing", "~> 2.3"
 gem "aws-sdk-s3", require: false
 gem "devise", "~> 5.0.4"
 
