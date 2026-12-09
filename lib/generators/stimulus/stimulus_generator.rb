@@ -1,6 +1,6 @@
 # frozen_string_literal: true
-# Overrides `bin/rails generate stimulus <name> [targets...]` to generate TypeScript controllers!
 
+# Overrides `bin/rails generate stimulus <name> [targets...]` to generate TypeScript controllers!
 require "rails/generators/named_base"
 
 class StimulusGenerator < Rails::Generators::NamedBase
