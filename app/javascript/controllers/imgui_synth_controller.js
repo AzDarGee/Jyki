@@ -355,6 +355,8 @@ export default class extends Controller {
     ]
 
     async connect() {
+        this.isDisconnected = false
+        this.webglInitialized = false
         this.masterBus = getJykiMasterBus()
         this.droneEnabled = true
         this.audioCtx = null
@@ -432,10 +434,13 @@ export default class extends Controller {
         }
 
         await this.loadWasmScript("/wasm/saanskara_synth.js")
+        if (this.isDisconnected) return
         this.wasm = await window.createSaanskaraSynthModule()
+        if (this.isDisconnected || !this.hasCanvasTarget) return
 
         this.resizeCanvas()
         this.wasm.ccall("init_saanskara_imgui", "number", ["string"], ["#imgui-synth-canvas"])
+        this.webglInitialized = true
         this.syncRagaThemeToImGui()
 
         this.bindMultiTouchEvents()
@@ -1266,7 +1271,8 @@ export default class extends Controller {
         c.style.userSelect = "none"
         c.style.webkitUserSelect = "none"
 
-        window.addEventListener("resize", () => this.resizeCanvas())
+        this.boundResize = () => this.resizeCanvas()
+        window.addEventListener("resize", this.boundResize)
 
         c.addEventListener("pointerdown", (e) => {
             e.preventDefault()
@@ -1316,12 +1322,30 @@ export default class extends Controller {
     }
 
     disconnect() {
+        this.isDisconnected = true
         if (this.seqRafId) cancelAnimationFrame(this.seqRafId)
+        if (this.boundResize) {
+            window.removeEventListener("resize", this.boundResize)
+            this.boundResize = null
+        }
         window.removeEventListener("keydown", this.onKeyDown)
         window.removeEventListener("keyup", this.onKeyUp)
         this.closeInlineInput()
         this.themeObserver?.disconnect()
         this.workletNode?.disconnect()
+        if (this.wasm) {
+            try { this.wasm.pauseMainLoop?.() } catch (_e) {}
+            try { this.wasm._emscripten_cancel_main_loop?.() } catch (_e) {}
+            try { this.wasm.Browser?.mainLoop?.pause?.() } catch (_e) {}
+        }
+        if (this.webglInitialized && this.hasCanvasTarget) {
+            const gl = this.canvasTarget.getContext("webgl2") || this.canvasTarget.getContext("webgl")
+            if (gl && !gl.isContextLost()) {
+                gl.getExtension("WEBGL_lose_context")?.loseContext()
+            }
+            this.webglInitialized = false
+        }
+        this.wasm = null
         if (this.ownsAudioCtx) {
             this.audioCtx?.close()
         }

@@ -628,9 +628,13 @@ export class WebGl2TimelineRenderer {
         this.gl.deleteBuffer(this.instanceVbo)
         this.gl.deleteVertexArray(this.vao)
         this.gl.deleteProgram(this.program)
+        if (!this.gl.isContextLost()) {
+          this.gl.getExtension("WEBGL_lose_context")?.loseContext()
+        }
       } catch (_e) {
         // Ignore cleanup errors
       }
+      this.gl = null
     }
   }
 }
