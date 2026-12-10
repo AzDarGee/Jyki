@@ -7,7 +7,7 @@ namespace :master_meter do
   task :compile do
     puts "🪷 Compiling Jyki Engine (C -> Rust -> Ruby)..."
     Dir.chdir(Rails.root.join("ext/master_meter")) do
-      sh "cargo build --target wasm32-unknown-unknown --release"
+      sh "cargo build --release"
     end
     # source = Rails.root.join("ext", "master_meter", "target", "wasm32-unknown-unknown", "release", "jyki_master_meter.wasm")
     # dest_dir = Rails.root.join("public", "wasm")
