@@ -9,9 +9,9 @@ namespace :master_meter do
     Dir.chdir(Rails.root.join("ext/master_meter")) do
       sh "cargo build --target wasm32-unknown-unknown --release"
     end
-    source = Rails.root.join("ext", "master_meter", "target", "wasm32-unknown-unknown", "release", "jyki_master_meter.wasm")
-    dest_dir = Rails.root.join("public", "wasm")
-    FileUtils.cp(source, dest_dir)
+    # source = Rails.root.join("ext", "master_meter", "target", "wasm32-unknown-unknown", "release", "jyki_master_meter.wasm")
+    # dest_dir = Rails.root.join("public", "wasm")
+    # FileUtils.cp(source, dest_dir)
     puts "✨ Master Meter compiled! Ready for Advaita."
   end
 end
