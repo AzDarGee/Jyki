@@ -22,7 +22,9 @@ RUN mkdir -p "$VENDOR_DIR" "$WASM_OUT_DIR" && \
 # 2. Run the EXACT SAME script you use locally! Zero drift between local & Coolify!
 COPY bin/build-synths ./bin/build-synths
 COPY ext/jyki_synths/ ./ext/jyki_synths/
-RUN chmod +x ./bin/build-synths && ./bin/build-synths --force
+COPY ext/master_meter ./ext/master_meter
+RUN chmod +x ./bin/build-synths && ./bin/build-synths --force && \
+    chmod +x ./bin/build_master_meter && ./bin/build_master_meter --force
 
 # ============================================================================
 # STAGE 2: Rails Base Image
