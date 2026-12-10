@@ -2275,7 +2275,7 @@ export default class extends Controller {
   // ZONE B: Live Master Oscilloscope & Stereo Peak Meter
   async initMasterMeterWasm() {
     try {
-      const resp = await fetch("/wasm/jyki_master_meter.wasm")
+      const resp = await fetch("/wasm/libjyki_master_meter.wasm")
       if (!resp.ok) throw new Error(`HTTP ${resp.status} loading jyki_master_meter.wasm`)
       const bytes = await resp.arrayBuffer()
       const { instance } = await WebAssembly.instantiate(bytes, {})
