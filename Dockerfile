@@ -23,7 +23,7 @@ RUN mkdir -p "$VENDOR_DIR" "$WASM_OUT_DIR" && \
 
 # 2. Copy ext/ and auto-compile EVERY .c synth module in ext/jyki_synths/ (and ext/wasm_modules/)!
 COPY ext/ ./ext/
-RUN for src in ext/jyki_synths/*.c ext/jyki_synths/*.c; do \
+RUN for src in ext/jyki_synths/*.c; do \
       [ -f "$src" ] || continue; \
       base=$(basename "$src" .c); \
       camel=$(echo "$base" | awk -F_ '{for(i=1;i<=NF;i++) printf "%s", toupper(substr($i,1,1)) substr($i,2)}'); \
