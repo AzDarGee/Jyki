@@ -2,20 +2,18 @@
 // Pure C99 Master Meter DSP: K-Weighted LUFS, Stereo Peak Ballistics,
 // Zero-Crossing Scope Trigger & 2048-pt Cooley-Tukey Radix-2 128-Band Logarithmic FFT!
 
-#include <stdint.h>
-
 #ifdef __wasm__
+  typedef int          int32_t;
+  typedef unsigned int uint32_t;
+  #define WASM_EXPORT __attribute__((visibility("default")))
   static inline float fabsf(float x) { return x < 0.0f ? -x : x; }
   static inline float fminf(float a, float b) { return a < b ? a : b; }
   static inline float sqrtf(float x) { return __builtin_sqrtf(x); }
   static inline float log10f(float x) {
       if (x <= 1e-12f) return -12.0f;
       union { float f; uint32_t i; } u = { x };
-      int32_t exp_unbiased = (int32_t)((u.i >> 23) & 0xFFu) - 127;
-      float m = (float)(u.i & 0x7FFFFFu) / 8388608.0f;
-      // 3rd-order minimax polynomial for log2(1 + m) on [0, 1] (max error < 0.005)
-      float log2_m = m * (1.4286068f + m * (-0.6184426f + m * 0.1898358f));
-      return ((float)exp_unbiased + log2_m) * 0.3010299957f;
+      float log2_approx = (float)(((u.i >> 23) & 0xFF) - 127) + (((float)(u.i & 0x7FFFFF)) / 8388608.0f);
+      return log2_approx * 0.3010299957f;
   }
   static inline float expf(float x) {
       if (x < -10.0f) return 0.0f;
@@ -23,37 +21,19 @@
       t *= t; t *= t; t *= t;
       return t < 0.0f ? 0.0f : t;
   }
-  // High-precision freestanding Taylor-series sinf/cosf (folded to [-PI/2, PI/2]) for 2048-pt WASM FFT
   static inline float sinf(float x) {
       const float PI = 3.14159265358979f;
-      const float HALF_PI = 1.57079632679490f;
       const float TWO_PI = 6.28318530717958f;
       while (x >  PI) x -= TWO_PI;
       while (x < -PI) x += TWO_PI;
-      if (x >  HALF_PI) x =  PI - x;
-      if (x < -HALF_PI) x = -PI - x;
       float x2 = x * x;
-      return x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f))));
+      return x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f)));
   }
-  static inline float cosf(float x) {
-      const float PI = 3.14159265358979f;
-      const float HALF_PI = 1.57079632679490f;
-      const float TWO_PI = 6.28318530717958f;
-      while (x >  PI) x -= TWO_PI;
-      while (x < -PI) x += TWO_PI;
-      float sign = 1.0f;
-      if (x > HALF_PI) { x = PI - x; sign = -1.0f; }
-      else if (x < -HALF_PI) { x = -PI - x; sign = -1.0f; }
-      float x2 = x * x;
-      return sign * (1.0f - x2 / 2.0f * (1.0f - x2 / 12.0f * (1.0f - x2 / 30.0f * (1.0f - x2 / 56.0f))));
-  }
+  static inline float cosf(float x) { return sinf(x + 1.57079632679f); }
   static inline float powf(float base, float exp_val) {
-      // Exact base-2 / natural-log identity for log-frequency bin mapping
       if (base <= 0.0f) return 0.0f;
       float ln_base = log10f(base) * 2.30258509f;
-      float y = exp_val * ln_base;
-      // exp(y) via 2^(y / ln2) integer + fractional split
-      float log2_y = y * 1.44269504f;
+      float log2_y = (exp_val * ln_base) * 1.44269504f;
       int32_t k = (int32_t)(log2_y >= 0 ? log2_y : (log2_y - 1.0f));
       float f = log2_y - (float)k;
       float pow2_f = 1.0f + f * (0.693147f + f * (0.240226f + f * 0.055504f));
@@ -65,7 +45,9 @@
       return u.fl * pow2_f;
   }
 #else
+  #include <stdint.h>
   #include <math.h>
+  #define WASM_EXPORT
 #endif
 
 #define FFT_SIZE 2048
@@ -338,3 +320,50 @@ float c_meter_get_lufs(void)      { return g_meter.lufs; }
 int32_t c_meter_get_trigger(void) { return g_meter.trigger_offset; }
 float c_meter_get_peak_l(void)    { return g_meter.env_l; }
 float c_meter_get_peak_r(void)    { return g_meter.env_r; }
+
+// ============================================================================
+// STANDALONE WASM EXPORTS (Replaces Rust src/lib.rs — Zero Rust Required!)
+// ============================================================================
+#define MAX_SAMPLES 2048
+
+static float   g_left_buf[MAX_SAMPLES];
+static float   g_right_buf[MAX_SAMPLES];
+static float   g_mono_scope_buf[MAX_SAMPLES];
+static float   g_fft_bars_buf[FFT_BARS];
+static int32_t g_meter_mode = 0; // 0 = WAVE, 1 = FFT
+
+WASM_EXPORT float*  meter_left_ptr(void)  { return g_left_buf; }
+WASM_EXPORT float*  meter_right_ptr(void) { return g_right_buf; }
+WASM_EXPORT float*  meter_scope_ptr(void) { return g_mono_scope_buf; }
+WASM_EXPORT float*  meter_fft_ptr(void)   { return g_fft_bars_buf; }
+WASM_EXPORT int32_t meter_fft_bins(void)  { return FFT_BARS; }
+WASM_EXPORT void    meter_set_mode(int32_t mode) { g_meter_mode = (mode == 1) ? 1 : 0; }
+WASM_EXPORT int32_t meter_get_mode(void)  { return g_meter_mode; }
+WASM_EXPORT void    meter_reset(void)     { c_meter_reset(); }
+
+WASM_EXPORT int32_t meter_process(int32_t len, float sample_rate, float dt_sec) {
+    if (len < 0) len = 0;
+    if (len > MAX_SAMPLES) len = MAX_SAMPLES;
+
+    c_meter_process_stereo(g_left_buf, g_right_buf, len, sample_rate, dt_sec);
+
+    if (g_meter_mode == 1) {
+        c_meter_compute_fft(g_left_buf, g_right_buf, len, sample_rate, dt_sec, g_fft_bars_buf);
+        return FFT_BARS;
+    }
+
+    int32_t trig = c_meter_get_trigger();
+    if (trig < 0) trig = 0;
+    if (trig >= len && len > 0) trig = len - 1;
+    int32_t out_len = len - trig;
+    for (int32_t i = 0; i < out_len; i++) {
+        g_mono_scope_buf[i] = 0.5f * (g_left_buf[trig + i] + g_right_buf[trig + i]);
+    }
+    return out_len;
+}
+
+WASM_EXPORT float meter_bar_pct_l(void) { return c_meter_bar_pct_l(); }
+WASM_EXPORT float meter_bar_pct_r(void) { return c_meter_bar_pct_r(); }
+WASM_EXPORT float meter_lufs(void)      { return c_meter_get_lufs(); }
+WASM_EXPORT float meter_peak_l(void)    { return c_meter_get_peak_l(); }
+WASM_EXPORT float meter_peak_r(void)    { return c_meter_get_peak_r(); }
