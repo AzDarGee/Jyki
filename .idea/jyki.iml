@@ -40,7 +40,7 @@
     <orderEntry type="library" scope="PROVIDED" name="activerecord (v8.1.4.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="activestorage (v8.1.4.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="activesupport (v8.1.4.1, rbenv: 4.0.9) [gem]" level="project" />
-    <orderEntry type="library" scope="PROVIDED" name="addressable (v2.9.2, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="addressable (v2.10.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="anonymous_loader (v0.1.5, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="ast (v2.4.3, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="auth-sanitizer (v0.2.5, rbenv: 4.0.9) [gem]" level="project" />
@@ -84,7 +84,6 @@
     <orderEntry type="library" scope="PROVIDED" name="hashie (v5.2.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="TEST" name="hotwire-spark (v0.1.13, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="i18n (v1.15.2, rbenv: 4.0.9) [gem]" level="project" />
-    <orderEntry type="library" scope="PROVIDED" name="image_processing (v2.2.2, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="importmap-rails (v2.2.3, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="io-console (v0.9.5, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="irb (v1.18.0, rbenv: 4.0.9) [gem]" level="project" />
@@ -125,7 +124,7 @@
     <orderEntry type="library" scope="PROVIDED" name="ostruct (v0.6.3, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="parallel (v2.3.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="parser (v3.3.13.0, rbenv: 4.0.9) [gem]" level="project" />
-    <orderEntry type="library" scope="PROVIDED" name="pg (v1.7.0, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="pg (v1.7.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="pp (v0.6.4, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="prettyprint (v0.2.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="prism (v1.9.0, rbenv: 4.0.9) [gem]" level="project" />
@@ -133,7 +132,7 @@
     <orderEntry type="library" scope="PROVIDED" name="pry (v0.16.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="TEST" name="pry-rails (v0.3.11, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="public_suffix (v7.0.5, rbenv: 4.0.9) [gem]" level="project" />
-    <orderEntry type="library" scope="PROVIDED" name="puma (v8.1.2, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="puma (v8.1.4, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="raabro (v1.5.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="racc (v1.8.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="rack (v3.2.9, rbenv: 4.0.9) [gem]" level="project" />
@@ -161,9 +160,9 @@
     <orderEntry type="library" scope="PROVIDED" name="rubocop-rails (v2.38.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="TEST" name="rubocop-rails-omakase (v1.1.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="ruby-progressbar (v1.13.0, rbenv: 4.0.9) [gem]" level="project" />
-    <orderEntry type="library" scope="PROVIDED" name="rubyzip (v3.7.0, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="rubyzip (v3.7.1, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="securerandom (v0.4.1, rbenv: 4.0.9) [gem]" level="project" />
-    <orderEntry type="library" scope="TEST" name="selenium-webdriver (v4.52.0, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="TEST" name="selenium-webdriver (v4.54.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="snaky_hash (v2.0.9, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="solid_cable (v4.1.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="solid_cache (v1.0.10, rbenv: 4.0.9) [gem]" level="project" />
