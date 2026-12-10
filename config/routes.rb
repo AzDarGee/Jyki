@@ -69,5 +69,5 @@ Rails.application.routes.draw do
   # root "home#index"
   root "workstation#index"
 
-  resource :spanda_simulator, only: [ :show, :create ]
+  resource :spanda_simulator, only: [ :show ]
 end

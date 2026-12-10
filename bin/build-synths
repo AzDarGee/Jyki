@@ -1,0 +1,59 @@
+#!/bin/sh
+set -e
+
+# Support both Docker (emcc already on PATH) and local WSL2/Mac (~/.emsdk)
+export PATH="$HOME/.emsdk/upstream/emscripten:$PATH"
+
+VENDOR_DIR="${VENDOR_DIR:-tmp/vendor_clay_nvg}"
+OUT_DIR="${WASM_OUT_DIR:-public/wasm}"
+FORCE=0
+[ "$1" = "--force" ] && FORCE=1
+
+mkdir -p "$VENDOR_DIR" "$OUT_DIR"
+
+# 1. Fetch & precompile Clay + NanoVG ONCE into libnvg.a
+if [ ! -f "$VENDOR_DIR/clay.h" ]; then
+  echo "⬇️  Fetching clay.h..."
+  curl -fsSL https://raw.githubusercontent.com/nicbarker/clay/main/clay.h -o "$VENDOR_DIR/clay.h"
+fi
+
+if [ ! -d "$VENDOR_DIR/nanovg" ]; then
+  echo "⬇️  Fetching nanovg..."
+  git clone --depth 1 https://github.com/memononen/nanovg.git "$VENDOR_DIR/nanovg"
+fi
+
+if [ ! -f "$VENDOR_DIR/libnvg.a" ]; then
+  echo "⚙️  Compiling cached NanoVG archive (libnvg.a)..."
+  emcc -O3 -c "$VENDOR_DIR/nanovg/src/nanovg.c" -I"$VENDOR_DIR/nanovg/src" -o "$VENDOR_DIR/nanovg.o"
+  emar rcs "$VENDOR_DIR/libnvg.a" "$VENDOR_DIR/nanovg.o"
+fi
+
+# 2. Auto-discover & compile EVERY synth in ext/jyki_synths/*.c
+BUILT=0
+for src in ext/jyki_synths/*.c; do
+  [ -f "$src" ] || continue
+  base=$(basename "$src" .c)
+  out_js="$OUT_DIR/${base}.js"
+  out_wasm="$OUT_DIR/${base}.wasm"
+
+  # Locally skip unchanged synths unless --force is passed!
+  if [ "$FORCE" -eq 0 ] && [ -f "$out_wasm" ] && [ "$out_wasm" -nt "$src" ]; then
+    echo "⚡ [Up to date] ${base}.wasm"
+    continue
+  fi
+
+  camel=$(echo "$base" | awk -F_ '{for(i=1;i<=NF;i++) printf "%s", toupper(substr($i,1,1)) substr($i,2)}')
+  echo "🌿 Compiling $src -> $out_wasm (create${camel}Module)..."
+
+  emcc -O3 "$src" "$VENDOR_DIR/libnvg.a" \
+    -I"$VENDOR_DIR" -I"$VENDOR_DIR/nanovg/src" \
+    -s USE_WEBGL2=1 -s FULL_ES3=1 -s ALLOW_MEMORY_GROWTH=1 -s MODULARIZE=1 \
+    -s EXPORT_NAME="create${camel}Module" \
+    -s EXPORTED_RUNTIME_METHODS='["ccall","cwrap","UTF8ToString","HEAPF32"]' \
+    -o "$out_js"
+
+  echo "✅ Built ${base}.wasm ($(du -h "$out_wasm" | cut -f1))"
+  BUILT=$((BUILT + 1))
+done
+
+echo "🎛️  Synth WASM pipeline complete ($BUILT rebuilt)."
