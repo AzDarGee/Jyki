@@ -23,6 +23,7 @@ RUN mkdir -p "$VENDOR_DIR" "$WASM_OUT_DIR" && \
 COPY bin/build-synths ./bin/build-synths
 COPY ext/jyki_synths/ ./ext/jyki_synths/
 COPY bin/build_master_meter ./bin/build_master_meter
+COPY ext/master_meter ./ext/master_meter
 RUN chmod +x ./bin/build-synths && ./bin/build-synths --force && \
     chmod +x ./bin/build_master_meter && ./bin/build_master_meter --force
 
