@@ -2285,7 +2285,7 @@ export default class extends Controller {
       if (this.hasHudWasmStatusTarget) {
         this.hudWasmStatusTarget.textContent = "RUST+C · LIVE"
       }
-      console.log("✅ [MasterMeter] Rust+C WASM loaded:", Object.keys(this.meterWasm))
+      // console.log("✅ [MasterMeter] Rust+C WASM loaded:", Object.keys(this.meterWasm))
     } catch (err) {
       console.error("❌ [MasterMeter] WASM load failed:", err)
     }

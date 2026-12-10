@@ -21,9 +21,9 @@ RUN mkdir -p "$VENDOR_DIR" "$WASM_OUT_DIR" && \
     emcc -O3 -c "$VENDOR_DIR/nanovg/src/nanovg.c" -I"$VENDOR_DIR/nanovg/src" -o "$VENDOR_DIR/nanovg.o" && \
     emar rcs "$VENDOR_DIR/libnvg.a" "$VENDOR_DIR/nanovg.o"
 
-# 2. Copy ext/ and auto-compile EVERY .c synth module in ext/jyki_synths/ (and ext/wasm_modules/)!
+# 2. Copy ext/ and auto-compile EVERY .c synth module in ext/jyki_synths/ & ext/wasm_modules/!
 COPY ext/ ./ext/
-RUN for src in ext/jyki_synths/*.c ext/jyki_synths/*.c; do \
+RUN for src in ext/jyki_synths/*.c ext/wasm_modules/*.c; do \
       [ -f "$src" ] || continue; \
       base=$(basename "$src" .c); \
       camel=$(echo "$base" | awk -F_ '{for(i=1;i<=NF;i++) printf "%s", toupper(substr($i,1,1)) substr($i,2)}'); \
@@ -83,14 +83,29 @@ RUN bundle install && \
     rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git && \
     bundle exec bootsnap precompile -j 1 --gemfile
 
-# Copy application code & all compiled WASM synth modules
+# Copy application code & all compiled C99 WASM synth modules
 COPY . .
+RUN mkdir -p ./public/wasm
 COPY --from=wasm-build /out/* ./public/wasm/
 
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+# Install Rust + wasm32 target for Rust WASM modules (e.g. jyki_master_meter.wasm) & spanda:compile
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable && \
+    /root/.cargo/bin/rustup target add wasm32-unknown-unknown
 ENV PATH="/root/.cargo/bin:${PATH}"
 
+# Build Rust WASM modules (auto-detects ext/jyki_master_meter or ext/master_meter)
+RUN for dir in ext/master_meter; do \
+      [ -f "$dir/Cargo.toml" ] || continue; \
+      echo "🦀 Compiling Rust WASM: $dir -> public/wasm/"; \
+      (cd "$dir" && cargo build --target wasm32-unknown-unknown --release) && \
+      cp "$dir"/target/wasm32-unknown-unknown/release/*.wasm ./public/wasm/; \
+    done
+
+# Compile Spanda / TypeScript / native extensions
 RUN bundle exec rails spanda:compile
+
+# Strip heavy Cargo target/ caches so Stage 4 stays ultra-lean
+RUN rm -rf ext/*/target
 
 # Precompile bootsnap code for faster boot times.
 RUN bundle exec bootsnap precompile -j 1 app/ lib/

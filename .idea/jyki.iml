@@ -84,6 +84,7 @@
     <orderEntry type="library" scope="PROVIDED" name="hashie (v5.2.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="TEST" name="hotwire-spark (v0.1.13, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="i18n (v1.15.2, rbenv: 4.0.9) [gem]" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="image_processing (v2.3.0, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="importmap-rails (v2.2.3, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="io-console (v0.9.5, rbenv: 4.0.9) [gem]" level="project" />
     <orderEntry type="library" scope="PROVIDED" name="irb (v1.18.0, rbenv: 4.0.9) [gem]" level="project" />
