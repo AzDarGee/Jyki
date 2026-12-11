@@ -98,7 +98,7 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
 
     get workstation_url
     assert_response :success
-    target_track = Track.order(:position, :id).second
+    target_track = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME).tracks.order(:position, :id).second
     assert_not_nil target_track
 
     # Verify sound browser card exposes item id and audition / insert-at-cursor controls

@@ -114,16 +114,22 @@ export default class extends Controller {
     this.boundPeerLeave = (e) => this.onPeerLeave(e.detail)
     this.boundImGuiMidiClip = (e) => this.onImGuiMidiClipRecorded(e)
     this.boundDeviceChange = () => this.refreshAudioOutputDevices()
+    this.boundWorkstationThemeChanged = (e) => {
+      const theme = e?.detail?.theme
+      if (theme) this.applyThemeUI(theme, false, { broadcast: false })
+    }
     this.element.addEventListener("crdt:ready", this.boundCrdtReady)
     this.element.addEventListener("crdt:remote-delta", this.boundRemoteDelta)
     this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteTelemetry)
     this.element.addEventListener("crdt:peer-leave", this.boundPeerLeave)
     this.element.addEventListener("imgui:midi-clip-recorded", this.boundImGuiMidiClip)
+    window.addEventListener("workstation:theme-changed", this.boundWorkstationThemeChanged)
     if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === "function") {
       navigator.mediaDevices.addEventListener("devicechange", this.boundDeviceChange)
     }
 
-    this.applyThemeUI(this.project.theme_name || "midnight", false)
+    const initialTheme = document.documentElement.getAttribute("data-theme") || this.element.getAttribute("data-theme") || this.project.theme_name || "midnight"
+    this.applyThemeUI(initialTheme, false, { broadcast: false })
     this.applyWorkspaceModeUI(this.project.workspace_mode || "daw", false)
     this.updateClockReadout()
     this.refreshAudioOutputDevices()
@@ -146,6 +152,7 @@ export default class extends Controller {
     if (this.boundRemoteTelemetry) this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteTelemetry)
     if (this.boundPeerLeave) this.element.removeEventListener("crdt:peer-leave", this.boundPeerLeave)
     if (this.boundImGuiMidiClip) this.element.removeEventListener("imgui:midi-clip-recorded", this.boundImGuiMidiClip)
+    if (this.boundWorkstationThemeChanged) window.removeEventListener("workstation:theme-changed", this.boundWorkstationThemeChanged)
     if (this.boundDeviceChange && navigator.mediaDevices && typeof navigator.mediaDevices.removeEventListener === "function") {
       navigator.mediaDevices.removeEventListener("devicechange", this.boundDeviceChange)
     }
@@ -160,21 +167,33 @@ export default class extends Controller {
     const theme = event.currentTarget.dataset.setTheme || event.currentTarget.dataset.themeParam
     if (!theme) return
 
-    this.applyThemeUI(theme, false)
+    this.applyThemeUI(theme, false, { broadcast: true })
   }
 
-  applyThemeUI(themeName, persist = false) {
+  applyThemeUI(themeName, persist = false, { broadcast = false } = {}) {
     const root = document.documentElement
     root.setAttribute("data-theme", themeName)
+    root.classList.remove("theme-midnight", "theme-saffron", "theme-frost", "dark", "light")
+    root.classList.add(`theme-${themeName}`, themeName === "frost" ? "light" : "dark")
+    if (document.body) {
+      document.body.setAttribute("data-theme", themeName)
+    }
     this.element.setAttribute("data-theme", themeName)
     try {
-      localStorage.setItem("jaku_studio_theme", themeName)
+      localStorage.setItem("jaku-studio-theme", themeName)
     } catch (_) {}
 
     this.themeButtonTargets.forEach((btn) => {
       const isMatch = btn.dataset.setTheme === themeName
       btn.setAttribute("aria-pressed", isMatch ? "true" : "false")
     })
+
+    if (broadcast) {
+      this.element.dispatchEvent(new CustomEvent("studio:theme-changed", {
+        bubbles: true,
+        detail: { theme: themeName }
+      }))
+    }
 
     requestAnimationFrame(() => {
       this.updateTokenInspector(themeName)

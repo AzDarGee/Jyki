@@ -5,7 +5,7 @@ class WorkstationController < ApplicationController
 
   before_action :set_isolation_headers
   before_action :authenticate_user!, only: [ :ai_analysis ]
-  before_action :load_workstation_state, only: [ :index ]
+  before_action :load_workstation_state, only: [ :index, :studio ]
 
   WORKSTATION_PROJECT_NAME = "Jaku Workstation Session"
 
@@ -155,6 +155,15 @@ class WorkstationController < ApplicationController
   def index
   end
 
+  def studio
+    @initial_mode_override = "studio"
+    @user_ui_state = @user_ui_state.merge("mode" => "studio") if @user_ui_state.is_a?(Hash)
+
+    respond_to do |format|
+      format.html { render :index }
+      format.json { render json: { ok: true, project: @studio_payload } }
+    end
+  end
   def create_track
     track_params = params.expect(track: [ :kind, :name ])
     kind = track_params[:kind].to_s.downcase
@@ -726,12 +735,32 @@ class WorkstationController < ApplicationController
   private
 
     def set_isolation_headers
-      response.set_header("Cross-Origin-Opener-Policy", "same-origin")
-      response.set_header("Cross-Origin-Embedder-Policy", "credentialless")
-      response.set_header("Cross-Origin-Resource-Policy", "same-origin")
+      # response.set_header("Cross-Origin-Opener-Policy", "same-origin")
+      # response.set_header("Cross-Origin-Embedder-Policy", "credentialless")
+      # response.set_header("Cross-Origin-Resource-Policy", "same-origin")
+    end
+
+    def load_studio_state
+      @studio_project = if params[:project_id].present?
+        StudioBootstrapper.load_full_project(params[:project_id])
+      else
+        StudioBootstrapper.ensure_default_project!
+      end
+      @studio_tracks = @studio_project.tracks.sort_by { |t| [ t.position, t.id ] }
+      @studio_branches = CrdtBranch.default_branches
+      @studio_active_branch = @studio_project.crdt_branch || @studio_branches.first
+      slug_scope = [ @studio_project.slug, "proj_default" ].compact.uniq
+      @studio_collaborators = ProjectCollaborator.where(project_slug: slug_scope).order(:id).to_a
+      @studio_collaborators = ProjectCollaborator.default_roster_for("proj_default") if @studio_collaborators.empty?
+      @studio_chat_messages = StudioChatMessage.where(room_type: "project_room").order(:id).last(30)
+      @studio_chat_messages = StudioChatMessage.default_messages_for("project_room") if @studio_chat_messages.empty?
+      @studio_payload = StudioBootstrapper.serialize_project(@studio_project)
+      @studio_payload_json = @studio_payload.to_json
     end
 
     def load_workstation_state
+      @initial_mode_override = params[:mode].to_s if %w[create dj studio].include?(params[:mode].to_s)
+
       if user_signed_in?
         project = resolve_workstation_project!
         @project = project
@@ -931,6 +960,8 @@ class WorkstationController < ApplicationController
       ]
 
       @chat_messages = (user_signed_in? && @project_access_granted) ? StudioChatMessage.default_messages_for("project_room") : []
+      @user_ui_state = @user_ui_state.merge("mode" => @initial_mode_override) if @initial_mode_override.present? && @user_ui_state.is_a?(Hash)
+      load_studio_state
     end
 
     def build_guest_sandbox_tracks
