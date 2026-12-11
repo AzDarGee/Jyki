@@ -23,9 +23,18 @@ class SoundLibraryItem < ApplicationRecord
   MAX_FILE_SIZE = 100.megabytes
 
   belongs_to :user, inverse_of: :sound_library_items
+  belongs_to :project, optional: true, inverse_of: :sound_library_items
   has_one_attached :file
 
-  scope :recent_first, -> { with_attached_file.order(created_at: :desc, id: :desc) }
+  scope :recent_first, -> { with_attached_file.includes(:project).order(created_at: :desc, id: :desc) }
+
+  def self.folder_key_for(project_id)
+    project_id.present? ? "project_#{project_id}" : "unassigned"
+  end
+
+  def folder_key
+    self.class.folder_key_for(project_id)
+  end
 
   before_validation :populate_metadata_from_file
 

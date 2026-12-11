@@ -87,6 +87,8 @@
       <%= render "workstation/sound_browser",
             library_items: @library_items,
             user_sound_library_items: @user_sound_library_items,
+            user_sound_library_folders: @user_sound_library_folders,
+            active_project: @project,
             ui_state: ui_state if can_collaborate %>
 
       <%# Column 2 & 3 Wrapper: Center Stage Header + Track Headers + Multi-Backend DAW Timeline %>

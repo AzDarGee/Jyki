@@ -3880,6 +3880,11 @@ export default class extends Controller {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(11, 19)
       const fileName = `rec_take_${takeNumber}_${stamp}.wav`
       formData.append("sound_library_item[file]", capture.wavBlob, fileName)
+      const workstationEl = document.getElementById("jaku_workstation")
+      const activeProjectId = workstationEl?.dataset?.workstationProjectIdValue
+      if (activeProjectId) {
+        formData.append("sound_library_item[project_id]", String(activeProjectId))
+      }
 
       const response = await fetch("/workstation/sound_library_items.json", {
         method: "POST",
@@ -3907,12 +3912,20 @@ export default class extends Controller {
         clip.url = uploaded.url
       })
 
-      // Dynamically inject new take into Sound Browser -> My Samples list
-      const listEl = document.getElementById("sound_browser_user_items")
+      // Dynamically inject new take into Sound Browser -> My Samples project folder list
+      const listEl =
+        (data.folder_list_dom_id && document.getElementById(data.folder_list_dom_id)) ||
+        document.getElementById("sound_browser_user_items")
       if (listEl && uploaded.card_html) {
         listEl.insertAdjacentHTML("afterbegin", uploaded.card_html)
         const emptyEl = document.getElementById("sound_browser_empty_state")
         if (emptyEl) emptyEl.classList.add("hidden")
+        const folderEmptyEl = data.folder_empty_dom_id && document.getElementById(data.folder_empty_dom_id)
+        if (folderEmptyEl) folderEmptyEl.classList.add("hidden")
+      }
+      const folderCountEl = data.folder_count_dom_id && document.getElementById(data.folder_count_dom_id)
+      if (folderCountEl && typeof data.folder_count === "number") {
+        folderCountEl.textContent = String(data.folder_count)
       }
       const countEl = document.getElementById("sound_browser_my_samples_count")
       if (countEl && typeof data.total_count === "number") {

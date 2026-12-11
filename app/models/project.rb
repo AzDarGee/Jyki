@@ -383,6 +383,7 @@ class Project < ApplicationRecord
   has_many :midi_clips, dependent: :destroy, inverse_of: :project
   has_many :tracks, -> { order(:position, :id) }, dependent: :destroy, inverse_of: :project
   has_many :audio_samples, dependent: :nullify, inverse_of: :project
+  has_many :sound_library_items, dependent: :nullify, inverse_of: :project
   has_many :project_collaborators, foreign_key: :project_slug, primary_key: :slug, dependent: :destroy
 
   enum :workspace_mode, {

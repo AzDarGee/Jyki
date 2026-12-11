@@ -608,6 +608,37 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_equal "1762809520000-0001-node_ws_a", project.reload.state_jsonb.dig("tombstones", client_uuid)
   end
 
+  test "persists studio mode in ui_state and reloads back on the studio tab like dj and create" do
+    user = create_confirmed_producer("studio_mode_persist")
+    sign_in user
+    get workstation_url
+    assert_response :success
+
+    patch workstation_ui_state_url, params: {
+      ui_state: { mode: "studio" }
+    }, as: :json
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal "studio", body.dig("ui_state", "mode")
+
+    # Reloading root/workstation should render back on the studio tab
+    get root_url
+    assert_response :success
+    assert_select "#jaku_workstation[data-workstation-mode-value='studio']"
+    assert_select "button[data-mode='studio'][aria-selected='true']"
+    assert_select "#saanskara-daw.flex"
+    assert_select "#jyki_create_workspace.hidden"
+
+    # Guest sanitization also preserves studio mode
+    sign_out user
+    patch workstation_ui_state_url, params: {
+      ui_state: { mode: "studio" }
+    }, as: :json
+    assert_response :success
+    guest_body = JSON.parse(response.body)
+    assert_equal "studio", guest_body.dig("ui_state", "mode")
+  end
+
   private
 
     def create_confirmed_producer(prefix)

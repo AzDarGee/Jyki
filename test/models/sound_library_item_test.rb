@@ -62,4 +62,28 @@ class SoundLibraryItemTest < ActiveSupport::TestCase
     assert_not item.valid?
     assert_match(/must be an audio or MIDI file/, item.errors[:file].join(", "))
   end
+
+  test "optionally belongs to a project and nullifies project_id when project is destroyed" do
+    project = Project.create!(
+      user: @user,
+      name: "Midnight Raga Beat",
+      project_type: "beat",
+      bpm: 132.0
+    )
+
+    item = @user.sound_library_items.new(project: project)
+    item.file.attach(
+      io: StringIO.new("RIFF\x00\x00\x00\x00WAVEfmt "),
+      filename: "tabla_loop.wav",
+      content_type: "audio/wav"
+    )
+
+    assert item.save, item.errors.full_messages.to_sentence
+    assert_equal project, item.project
+    assert_includes project.sound_library_items, item
+
+    project.destroy!
+    item.reload
+    assert_nil item.project_id
+  end
 end

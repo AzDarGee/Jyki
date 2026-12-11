@@ -120,6 +120,105 @@ class Workstation::SoundLibraryItemsControllerTest < ActionDispatch::Integration
     assert_includes response.body, "sound_library_item_#{producer_item.id}"
   end
 
+  test "associates uploaded samples with the active project and targets that project folder in turbo stream and json" do
+    project_a = Project.create!(user: @producer, name: "Raga Beats", project_type: "beat", bpm: 130.0)
+    other_user_project = Project.create!(user: @other_producer, name: "Private Vault", project_type: "beat", bpm: 120.0)
+
+    sign_in @producer
+
+    wav = uploaded_temp_file("kick_raga.wav", "audio/wav", "RIFF\x00\x00\x00\x00WAVEfmt ")
+    assert_difference -> { project_a.sound_library_items.count }, 1 do
+      post workstation_sound_library_items_url,
+           params: { sound_library_item: { project_id: project_a.id, files: [ wav ] } },
+           as: :turbo_stream
+    end
+
+    assert_response :success
+    assert_includes response.body, "sound_browser_folder_items_project_#{project_a.id}"
+    assert_includes response.body, "sound_browser_folder_count_project_#{project_a.id}"
+
+    # JSON upload (used by live recording) returns folder DOM targets and links to project
+    rec_wav = uploaded_temp_file("rec_take_1.wav", "audio/wav", "RIFF\x00\x00\x00\x00WAVEfmt ")
+    assert_difference -> { project_a.sound_library_items.count }, 1 do
+      post workstation_sound_library_items_url(format: :json),
+           params: { sound_library_item: { project_id: project_a.id, file: rec_wav } }
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal project_a.id, json["items"].first["project_id"]
+    assert_equal "sound_browser_folder_items_project_#{project_a.id}", json["folder_list_dom_id"]
+    assert_equal "sound_browser_folder_count_project_#{project_a.id}", json["folder_count_dom_id"]
+    assert_equal 2, json["folder_count"]
+
+    # Unauthorized project_id must not be linked
+    sneaky_wav = uploaded_temp_file("sneaky.wav", "audio/wav", "RIFF\x00\x00\x00\x00WAVEfmt ")
+    post workstation_sound_library_items_url,
+         params: { sound_library_item: { project_id: other_user_project.id, files: [ sneaky_wav ] } },
+         as: :turbo_stream
+    assert_response :success
+    assert_nil @producer.sound_library_items.find_by!(title: "sneaky.wav").project_id
+  end
+
+  test "organizes My Samples drawer into project folders with active project first and other projects accessible" do
+    project_a = Project.create!(user: @producer, name: "Alpha Beat", project_type: "beat", bpm: 140.0)
+    project_b = Project.create!(user: @producer, name: "Beta Ambient", project_type: "album", bpm: 95.0)
+
+    sample_a = @producer.sound_library_items.new(project: project_a)
+    sample_a.file.attach(io: StringIO.new("RIFFWAVE"), filename: "alpha_kick.wav", content_type: "audio/wav")
+    sample_a.save!
+
+    sample_b = @producer.sound_library_items.new(project: project_b)
+    sample_b.file.attach(io: StringIO.new("RIFFWAVE"), filename: "beta_pad.wav", content_type: "audio/wav")
+    sample_b.save!
+
+    unassigned = @producer.sound_library_items.new
+    unassigned.file.attach(io: StringIO.new("RIFFWAVE"), filename: "general_fx.wav", content_type: "audio/wav")
+    unassigned.save!
+
+    sign_in @producer
+
+    # Open workstation on Alpha Beat
+    get workstation_url(project_uuid: project_a.uuid)
+    assert_response :success
+
+    # Upload form carries active project_id
+    assert_select "[data-zone='sound-browser'] input[name='sound_library_item[project_id]'][value='#{project_a.id}']"
+
+    # Alpha Beat folder is current and expanded by default, containing alpha_kick.wav
+    assert_select "#sound_browser_folder_project_#{project_a.id}[data-current-project='true'][data-folder-open='true']" do
+      assert_select "#sound_browser_folder_count_project_#{project_a.id}", "1"
+      assert_select "#sound_browser_folder_items_project_#{project_a.id} #sound_library_item_#{sample_a.id}", /alpha_kick\.wav/
+    end
+
+    # Beta Ambient folder is present, collapsed by default, and contains beta_pad.wav
+    assert_select "#sound_browser_folder_project_#{project_b.id}[data-current-project='false'][data-folder-open='false']" do
+      assert_select "#sound_browser_folder_count_project_#{project_b.id}", "1"
+      assert_select "#sound_browser_folder_items_project_#{project_b.id} #sound_library_item_#{sample_b.id}", /beta_pad\.wav/
+    end
+
+    # Unassigned sample is in the General Library folder
+    assert_select "#sound_browser_folder_unassigned #sound_library_item_#{unassigned.id}", /general_fx\.wav/
+
+    # Active project folder appears before other project folders
+    assert_operator response.body.index("sound_browser_folder_project_#{project_a.id}"), :<, response.body.index("sound_browser_folder_project_#{project_b.id}")
+
+    # Switch to Beta Ambient -> Beta becomes current & expanded, Alpha becomes collapsed
+    get workstation_url(project_uuid: project_b.uuid)
+    assert_response :success
+    assert_select "#sound_browser_folder_project_#{project_b.id}[data-current-project='true'][data-folder-open='true']"
+    assert_select "#sound_browser_folder_project_#{project_a.id}[data-current-project='false'][data-folder-open='false']"
+    assert_operator response.body.index("sound_browser_folder_project_#{project_b.id}"), :<, response.body.index("sound_browser_folder_project_#{project_a.id}")
+
+    # Deleting sample from Beta Ambient updates that folder's count and shows its empty hint
+    assert_difference -> { project_b.sound_library_items.count }, -1 do
+      delete workstation_sound_library_item_url(sample_b), as: :turbo_stream
+    end
+    assert_response :success
+    assert_includes response.body, "sound_browser_folder_count_project_#{project_b.id}"
+    assert_includes response.body, "sound_browser_folder_empty_project_#{project_b.id}"
+  end
+
   private
 
     def uploaded_temp_file(filename, content_type, content)

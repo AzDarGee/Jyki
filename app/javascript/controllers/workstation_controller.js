@@ -18,7 +18,8 @@ export default class extends Controller {
     "createWorkspace", "djWorkspace", "studioWorkspace",
     "songView", "ideasView",
     "soundBrowser", "librarySearch", "libraryTabButton", "libraryList", "libraryCard",
-    "soundUploadForm", "soundUploadInput", "soundEmptyState",
+    "userSamplesContainer", "sampleFolder",
+    "soundUploadForm", "soundUploadInput", "soundUploadProjectId", "soundEmptyState",
     "playButton", "stopButton", "recordButton", "recordingStatusBadge", "recordingStatusLabel",
     "bpmDisplay", "bpmInput", "bpmEditButton", "positionDisplay", "timecodeDisplay", "timeSignatureButton",
     "editCursorDisplay", "editCursorButton",
@@ -1243,16 +1244,42 @@ export default class extends Controller {
     this.filterLibrary()
   }
 
+  toggleSampleFolder(event) {
+    const button = event.currentTarget
+    const folder = button.closest("[data-workstation-target='sampleFolder']")
+    if (!folder) return
+
+    const nextOpen = folder.dataset.folderOpen !== "true"
+    folder.dataset.folderOpen = nextOpen ? "true" : "false"
+    this.applySampleFolderVisualState(folder, nextOpen)
+  }
+
+  applySampleFolderVisualState(folder, isOpen) {
+    const body = folder.querySelector("[data-folder-body='true']")
+    const button = folder.querySelector("button[aria-expanded]")
+    const chevron = folder.querySelector("[data-folder-chevron]")
+
+    if (body) body.classList.toggle("hidden", !isOpen)
+    if (button) button.setAttribute("aria-expanded", isOpen ? "true" : "false")
+    if (chevron) chevron.textContent = isOpen ? "▾" : "▸"
+  }
+
   filterLibrary() {
     const query = this.hasLibrarySearchTarget ? this.librarySearchTarget.value.trim().toLowerCase() : ""
+    const isMySamples = this.libraryTabValue === "my_samples"
     let visibleUserCount = 0
+
+    if (this.hasUserSamplesContainerTarget) {
+      this.userSamplesContainerTarget.classList.toggle("hidden", !isMySamples)
+    }
 
     this.libraryCardTargets.forEach((card) => {
       const matchesTab = card.dataset.category === this.libraryTabValue
       const matchesQuery =
         !query ||
         (card.dataset.title && card.dataset.title.includes(query)) ||
-        (card.dataset.subtitle && card.dataset.subtitle.includes(query))
+        (card.dataset.subtitle && card.dataset.subtitle.includes(query)) ||
+        (card.dataset.projectName && card.dataset.projectName.includes(query))
       const visible = matchesTab && matchesQuery
       card.classList.toggle("hidden", !visible)
       if (visible && card.dataset.category === "my_samples") {
@@ -1260,8 +1287,28 @@ export default class extends Controller {
       }
     })
 
+    if (this.hasSampleFolderTarget) {
+      this.sampleFolderTargets.forEach((folder) => {
+        if (!isMySamples) return
+
+        if (query) {
+          const folderNameMatches = (folder.dataset.folderName || "").includes(query)
+          const visibleCardsInFolder = folder.querySelectorAll("[data-workstation-target='libraryCard']:not(.hidden)").length
+          const showFolder = folderNameMatches || visibleCardsInFolder > 0
+          folder.classList.toggle("hidden", !showFolder)
+          if (showFolder) {
+            this.applySampleFolderVisualState(folder, true)
+          }
+        } else {
+          folder.classList.remove("hidden")
+          const preferredOpen = folder.dataset.folderOpen === "true"
+          this.applySampleFolderVisualState(folder, preferredOpen)
+        }
+      })
+    }
+
     if (this.hasSoundEmptyStateTarget) {
-      const showEmpty = this.libraryTabValue === "my_samples" && visibleUserCount === 0 && !query
+      const showEmpty = isMySamples && visibleUserCount === 0 && !query
       this.soundEmptyStateTarget.classList.toggle("hidden", !showEmpty)
     }
   }

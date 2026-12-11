@@ -48,7 +48,7 @@ class User < ApplicationRecord
 
   VALID_THEMES = [ "midnight", "saffron", "frost" ].freeze
   VALID_RIGHT_SIDEBAR_TOOLS = [ "chat", "branches", "remote", "notes" ].freeze
-  VALID_MODES = [ "create", "dj" ].freeze
+  VALID_MODES = [ "create", "dj", "studio" ].freeze
   VALID_SUBMODES = [ "song", "ideas" ].freeze
   VALID_LIBRARY_TABS = [ "library", "my_samples", "plugins" ].freeze
   VALID_RENDERERS = [ "webgpu", "webgl2", "canvas2d" ].freeze

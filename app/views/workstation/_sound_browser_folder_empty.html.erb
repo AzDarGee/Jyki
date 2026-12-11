@@ -1,0 +1,8 @@
+<% hidden = local_assigns.fetch(:hidden, true) %>
+<% is_current = local_assigns.fetch(:is_current, false) %>
+<div id="sound_browser_folder_empty_<%= folder_key %>"
+     class="<%= hidden ? 'hidden' : '' %> px-2 py-2 rounded border border-dashed border-[#26221e] bg-[#121110]/70 text-center">
+  <p class="text-[10px] text-[#7c7872] leading-snug">
+    <%= is_current ? "No samples in this project yet. Upload above or grab from another project below." : "No samples in this project yet." %>
+  </p>
+</div>

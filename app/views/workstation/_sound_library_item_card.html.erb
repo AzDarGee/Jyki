@@ -1,12 +1,15 @@
 <%# User-owned Active Storage Audio / MIDI Sound Library Card %>
 <% visible = local_assigns.fetch(:visible, false) %>
 <% blob_url = item.file.attached? ? rails_blob_path(item.file, disposition: "inline", only_path: true) : nil %>
+<% project_name = item.project&.name || "General Library" %>
 <div id="<%= dom_id(item) %>"
      draggable="true"
      data-workstation-target="libraryCard"
      data-category="my_samples"
      data-title="<%= item.title.downcase %>"
      data-subtitle="<%= item.subtitle_label.downcase %>"
+     data-project-id="<%= item.project_id %>"
+     data-project-name="<%= project_name.downcase %>"
      data-item-id="<%= item.id %>"
      data-item-title="<%= item.title %>"
      data-item-kind="<%= item.kind %>"

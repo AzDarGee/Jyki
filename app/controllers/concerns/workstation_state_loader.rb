@@ -45,6 +45,11 @@ module WorkstationStateLoader
 
       @library_items = WorkstationController::DEFAULT_LIBRARY_ITEMS
       @user_sound_library_items = current_user.sound_library_items.recent_first.to_a
+      @user_sound_library_folders = build_sound_library_folders(
+        items: @user_sound_library_items,
+        active_project: @project,
+        accessible_projects: @user_projects
+      )
       sound_items_by_id = @user_sound_library_items.index_by(&:id)
 
       @tracks =
@@ -198,6 +203,7 @@ module WorkstationStateLoader
       }
       @library_items = WorkstationController::DEFAULT_LIBRARY_ITEMS
       @user_sound_library_items = []
+      @user_sound_library_folders = []
       @tracks = build_guest_sandbox_tracks
       @inserts = default_inserts
       @decks = default_decks
@@ -402,5 +408,79 @@ module WorkstationStateLoader
 
     def normalize_clip_kind(kind, fallback:)
       CrdtSyncEngine.normalize_clip_kind(kind, fallback: fallback)
+    end
+
+    def build_sound_library_folders(items:, active_project:, accessible_projects:)
+      items_by_project_id = items.group_by(&:project_id)
+      folders = []
+      active_items = []
+
+      if active_project.present?
+        active_items = items_by_project_id.delete(active_project.id) || []
+        folders << {
+          key: SoundLibraryItem.folder_key_for(active_project.id),
+          project_id: active_project.id,
+          name: active_project.name,
+          icon: active_project.project_type_meta[:icon],
+          is_current: true,
+          open: true,
+          items: active_items
+        }
+      end
+
+      other_projects = Array(accessible_projects).reject { |p| active_project && p.id == active_project.id }
+      other_project_folders = other_projects.each_with_index.map do |proj, idx|
+        proj_items = items_by_project_id.delete(proj.id) || []
+        [
+          proj_items.empty? ? 1 : 0,
+          idx,
+          {
+            key: SoundLibraryItem.folder_key_for(proj.id),
+            project_id: proj.id,
+            name: proj.name,
+            icon: proj.project_type_meta[:icon],
+            is_current: false,
+            open: false,
+            items: proj_items
+          }
+        ]
+      end
+
+      other_project_folders.sort_by { |has_none, idx, _| [ has_none, idx ] }.each do |_, _, folder|
+        folders << folder
+      end
+
+      unassigned_items = items_by_project_id.delete(nil) || []
+
+      items_by_project_id.each_value do |orphan_items|
+        proj = orphan_items.first&.project
+        if proj.present?
+          folders << {
+            key: SoundLibraryItem.folder_key_for(proj.id),
+            project_id: proj.id,
+            name: proj.name,
+            icon: proj.project_type_meta[:icon],
+            is_current: false,
+            open: false,
+            items: orphan_items
+          }
+        else
+          unassigned_items.concat(orphan_items)
+        end
+      end
+
+      if unassigned_items.any?
+        folders << {
+          key: SoundLibraryItem.folder_key_for(nil),
+          project_id: nil,
+          name: "General Library",
+          icon: "🗂️",
+          is_current: false,
+          open: active_project.nil? || active_items.empty?,
+          items: unassigned_items
+        }
+      end
+
+      folders
     end
 end

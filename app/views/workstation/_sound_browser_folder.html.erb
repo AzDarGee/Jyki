@@ -1,0 +1,50 @@
+<%# Collapsible Project Folder inside Sound Browser -> My Samples %>
+<% folder_key = folder[:key] %>
+<% is_current = folder[:is_current] %>
+<% is_open = folder[:open] %>
+<% items = folder[:items] || [] %>
+<div id="sound_browser_folder_<%= folder_key %>"
+     data-workstation-target="sampleFolder"
+     data-folder-key="<%= folder_key %>"
+     data-folder-name="<%= folder[:name].to_s.downcase %>"
+     data-current-project="<%= is_current ? 'true' : 'false' %>"
+     data-folder-open="<%= is_open ? 'true' : 'false' %>"
+     class="rounded border <%= is_current ? 'border-[#4a3520] bg-[#14110e]' : 'border-[#221f1d] bg-[#100f0e]' %> overflow-hidden">
+  <button type="button"
+          data-action="click->workstation#toggleSampleFolder"
+          aria-expanded="<%= is_open ? 'true' : 'false' %>"
+          aria-controls="sound_browser_folder_body_<%= folder_key %>"
+          class="w-full px-2 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[#1a1714] transition-colors cursor-pointer">
+    <div class="flex items-center gap-1.5 min-w-0 flex-1">
+      <span data-folder-chevron class="text-[10px] text-[#8e8a83] w-2.5 shrink-0 text-center"><%= is_open ? "▾" : "▸" %></span>
+      <span class="text-[11px] shrink-0"><%= folder[:icon].presence || "📁" %></span>
+      <span class="text-[11px] font-semibold truncate <%= is_current ? 'text-[#f4f4f0]' : 'text-[#c4bfb6]' %>" title="<%= folder[:name] %>">
+        <%= folder[:name] %>
+      </span>
+    </div>
+    <div class="flex items-center gap-1 shrink-0">
+      <% if is_current %>
+        <span class="px-1 py-0.5 rounded bg-[#2a1f10] border border-[#5c3d1e] text-[8px] font-mono font-semibold uppercase tracking-wider text-[#f59e0b]">
+          Current
+        </span>
+      <% end %>
+      <span id="sound_browser_folder_count_<%= folder_key %>"
+            class="px-1.5 py-0.5 rounded bg-[#1c1a18] text-[9px] font-mono text-[#a39e96]"><%= items.size %></span>
+    </div>
+  </button>
+
+  <div id="sound_browser_folder_body_<%= folder_key %>"
+       data-folder-body="true"
+       class="<%= is_open ? '' : 'hidden' %> px-1.5 pb-1.5 pt-1 border-t <%= is_current ? 'border-[#2c2116]' : 'border-[#1d1b19]' %> space-y-1.5">
+    <div id="sound_browser_folder_items_<%= folder_key %>" class="space-y-1.5">
+      <% items.each do |item| %>
+        <%= render "workstation/sound_library_item_card", item: item, visible: true %>
+      <% end %>
+    </div>
+
+    <%= render "workstation/sound_browser_folder_empty",
+          folder_key: folder_key,
+          is_current: is_current,
+          hidden: items.any? %>
+  </div>
+</div>
