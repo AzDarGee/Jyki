@@ -13,7 +13,7 @@
        data-workstation-target="rightSidebar"
        data-right-sidebar-target="dockPanel"
        aria-label="Workstation Dockable Utility Sidebar"
-       class="<%= dock_open ? 'flex' : 'hidden' %> w-80 bg-[#0d0d0f] border-l border-[#24211e] flex-col justify-between text-[#e5e2dc] select-none shrink-0 transition-all duration-150">
+       class="<%= dock_open ? 'flex' : 'hidden' %> w-80 min-h-0 overflow-hidden bg-[#0d0d0f] border-l border-[#24211e] flex-col justify-between text-[#e5e2dc] select-none shrink-0 transition-all duration-150">
 
   <%# Panel 1: 💬 Chat / DM %>
   <div data-right-sidebar-target="toolPanel"
@@ -25,7 +25,7 @@
   <%# Panel 2: ⑂ Branches %>
   <div data-right-sidebar-target="toolPanel"
        data-panel-name="branches"
-       class="<%= active_tool == 'branches' ? 'flex' : 'hidden' %> flex-1 flex-col overflow-hidden">
+       class="<%= active_tool == 'branches' ? 'flex' : 'hidden' %> flex-1 min-h-0 flex-col overflow-hidden">
     <%= render "workstation/sidebar/branches_panel", crdt_branches: crdt_branches, project: project %>
   </div>
 

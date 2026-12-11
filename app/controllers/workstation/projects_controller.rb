@@ -3,6 +3,7 @@
 module Workstation
   class ProjectsController < ApplicationController
     include ProjectAclEnforcement
+    include WorkstationStateLoader
 
     before_action :authenticate_user!
     before_action :set_project, only: [ :switch, :update, :destroy ]
@@ -61,6 +62,7 @@ module Workstation
 
       if @project.save
         @project.seed_template_content!(seed_tracks: seed_tracks, author: current_user.username)
+        current_user.merge_workstation_ui_preferences!(@project.default_workstation_ui_state, @project.uuid)
         session[:active_workstation_project_uuid] = @project.uuid
 
         respond_to do |format|
@@ -71,7 +73,14 @@ module Workstation
             }, status: :created
           end
           format.html { redirect_to root_path, status: :see_other }
-          format.turbo_stream { redirect_to root_path, status: :see_other }
+          format.turbo_stream do
+            load_workstation_state
+            render turbo_stream: turbo_stream.replace(
+              "jaku_workstation",
+              template: "workstation/index",
+              layout: false
+            )
+          end
         end
       else
         respond_to do |format|
