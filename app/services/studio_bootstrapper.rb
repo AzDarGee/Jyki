@@ -99,7 +99,7 @@ class StudioBootstrapper
 
   class << self
     def ensure_default_project!
-      project = Project.find_by(name: DEFAULT_PROJECT_NAME) || Project.order(:id).first
+      project = Project.find_by(name: DEFAULT_PROJECT_NAME)
 
       ActiveRecord::Base.transaction do
         branches = CrdtBranch.default_branches

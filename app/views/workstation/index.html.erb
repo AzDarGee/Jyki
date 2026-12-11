@@ -13,7 +13,7 @@
   initial_zoom = (ui_state["zoom"] || 100).to_f
   initial_master_audio_sync = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
   initial_master_meter_mode = ui_state["master_meter_mode"].presence || "wave"
-  initial_mode = ui_state["mode"].presence || (@project&.workspace_mode == "dj_6deck" ? "dj" : "create")
+  initial_mode = @initial_mode_override.presence || ui_state["mode"].presence || (@project&.workspace_mode == "dj_6deck" ? "dj" : "create")
   initial_submode = ui_state["submode"].presence || "song"
   initial_library_tab = ui_state["library_tab"].presence || "library"
   project_acl_locked = user_signed_in? && @project.present? && !@project_access_granted
@@ -66,6 +66,7 @@
   <%# ZONE A: Top Global Header Bar %>
   <%= render "workstation/top_bar",
         ui_state: ui_state,
+        initial_mode: initial_mode,
         project: @project,
         user_projects: @user_projects,
         user_project_track_counts: @user_project_track_counts %>
@@ -80,7 +81,7 @@
   <div id="jaku_stage_body" class="flex-1 flex overflow-hidden relative" data-zone="center-workstation">
 
     <%# CREATE WORKSPACE (Active by default) %>
-    <div id="jyki_create_workspace" class="<%= initial_mode == 'dj' ? 'hidden' : 'flex' %> flex-1 overflow-hidden" data-workstation-target="createWorkspace">
+    <div id="jyki_create_workspace" class="<%= initial_mode == 'create' ? 'flex' : 'hidden' %> flex-1 overflow-hidden" data-workstation-target="createWorkspace">
 
       <%# Column 1: Left Sound Browser %>
       <%= render "workstation/sound_browser",
@@ -109,7 +110,19 @@
     </div>
 
     <%# DJ 6-DECK PHASE-LOCKED WORKSPACE (Toggled via DJ pill in Zone A without URL change) %>
-    <%= render "workstation/dj_view", decks: @decks, transport: @transport, ui_state: ui_state %>
+    <%= render "workstation/dj_view", decks: @decks, transport: @transport, ui_state: ui_state, initial_mode: initial_mode %>
+
+    <%# SAANSKARA STUDIO DAW WORKSPACE (Toggled via Studio pill in Zone A without URL change) %>
+    <%= render "workstation/studio_view",
+          studio_project: @studio_project,
+          studio_tracks: @studio_tracks,
+          studio_branches: @studio_branches,
+          studio_active_branch: @studio_active_branch,
+          studio_collaborators: @studio_collaborators,
+          studio_chat_messages: @studio_chat_messages,
+          studio_payload_json: @studio_payload_json,
+          ui_state: ui_state,
+          initial_mode: initial_mode %>
 
     <%# Dockable Right-Side Utility Sidebar (#jyki_right_sidebar) + Far-Right Vertical Icon Rail %>
     <%= render "workstation/sidebar/right_sidebar",
@@ -120,7 +133,7 @@
           studio_note: @studio_note,
           project: @project if can_collaborate %>
 
-    <% if project_acl_locked %>
+    <% if project_acl_locked && initial_mode != "studio" %>
       <div id="project_acl_locked_gate"
            class="absolute inset-0 z-40 flex items-center justify-center bg-[#0b0a09]/92 backdrop-blur-md p-6">
         <div class="max-w-md w-full rounded-xl bg-[#11100e] border border-[#3a2a1a] p-6 shadow-2xl space-y-4 text-center">
@@ -157,7 +170,7 @@
   </div>
 
   <%# ZONE E: Bottom Mixer Console & Smooth Gain Automation Drawer %>
-  <%= render "workstation/mixer_console", tracks: @tracks, inserts: @inserts, ui_state: ui_state %>
+  <%= render "workstation/mixer_console", tracks: @tracks, inserts: @inserts, ui_state: ui_state, initial_mode: initial_mode %>
 
   <%# Hidden Turbo Stream CRDT Branch Hydration Carrier %>
   <div id="crdt_branch_hydration_carrier" class="hidden"></div>

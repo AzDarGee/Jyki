@@ -13,6 +13,25 @@ class Project < ApplicationRecord
       total_bars: 32,
       loop_end_bar: 9.0,
       summary: "808 sub, drums, melodies & percussion",
+      default_timeline: {
+        "loop_enabled" => true,
+        "metronome_enabled" => true,
+        "grid_step_bars" => 0.25
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => true,
+        "auto_lanes" => true,
+        "sound_browser_open" => true,
+        "track_headers_open" => true,
+        "right_sidebar_open" => true,
+        "right_sidebar_tool" => "chat",
+        "library_tab" => "library",
+        "zoom" => 100.0,
+        "follow_playhead" => true
+      },
+      default_note: "Beat session notes: 808 sub bass pocket, drum bus punch, and hook melody arrangement.",
       markers: [
         { "id" => "m_intro", "bar" => 1.0, "label" => "Intro", "color" => "#f59e0b" },
         { "id" => "m_hook", "bar" => 5.0, "label" => "Hook", "color" => "#14b8a6" },
@@ -36,6 +55,25 @@ class Project < ApplicationRecord
       total_bars: 64,
       loop_end_bar: 17.0,
       summary: "Multi-track album master & arrangement",
+      default_timeline: {
+        "loop_enabled" => false,
+        "metronome_enabled" => false,
+        "grid_step_bars" => 0.25
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => true,
+        "auto_lanes" => true,
+        "sound_browser_open" => true,
+        "track_headers_open" => true,
+        "right_sidebar_open" => true,
+        "right_sidebar_tool" => "branches",
+        "library_tab" => "library",
+        "zoom" => 80.0,
+        "follow_playhead" => true
+      },
+      default_note: "Album / LP master notes: track sequencing, stem balance, and master bus loudness targets (-14 LUFS streaming / -9 LUFS club).",
       markers: [
         { "id" => "m_t1", "bar" => 1.0, "label" => "Track 01", "color" => "#a855f7" },
         { "id" => "m_t2", "bar" => 17.0, "label" => "Track 02", "color" => "#f59e0b" },
@@ -60,6 +98,25 @@ class Project < ApplicationRecord
       total_bars: 16,
       loop_end_bar: 9.0,
       summary: "Punchy 15–30s mobile alert & loop",
+      default_timeline: {
+        "loop_enabled" => true,
+        "metronome_enabled" => false,
+        "grid_step_bars" => 0.125
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => false,
+        "auto_lanes" => false,
+        "sound_browser_open" => true,
+        "track_headers_open" => true,
+        "right_sidebar_open" => false,
+        "right_sidebar_tool" => "chat",
+        "library_tab" => "library",
+        "zoom" => 150.0,
+        "follow_playhead" => true
+      },
+      default_note: "Ringtone target: 15–30s punchy mobile hook with clean loop boundary and bright midrange clarity for phone speakers.",
       markers: [
         { "id" => "m_start", "bar" => 1.0, "label" => "Hook In", "color" => "#38bdf8" },
         { "id" => "m_loop", "bar" => 9.0, "label" => "30s Max", "color" => "#f59e0b" }
@@ -81,6 +138,25 @@ class Project < ApplicationRecord
       total_bars: 16,
       loop_end_bar: 16.0,
       summary: "30s/15s voiceover, music bed & SFX",
+      default_timeline: {
+        "loop_enabled" => false,
+        "metronome_enabled" => false,
+        "grid_step_bars" => 0.25
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => true,
+        "auto_lanes" => true,
+        "sound_browser_open" => false,
+        "track_headers_open" => true,
+        "right_sidebar_open" => true,
+        "right_sidebar_tool" => "notes",
+        "library_tab" => "my_samples",
+        "zoom" => 140.0,
+        "follow_playhead" => true
+      },
+      default_note: "Commercial spot brief: 0s hook, 20s CTA, 30s tag. Keep VO ducking music bed by -6 dB and broadcast bus at -16 LUFS.",
       markers: [
         { "id" => "m_hook", "bar" => 1.0, "label" => "Hook 0s", "color" => "#14b8a6" },
         { "id" => "m_cta", "bar" => 11.0, "label" => "CTA 20s", "color" => "#f59e0b" },
@@ -104,6 +180,25 @@ class Project < ApplicationRecord
       total_bars: 48,
       loop_end_bar: 17.0,
       summary: "Stand-up, sketch dialogue, stings & SFX",
+      default_timeline: {
+        "loop_enabled" => false,
+        "metronome_enabled" => false,
+        "grid_step_bars" => 0.5
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => false,
+        "auto_lanes" => false,
+        "sound_browser_open" => false,
+        "track_headers_open" => true,
+        "right_sidebar_open" => true,
+        "right_sidebar_tool" => "notes",
+        "library_tab" => "my_samples",
+        "zoom" => 90.0,
+        "follow_playhead" => true
+      },
+      default_note: "Comedy / sketch rundown: Cold Open -> Bit 01 -> Punchline. Cue rimshots & SFX stings cleanly around dialogue.",
       markers: [
         { "id" => "m_open", "bar" => 1.0, "label" => "Cold Open", "color" => "#ec4899" },
         { "id" => "m_bit1", "bar" => 9.0, "label" => "Bit 01", "color" => "#f59e0b" },
@@ -127,6 +222,25 @@ class Project < ApplicationRecord
       total_bars: 48,
       loop_end_bar: 9.0,
       summary: "Full vocal & instrumental song structure",
+      default_timeline: {
+        "loop_enabled" => true,
+        "metronome_enabled" => true,
+        "grid_step_bars" => 0.25
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => true,
+        "auto_lanes" => true,
+        "sound_browser_open" => true,
+        "track_headers_open" => true,
+        "right_sidebar_open" => true,
+        "right_sidebar_tool" => "chat",
+        "library_tab" => "library",
+        "zoom" => 100.0,
+        "follow_playhead" => true
+      },
+      default_note: "Single / Song session: track lead vocal takes, lock chord progression, and automate chorus lifts.",
       markers: [
         { "id" => "m_intro", "bar" => 1.0, "label" => "Intro", "color" => "#f59e0b" },
         { "id" => "m_verse", "bar" => 9.0, "label" => "Verse", "color" => "#38bdf8" },
@@ -150,6 +264,25 @@ class Project < ApplicationRecord
       total_bars: 64,
       loop_end_bar: 17.0,
       summary: "Cinematic cues, strings, brass & atmos",
+      default_timeline: {
+        "loop_enabled" => false,
+        "metronome_enabled" => false,
+        "grid_step_bars" => 0.25
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => true,
+        "auto_lanes" => true,
+        "sound_browser_open" => true,
+        "track_headers_open" => true,
+        "right_sidebar_open" => true,
+        "right_sidebar_tool" => "notes",
+        "library_tab" => "library",
+        "zoom" => 75.0,
+        "follow_playhead" => true
+      },
+      default_note: "Score cue sheet: map Cue In to Climax dynamics with expression automation on strings and atmos beds.",
       markers: [
         { "id" => "m_cue", "bar" => 1.0, "label" => "Cue In", "color" => "#ea580c" },
         { "id" => "m_climax", "bar" => 25.0, "label" => "Climax", "color" => "#f59e0b" }
@@ -172,6 +305,25 @@ class Project < ApplicationRecord
       total_bars: 64,
       loop_end_bar: 17.0,
       summary: "Multi-mic speech, bumpers & sponsor spots",
+      default_timeline: {
+        "loop_enabled" => false,
+        "metronome_enabled" => false,
+        "grid_step_bars" => 0.5
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => false,
+        "auto_lanes" => false,
+        "sound_browser_open" => false,
+        "track_headers_open" => true,
+        "right_sidebar_open" => true,
+        "right_sidebar_tool" => "notes",
+        "library_tab" => "my_samples",
+        "zoom" => 80.0,
+        "follow_playhead" => true
+      },
+      default_note: "Podcast episode outline: Intro -> Topic 01 -> Outro. Keep Host & Guest mics leveled around -16 LUFS.",
       markers: [
         { "id" => "m_intro", "bar" => 1.0, "label" => "Intro", "color" => "#2dd4bf" },
         { "id" => "m_topic", "bar" => 9.0, "label" => "Topic 01", "color" => "#f59e0b" }
@@ -193,6 +345,25 @@ class Project < ApplicationRecord
       total_bars: 32,
       loop_end_bar: 9.0,
       summary: "Clean studio canvas tailored to your flow",
+      default_timeline: {
+        "loop_enabled" => true,
+        "metronome_enabled" => false,
+        "grid_step_bars" => 0.25
+      },
+      default_ui_state: {
+        "mode" => "create",
+        "submode" => "song",
+        "mixer_open" => true,
+        "auto_lanes" => false,
+        "sound_browser_open" => true,
+        "track_headers_open" => true,
+        "right_sidebar_open" => false,
+        "right_sidebar_tool" => "chat",
+        "library_tab" => "library",
+        "zoom" => 100.0,
+        "follow_playhead" => true
+      },
+      default_note: "Custom blank studio canvas — configure tracks, routing, and tempo to fit your workflow.",
       markers: [
         { "id" => "m_start", "bar" => 1.0, "label" => "Start", "color" => "#f59e0b" }
       ],
@@ -260,6 +431,10 @@ class Project < ApplicationRecord
     PROJECT_TYPES[project_type.to_s] || PROJECT_TYPES["beat"]
   end
 
+  def default_workstation_ui_state
+    (project_type_meta[:default_ui_state] || {}).deep_dup
+  end
+
   def seed_template_content!(seed_tracks: true, author: nil)
     meta = project_type_meta
     timeline_defaults = {
@@ -274,10 +449,16 @@ class Project < ApplicationRecord
       "time_signature_numerator" => time_signature_numerator,
       "time_signature_denominator" => time_signature_denominator,
       "markers" => meta[:markers].map(&:dup)
-    }
+    }.merge(meta[:default_timeline] || {})
 
     merged_settings = (settings_jsonb || {}).deep_dup
     merged_settings["timeline"] = timeline_defaults.merge(merged_settings["timeline"].is_a?(Hash) ? merged_settings["timeline"] : {})
+    unless merged_settings["studio_note"].is_a?(Hash) && merged_settings["studio_note"]["content"].present?
+      merged_settings["studio_note"] = {
+        "tuning_hz" => "440 Hz",
+        "content" => description.presence || meta[:default_note].to_s
+      }
+    end
     merged_settings["seeded_defaults"] = true
     update!(settings_jsonb: merged_settings)
 

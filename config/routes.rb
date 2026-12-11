@@ -60,13 +60,11 @@ Rails.application.routes.draw do
   end
   resources :track_clips, only: [ :update, :destroy ]
 
-  # Legacy home index & studio route
+  # Workstation & Studio tab route
   get "workstation" => "workstation#index", as: :workstation
-  get "studio" => "home#index", as: :studio
+  get "studio" => "workstation#studio", as: :studio
 
   # Defines the root path route ("/") — Jaku by Saanskara Studios SPA Workstation
-  # root "workstation#index"
-  # root "home#index"
   root "workstation#index"
 
   resource :spanda_simulator, only: [ :show ]

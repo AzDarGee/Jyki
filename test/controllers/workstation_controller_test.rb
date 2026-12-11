@@ -24,7 +24,8 @@ class WorkstationControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-zone='header'] #top_bar_auth_badge"
     assert_select "[data-zone='header'] button", /Create/
     assert_select "[data-zone='header'] button", /DJ/
-    assert_select "[data-zone='header'] a[data-mode='studio'][href='#{studio_path}'][data-turbo-frame='_top']", /Studio/
+    assert_select "[data-zone='header'] button[data-mode='studio'][data-workstation-target='modeTab'][data-action*='workstation#switchMode']", /Studio/
+    assert_select "#saanskara-daw[data-workstation-target='studioWorkspace'][data-controller*='studio']"
 
     # Verify compiled SCSS pipeline output (app/assets/builds/tailwind.css) defines all themes and zone selectors
     compiled_css = Rails.root.join("app/assets/builds/tailwind.css").read
