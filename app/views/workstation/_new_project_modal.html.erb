@@ -25,7 +25,7 @@
       <%= form_with url: workstation_projects_path,
                     scope: :project,
                     method: :post,
-                    data: { turbo_frame: "_top" },
+                    data: { turbo: true },
                     class: "flex flex-col select-none" do |f| %>
         <div class="px-5 py-3.5 border-b border-[#1f1d1b] flex items-center justify-between bg-[#0a0a0c]">
           <div>

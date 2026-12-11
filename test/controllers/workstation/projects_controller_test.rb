@@ -102,4 +102,101 @@ class Workstation::ProjectsControllerTest < ActionDispatch::IntegrationTest
     end
     assert_response :success
   end
+
+  test "turbo_stream create reloads workstation in place with default state tailored to selected project type" do
+    @owner.merge_workstation_ui_preferences!({ "theme" => "saffron", "mode" => "dj", "mixer_open" => true })
+    sign_in @owner
+
+    cases = [
+      {
+        project_type: "podcast",
+        name: "Deep Tech Weekly",
+        expected_bpm: "100",
+        expected_mixer_open: "false",
+        expected_auto_lanes: "false",
+        expected_sound_browser_open: "false",
+        expected_right_sidebar_open: "true",
+        expected_right_sidebar_tool: "notes",
+        expected_zoom: "80.0",
+        expected_track: "01. Host Mic"
+      },
+      {
+        project_type: "ringtone",
+        name: "Sunrise Chime",
+        expected_bpm: "128",
+        expected_mixer_open: "false",
+        expected_auto_lanes: "false",
+        expected_sound_browser_open: "true",
+        expected_right_sidebar_open: "false",
+        expected_right_sidebar_tool: "chat",
+        expected_zoom: "150.0",
+        expected_track: "01. Signature Chime"
+      },
+      {
+        project_type: "album",
+        name: "Saanskara LP",
+        expected_bpm: "120",
+        expected_mixer_open: "true",
+        expected_auto_lanes: "true",
+        expected_sound_browser_open: "true",
+        expected_right_sidebar_open: "true",
+        expected_right_sidebar_tool: "branches",
+        expected_zoom: "80.0",
+        expected_track: "05. Album Master Bus"
+      },
+      {
+        project_type: "beat",
+        name: "Midnight 808",
+        expected_bpm: "140",
+        expected_mixer_open: "true",
+        expected_auto_lanes: "true",
+        expected_sound_browser_open: "true",
+        expected_right_sidebar_open: "true",
+        expected_right_sidebar_tool: "chat",
+        expected_zoom: "100.0",
+        expected_track: "01. 808 Sub Bass"
+      }
+    ]
+
+    cases.each do |tc|
+      user_projects_scope = @owner.projects.where.not(name: StudioBootstrapper::DEFAULT_PROJECT_NAME)
+      assert_difference -> { user_projects_scope.count }, 1 do
+        post workstation_projects_url,
+             params: {
+               project: {
+                 name: tc[:name],
+                 project_type: tc[:project_type],
+                 seed_starter_tracks: "1"
+               }
+             },
+             as: :turbo_stream
+      end
+
+      assert_response :success
+      assert_equal "text/vnd.turbo-stream.html", response.media_type
+
+      created = user_projects_scope.order(:id).last
+      assert_equal tc[:project_type], created.project_type
+      assert_equal Project::PROJECT_TYPES[tc[:project_type]][:default_note], created.settings_jsonb.dig("studio_note", "content")
+
+      assert_select "turbo-stream[action='replace'][target='jaku_workstation']" do
+        assert_select "turbo-frame#jaku_workstation" \
+                      "[data-workstation-project-uuid-value='#{created.uuid}']" \
+                      "[data-workstation-mode-value='create']" \
+                      "[data-workstation-theme-value='saffron']" \
+                      "[data-workstation-bpm-value='#{tc[:expected_bpm]}']" \
+                      "[data-workstation-mixer-open-value='#{tc[:expected_mixer_open]}']" \
+                      "[data-workstation-auto-lanes-value='#{tc[:expected_auto_lanes]}']" \
+                      "[data-workstation-sound-browser-open-value='#{tc[:expected_sound_browser_open]}']" \
+                      "[data-workstation-ai-lab-open-value='#{tc[:expected_right_sidebar_open]}']" \
+                      "[data-workstation-zoom-value='#{tc[:expected_zoom]}']"
+        assert_select "[data-zone='header']", /#{Regexp.escape(tc[:name])}/
+        assert_select "#track_headers_list", /#{Regexp.escape(tc[:expected_track])}/
+        assert_select "[data-right-sidebar-target='toolPanel'][data-panel-name='#{tc[:expected_right_sidebar_tool]}']" do |panels|
+          assert_not_includes panels.first["class"].to_s.split, "hidden",
+                              "Expected #{tc[:project_type]} to activate #{tc[:expected_right_sidebar_tool]} right sidebar panel"
+        end
+      end
+    end
+  end
 end
