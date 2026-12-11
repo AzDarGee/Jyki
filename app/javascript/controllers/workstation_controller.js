@@ -15,7 +15,7 @@ export default class extends Controller {
   static targets = [
     "themeButton", "themeIcon", "themeLabel",
     "modeTab", "submodeTab", "createSubNav",
-    "createWorkspace", "djWorkspace",
+    "createWorkspace", "djWorkspace", "studioWorkspace",
     "songView", "ideasView",
     "soundBrowser", "librarySearch", "libraryTabButton", "libraryList", "libraryCard",
     "soundUploadForm", "soundUploadInput", "soundEmptyState",
@@ -137,6 +137,7 @@ export default class extends Controller {
     this.boundTimelineZoomChanged = this.onTimelineZoomChanged.bind(this)
     this.boundTimelineHistoryChanged = this.onTimelineHistoryChanged.bind(this)
     this.boundRightSidebarChanged = this.onRightSidebarStateChanged.bind(this)
+    this.boundStudioThemeChanged = this.onStudioThemeChanged.bind(this)
     this.boundStorageSync = this.onStorageUiStateSync.bind(this)
     this.uiStatePersistTimer = null
     this.bpmEditing = false
@@ -156,6 +157,7 @@ export default class extends Controller {
     this.boundDocumentClick = (e) => this.onDocumentClick(e)
     this.boundDocumentKeydown = (e) => this.onDocumentKeydown(e)
     this.element.addEventListener("right-sidebar:state-changed", this.boundRightSidebarChanged)
+    this.element.addEventListener("studio:theme-changed", this.boundStudioThemeChanged)
     window.addEventListener("storage", this.boundStorageSync)
     document.addEventListener("click", this.boundDocumentClick)
     document.addEventListener("keydown", this.boundDocumentKeydown)
@@ -191,6 +193,7 @@ export default class extends Controller {
     this.element.removeEventListener("daw-timeline:zoom-changed", this.boundTimelineZoomChanged)
     this.element.removeEventListener("daw-timeline:history-changed", this.boundTimelineHistoryChanged)
     this.element.removeEventListener("right-sidebar:state-changed", this.boundRightSidebarChanged)
+    this.element.removeEventListener("studio:theme-changed", this.boundStudioThemeChanged)
     window.removeEventListener("storage", this.boundStorageSync)
     document.removeEventListener("click", this.boundDocumentClick)
     document.removeEventListener("keydown", this.boundDocumentKeydown)
@@ -232,8 +235,9 @@ export default class extends Controller {
     const cloudTs = Number(cloudState.updated_at_ms || 0)
     const localTs = Number(localState?.updated_at_ms || 0)
 
+    const forcedMode = window.location.pathname === "/studio" ? "studio" : null
     if (localState && localTs > cloudTs) {
-      this.currentUiState = { ...cloudState, ...localState }
+      this.currentUiState = { ...cloudState, ...localState, ...(forcedMode ? { mode: forcedMode } : {}) }
       this.applyHydratedUiState(this.currentUiState)
       if (this.userIdValue > 0) {
         this.scheduleCloudUiStatePersist(this.currentUiState)
@@ -249,7 +253,8 @@ export default class extends Controller {
         zoom: this.zoomValue,
         master_audio_sync: this.masterAudioSyncValue,
         master_meter_mode: this.masterMeterMode,
-        ...cloudState
+        ...cloudState,
+        ...(forcedMode ? { mode: forcedMode } : {})
       }
       this.applyHydratedUiState(this.currentUiState)
       this.writeLocalUiState(this.currentUiState)
@@ -547,6 +552,13 @@ export default class extends Controller {
     }
   }
 
+  onStudioThemeChanged(event) {
+    const theme = event?.detail?.theme
+    if (!theme || theme === this.themeValue) return
+    this.applyTheme(theme, { persist: true })
+    this.saveUserUiState({ theme })
+  }
+
   // ZONE A: Theme Switcher (Midnight Dark -> Saffron Dusk -> Ottawa Frost) — strictly per-user local preference
   toggleTheme() {
     this.themeIndex = (this.themeIndex + 1) % this.themes.length
@@ -571,6 +583,9 @@ export default class extends Controller {
       document.body.setAttribute("data-theme", theme.id)
     }
     this.element.setAttribute("data-theme", theme.id)
+    if (this.hasStudioWorkspaceTarget) {
+      this.studioWorkspaceTarget.setAttribute("data-theme", theme.id)
+    }
 
     if (this.hasThemeButtonTarget) {
       this.themeButtonTarget.setAttribute("data-theme-current", theme.id)
@@ -591,7 +606,7 @@ export default class extends Controller {
     window.dispatchEvent(new CustomEvent("workstation:theme-changed", { detail }))
   }
 
-  // ZONE A: Top-Level Mode Switcher (Create <-> DJ) without URL mutation
+  // ZONE A: Top-Level Mode Switcher (Create <-> DJ <-> Studio) without URL mutation
   switchMode(event, { remote = false, persist = true } = {}) {
     const selectedMode = typeof event === "string" ? event : event?.currentTarget?.dataset?.mode
     if (!selectedMode) return
@@ -601,36 +616,40 @@ export default class extends Controller {
       const active = btn.dataset.mode === selectedMode
       btn.setAttribute("aria-selected", active ? "true" : "false")
       btn.className = active
-        ? "h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e] shadow-sm"
-        : "h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer text-zinc-400 hover:text-zinc-200 border border-transparent"
+        ? "h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer bg-[#231911] text-[#f5a623] border border-[#5c3d1e] shadow-sm flex items-center"
+        : "h-6 px-3.5 rounded text-xs font-medium transition-all cursor-pointer text-zinc-400 hover:text-zinc-200 border border-transparent flex items-center"
     })
 
-    if (this.hasCreateWorkspaceTarget && this.hasDjWorkspaceTarget) {
-      if (selectedMode === "dj") {
-        this.createWorkspaceTarget.classList.add("hidden")
-        this.djWorkspaceTarget.classList.remove("hidden")
-        this.djWorkspaceTarget.classList.add("flex")
-        if (this.hasCreateSubNavTarget) {
-          this.createSubNavTarget.classList.add("invisible", "pointer-events-none")
-        }
-        if (this.hasMixerDrawerTarget) {
-          this.mixerDrawerTarget.classList.add("hidden")
-        }
-        requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))
-      } else {
-        this.djWorkspaceTarget.classList.add("hidden")
-        this.djWorkspaceTarget.classList.remove("flex")
-        this.createWorkspaceTarget.classList.remove("hidden")
-        if (this.hasCreateSubNavTarget) {
-          this.createSubNavTarget.classList.remove("invisible", "pointer-events-none")
-        }
-        if (this.hasMixerDrawerTarget) {
-          this.mixerDrawerTarget.classList.toggle("hidden", !this.mixerOpenValue)
-          this.mixerDrawerTarget.classList.toggle("flex", this.mixerOpenValue)
-        }
-        requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))
+    if (this.hasCreateWorkspaceTarget) {
+      this.createWorkspaceTarget.classList.toggle("hidden", selectedMode !== "create")
+      this.createWorkspaceTarget.classList.toggle("flex", selectedMode === "create")
+    }
+    if (this.hasDjWorkspaceTarget) {
+      this.djWorkspaceTarget.classList.toggle("hidden", selectedMode !== "dj")
+      this.djWorkspaceTarget.classList.toggle("flex", selectedMode === "dj")
+    }
+    if (this.hasStudioWorkspaceTarget) {
+      this.studioWorkspaceTarget.classList.toggle("hidden", selectedMode !== "studio")
+      this.studioWorkspaceTarget.classList.toggle("flex", selectedMode === "studio")
+    }
+
+    if (selectedMode === "create") {
+      if (this.hasCreateSubNavTarget) {
+        this.createSubNavTarget.classList.remove("invisible", "pointer-events-none")
+      }
+      if (this.hasMixerDrawerTarget) {
+        this.mixerDrawerTarget.classList.toggle("hidden", !this.mixerOpenValue)
+        this.mixerDrawerTarget.classList.toggle("flex", this.mixerOpenValue)
+      }
+    } else {
+      if (this.hasCreateSubNavTarget) {
+        this.createSubNavTarget.classList.add("invisible", "pointer-events-none")
+      }
+      if (this.hasMixerDrawerTarget) {
+        this.mixerDrawerTarget.classList.add("hidden")
       }
     }
+    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))
 
     if (persist && !remote) {
       this.saveUserUiState({ mode: selectedMode })
@@ -2285,7 +2304,7 @@ export default class extends Controller {
       if (this.hasHudWasmStatusTarget) {
         this.hudWasmStatusTarget.textContent = "RUST+C · LIVE"
       }
-      console.log("✅ [MasterMeter] Rust+C WASM loaded:", Object.keys(this.meterWasm))
+      // console.log("✅ [MasterMeter] Rust+C WASM loaded:", Object.keys(this.meterWasm))
     } catch (err) {
       console.error("❌ [MasterMeter] WASM load failed:", err)
     }

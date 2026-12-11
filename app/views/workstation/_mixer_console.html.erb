@@ -1,7 +1,8 @@
 <%# ZONE E: Bottom Mixer Console & Smooth Gain Automation Drawer %>
 <%
   ui_state = local_assigns[:ui_state] || {}
-  mixer_open = ui_state.key?("mixer_open") ? ui_state["mixer_open"] : true
+  current_mode = local_assigns[:initial_mode].presence || ui_state["mode"].presence || "create"
+  mixer_open = current_mode == "create" && (ui_state.key?("mixer_open") ? ui_state["mixer_open"] : true)
 %>
 <footer class="<%= mixer_open ? 'flex' : 'hidden' %> h-56 border-t border-[#26221e] bg-[#0e0d0c] px-4 py-2 flex-col shrink-0 transition-all"
         data-zone="mixer-console"

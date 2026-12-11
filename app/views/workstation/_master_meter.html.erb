@@ -2,18 +2,18 @@
 <%
   transport = local_assigns[:transport] || { lufs: "-14.0 LUFS" }
   ui_state = local_assigns[:ui_state] || {}
-  controller_name = local_assigns[:controller_name].presence || ((local_assigns[:active_page] == "studio" || current_page?(studio_path)) ? "studio" : "workstation")
+  controller_name = local_assigns[:controller_name].presence || "workstation"
   master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
   sources = ui_state["master_audio_sources"].is_a?(Hash) ? ui_state["master_audio_sources"] : { "workstation" => true, "dj" => true, "studio" => true }
   daw_on = sources.key?("workstation") ? sources["workstation"] : true
   dj_on = sources.key?("dj") ? sources["dj"] : true
   studio_on = sources.key?("studio") ? sources["studio"] : true
 %>
-<section class="h-12 mx-2 my-1 rounded border border-[#26221e] bg-[#0e0d0c] flex items-center justify-between px-1 shrink-0 relative overflow-hidden"
+<section class="h-12 mx-2 my-1 rounded border border-[#26221e] bg-[#0e0d0c] flex items-center justify-between shrink-0 relative overflow-hidden"
          data-zone="master-meter"
          aria-label="Master Oscilloscope and LUFS Loudness Meter">
   <%# Full-width horizontal master oscilloscope / FFT spectrum canvas (click to toggle WAVE <-> FFT) %>
-  <div class="flex-1 h-full relative flex items-center pr-3">
+  <div class="flex-1 h-full relative flex items-center">
     <div class="w-full border-b border-dashed border-[#33291f] absolute top-1/2 left-0 right-3 pointer-events-none"></div>
     <canvas data-<%= controller_name %>-target="masterMeterCanvas"
             data-action="click-><%= controller_name %>#toggleMasterMeterMode"
@@ -22,7 +22,7 @@
   </div>
 
   <%# Right side: Master Audio Sync/De-Sync Toggle + Bus Routing Pills + WAVE/FFT + Stereo Peak + LUFS %>
-  <div class="flex items-center gap-2 pl-3 border-l border-[#221f1d] shrink-0">
+  <div class="flex items-center gap-2 pl-3 border-l border-[#221f1d] shrink-0 p-1">
     <%# Master Audio Sync / De-Sync Toggle (Workstation <-> DJ Deck Master Out <-> Studio Master Out) %>
     <div class="flex items-center gap-1 bg-[#09090b] px-1.5 py-1.5 rounded border border-[#221f1d]"
          role="group"

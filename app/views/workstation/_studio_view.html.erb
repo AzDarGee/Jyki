@@ -1,30 +1,32 @@
 <%
-  branches = @branches.presence || CrdtBranch.default_branches
-  active_branch = @active_branch || @project.crdt_branch || branches.first
-  collaborators = @collaborators.presence || ProjectCollaborator.default_roster_for("proj_default")
-  chat_messages = @chat_messages.presence || StudioChatMessage.default_messages_for("project_room")
+  studio_project = local_assigns[:studio_project] || @studio_project
+  studio_tracks = local_assigns[:studio_tracks] || @studio_tracks || []
+  branches = local_assigns[:studio_branches].presence || @studio_branches.presence || CrdtBranch.default_branches
+  active_branch = local_assigns[:studio_active_branch] || @studio_active_branch || studio_project.crdt_branch || branches.first
+  collaborators = local_assigns[:studio_collaborators].presence || @studio_collaborators.presence || ProjectCollaborator.default_roster_for("proj_default")
+  chat_messages = local_assigns[:studio_chat_messages].presence || @studio_chat_messages.presence || StudioChatMessage.default_messages_for("project_room")
+  studio_payload_json = local_assigns[:studio_payload_json] || @studio_payload_json
   current_handle = current_user&.username.presence || "saanskara"
   current_role = (current_user&.role.presence || "OWNER").upcase
-  ui_state = @user_ui_state || User::DEFAULT_UI_PREFERENCES
+  ui_state = local_assigns[:ui_state] || @user_ui_state || User::DEFAULT_UI_PREFERENCES
+  is_studio_mode = local_assigns.key?(:initial_mode) ? (local_assigns[:initial_mode] == "studio") : (ui_state["mode"] == "studio")
   master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
 %>
-<div class="daw-pwa-shell w-full h-screen h-dvh min-h-screen min-h-dvh overflow-y-auto overflow-x-hidden flex flex-col pb-16 sm:pb-12 pb-[calc(env(safe-area-inset-bottom,0px)+4rem)]"
+<div class="<%= is_studio_mode ? 'flex' : 'hidden' %> daw-pwa-shell flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden flex-col pb-16 sm:pb-12"
      id="saanskara-daw"
+     data-workstation-target="studioWorkspace"
      data-controller="studio crdt-sync"
-     data-theme="<%= @project.theme_name %>"
-     data-studio-project-value="<%= @studio_payload_json %>"
+     data-theme="<%= ui_state["theme"].presence || studio_project.theme_name || "midnight" %>"
+     data-studio-project-value="<%= studio_payload_json %>"
      data-studio-user-id-value="<%= current_user&.id || 0 %>"
      data-studio-master-audio-sync-value="<%= master_sync_on %>"
      data-studio-master-meter-mode-value="<%= ui_state["master_meter_mode"] || "wave" %>"
-     data-crdt-sync-project-uuid-value="<%= @project.uuid %>"
-     data-crdt-sync-project-id-value="<%= @project.id %>"
+     data-crdt-sync-project-uuid-value="<%= studio_project.uuid %>"
+     data-crdt-sync-project-id-value="<%= studio_project.id %>"
      data-crdt-sync-current-username-value="<%= current_handle %>"
      data-crdt-sync-current-role-value="<%= current_role %>"
      data-crdt-sync-branch-name-value="<%= active_branch&.name %>"
      data-crdt-sync-branch-vector-value="<%= active_branch&.delta_vector %>">
-
-  <%= render "workstation/top_bar", ui_state: ui_state, active_page: "studio" %>
-  <%= render "workstation/master_meter", transport: @transport, ui_state: ui_state %>
 
   <!-- 1. TOP TRANSPORT, WORKSPACE MODE & RAGA THEME BAR -->
   <header class="daw-transport-bar px-3 sm:px-6 py-2.5 sm:py-3 gap-2.5 sm:gap-4">
@@ -36,18 +38,18 @@
           <span class="text-xs px-2 py-0.5 rounded font-mono truncate max-w-full"
                 style="background-color: var(--saanskara-bg-panel); color: var(--saanskara-accent-primary)"
                 data-studio-target="projectName">
-            <%= @project.name %>
+            <%= studio_project.name %>
           </span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono mt-0.5" style="color: var(--saanskara-text-muted)">
-          <span data-studio-target="saveStatus">✓ Saved • <%= @project.ppqn %> PPQN</span>
+          <span data-studio-target="saveStatus">✓ Saved • <%= studio_project.ppqn %> PPQN</span>
           <span class="hidden sm:inline">•</span>
           <span id="hardware-telemetry-badge"
                 class="px-1.5 py-0.5 rounded font-semibold"
                 style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary); border: 1px solid var(--saanskara-border-subtle)"
                 data-studio-target="hardwareTelemetryBadge"
                 title="Live WebAudio Hardware Telemetry (Sample Rate • Base Latency • Discrete Channels)">
-            <%= @project.sample_rate / 1000 %>kHz • 2.7ms • 2ch
+            <%= studio_project.sample_rate / 1000 %>kHz • 2.7ms • 2ch
           </span>
           <span class="px-1.5 py-0.5 rounded text-[10px] hidden sm:inline-block"
                 style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-text-muted); border: 1px solid var(--saanskara-border-subtle)"
@@ -56,9 +58,9 @@
             Ch 1-2 Stereo Master
           </span>
           <span>•</span>
-          <span data-studio-target="trackCountBadge"><%= @tracks.size %> Tracks</span>
+          <span data-studio-target="trackCountBadge"><%= studio_tracks.size %> Tracks</span>
           <span>•</span>
-          <span data-studio-target="clipCountBadge"><%= @tracks.sum { |t| t.track_clips.size } %> Clips</span>
+          <span data-studio-target="clipCountBadge"><%= studio_tracks.sum { |t| t.track_clips.size } %> Clips</span>
         </div>
       </div>
     </div>
@@ -111,7 +113,7 @@
                  step="0.5"
                  min="40"
                  max="240"
-                 value="<%= @project.bpm.to_f.round(1) %>"
+                 value="<%= studio_project.bpm.to_f.round(1) %>"
                  aria-label="Project BPM"
                  data-studio-target="bpmInput"
                  data-action="input->studio#changeBpm change->studio#changeBpm"
@@ -119,7 +121,7 @@
                  style="border-color: var(--saanskara-border-subtle); color: var(--saanskara-accent-primary)" />
         </label>
         <span class="opacity-40 hidden sm:inline">|</span>
-        <span>TAAL <strong><%= @project.time_signature_numerator %>/<%= @project.time_signature_denominator %></strong></span>
+        <span>TAAL <strong><%= studio_project.time_signature_numerator %>/<%= studio_project.time_signature_denominator %></strong></span>
         <span class="opacity-40 hidden sm:inline">|</span>
         <label class="flex items-center gap-1">
           <span>RAGA</span>
@@ -129,7 +131,7 @@
                   class="bg-transparent font-bold uppercase text-xs cursor-pointer"
                   style="color: var(--saanskara-accent-primary)">
             <% [ "bhairavi", "yaman", "kafi", "todi", "chromatic" ].each do |scale| %>
-              <option value="<%= scale %>" <%= "selected" if @project.scale_name == scale %> style="background-color: #121110">
+              <option value="<%= scale %>" <%= "selected" if studio_project.scale_name == scale %> style="background-color: #121110">
                 <%= scale.upcase %>
               </option>
             <% end %>
@@ -159,7 +161,7 @@
                 class="theme-pill-btn flex-1 sm:flex-initial text-center"
                 data-studio-target="modeButton"
                 data-workspace-mode="daw"
-                aria-pressed="<%= @project.workspace_mode == 'daw' %>"
+                aria-pressed="<%= studio_project.workspace_mode == 'daw' %>"
                 data-action="click->studio#switchWorkspaceMode">
           🎛️ DAW Timeline
         </button>
@@ -167,7 +169,7 @@
                 class="theme-pill-btn flex-1 sm:flex-initial text-center"
                 data-studio-target="modeButton"
                 data-workspace-mode="dj_6deck"
-                aria-pressed="<%= @project.workspace_mode == 'dj_6deck' %>"
+                aria-pressed="<%= studio_project.workspace_mode == 'dj_6deck' %>"
                 data-action="click->studio#switchWorkspaceMode">
           💿 6-Deck DJ
         </button>
@@ -175,7 +177,7 @@
                 class="theme-pill-btn flex-1 sm:flex-initial text-center"
                 data-studio-target="modeButton"
                 data-workspace-mode="hybrid"
-                aria-pressed="<%= @project.workspace_mode == 'hybrid' %>"
+                aria-pressed="<%= studio_project.workspace_mode == 'hybrid' %>"
                 data-action="click->studio#switchWorkspaceMode">
           ⚡ Hybrid
         </button>
@@ -186,7 +188,7 @@
                 class="theme-pill-btn flex-1 sm:flex-initial text-center"
                 data-studio-target="themeButton"
                 data-set-theme="midnight"
-                aria-pressed="<%= @project.theme_name == 'midnight' %>"
+                aria-pressed="<%= studio_project.theme_name == 'midnight' %>"
                 data-action="click->studio#switchTheme">
           🌙 Midnight
         </button>
@@ -194,7 +196,7 @@
                 class="theme-pill-btn flex-1 sm:flex-initial text-center"
                 data-studio-target="themeButton"
                 data-set-theme="saffron"
-                aria-pressed="<%= @project.theme_name == 'saffron' %>"
+                aria-pressed="<%= studio_project.theme_name == 'saffron' %>"
                 data-action="click->studio#switchTheme">
           🔥 Saffron
         </button>
@@ -202,7 +204,7 @@
                 class="theme-pill-btn flex-1 sm:flex-initial text-center"
                 data-studio-target="themeButton"
                 data-set-theme="frost"
-                aria-pressed="<%= @project.theme_name == 'frost' %>"
+                aria-pressed="<%= studio_project.theme_name == 'frost' %>"
                 data-action="click->studio#switchTheme">
           ❄️ Frost
         </button>
@@ -291,7 +293,7 @@
   </header>
 
   <!-- 2. DAW ARRANGEMENT WORKSPACE -->
-  <section class="daw-workspace p-3 sm:p-6 gap-3 sm:gap-6 <%= 'hidden' if @project.workspace_mode == 'dj_6deck' %>"
+  <section class="daw-workspace p-3 sm:p-6 gap-3 sm:gap-6 <%= 'hidden' if studio_project.workspace_mode == 'dj_6deck' %>"
            id="daw-arrangement-panel"
            data-studio-target="dawWorkspace">
 
@@ -300,7 +302,7 @@
       <div>
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
           <h2 id="studio-active-tracks-heading" class="text-xs font-bold uppercase tracking-widest" style="color: var(--saanskara-text-muted)">
-            Active Tracks (<%= @tracks.size %>)
+            Active Tracks (<%= studio_tracks.size %>)
           </h2>
           <div class="flex items-center gap-1">
             <button type="button"
@@ -319,7 +321,7 @@
         </div>
 
         <div id="studio-track-list" data-studio-target="trackList">
-          <% @tracks.each do |track| %>
+          <% studio_tracks.each do |track| %>
             <div class="track-row flex-wrap sm:flex-nowrap gap-2 <%= 'armed' if track.armed? %>"
                  data-track-row-id="<%= track.id %>"
                  style="border-left-color: <%= track.color_hex %>">
@@ -439,13 +441,13 @@
                    min="-18"
                    max="6"
                    step="0.5"
-                   value="<%= @project.master_volume_db %>"
+                   value="<%= studio_project.master_volume_db %>"
                    aria-label="Master Volume dB"
                    data-studio-target="masterVolumeInput"
                    data-action="input->studio#changeMasterVolume"
                    class="flex-1 sm:flex-initial sm:w-20 accent-amber-500 cursor-pointer" />
             <span data-studio-target="masterVolumeDisplay" class="shrink-0" style="color: var(--saanskara-accent-primary)">
-              <%= @project.master_volume_db >= 0 ? "+#{@project.master_volume_db.round(1)}" : @project.master_volume_db.round(1) %> dB
+              <%= studio_project.master_volume_db >= 0 ? "+#{studio_project.master_volume_db.round(1)}" : studio_project.master_volume_db.round(1) %> dB
             </span>
           </label>
         </div>
@@ -477,7 +479,7 @@
         <div class="p-2.5 sm:p-3 rounded min-w-0" style="background-color: var(--saanskara-bg-canvas)">
           <span style="color: var(--saanskara-text-muted)">AUTOMATION LANES:</span>
           <strong class="block mt-1 break-words" style="color: var(--saanskara-accent-primary)">
-            <%= @project.automation_lanes.size %> Active (<%= @project.automation_lanes.map(&:parameter_path).join(", ") %>)
+            <%= studio_project.automation_lanes.size %> Active (<%= studio_project.automation_lanes.map(&:parameter_path).join(", ") %>)
           </strong>
         </div>
         <div class="p-2.5 sm:p-3 rounded min-w-0" style="background-color: var(--saanskara-bg-canvas)">
@@ -485,14 +487,14 @@
           <strong id="active-theme-label"
                   data-studio-target="activeThemeLabel"
                   class="block mt-1 uppercase"
-                  style="color: var(--saanskara-accent-primary)"><%= @project.theme_name %></strong>
+                  style="color: var(--saanskara-accent-primary)"><%= studio_project.theme_name %></strong>
         </div>
       </div>
     </div>
   </section>
 
   <!-- 3. 6-DECK DJ WORKSTATION VIEW PANEL -->
-  <section class="px-3 sm:px-6 pb-4 sm:pb-6 flex-1 flex flex-col gap-3 sm:gap-4 <%= 'hidden' if @project.workspace_mode == 'daw' %>"
+  <section class="px-3 sm:px-6 pb-4 sm:pb-6 flex-1 flex flex-col gap-3 sm:gap-4 <%= 'hidden' if studio_project.workspace_mode == 'daw' %>"
            id="dj-6deck-panel"
            data-studio-target="djWorkspace">
     <div class="daw-panel p-3 sm:p-5">
@@ -514,7 +516,7 @@
                  min="-1"
                  max="1"
                  step="0.02"
-                 value="<%= @project.settings_jsonb&.dig('crossfader') || 0 %>"
+                 value="<%= studio_project.settings_jsonb&.dig('crossfader') || 0 %>"
                  aria-label="Master DJ Crossfader"
                  data-studio-target="crossfaderInput"
                  data-action="input->studio#changeCrossfader"
@@ -525,7 +527,7 @@
 
       <!-- 6-Deck 3x2 Grid -->
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
-        <% @tracks.first(6).each_with_index do |track, idx| %>
+        <% studio_tracks.first(6).each_with_index do |track, idx| %>
           <% deck_num = track.deck_number || (idx + 1) %>
           <% primary_sample = track.track_clips.detect(&:audio_sample)&.audio_sample %>
           <% cue_points = primary_sample&.cue_points_jsonb.presence || [
@@ -549,7 +551,7 @@
               <span class="text-xs font-mono px-2 py-0.5 rounded shrink-0"
                     data-deck-bpm-label="<%= track.id %>"
                     style="background-color: var(--saanskara-bg-canvas); color: var(--saanskara-accent-primary)">
-                <%= (primary_sample&.detected_bpm || @project.bpm).to_f.round(2) %> BPM
+                <%= (primary_sample&.detected_bpm || studio_project.bpm).to_f.round(2) %> BPM
               </span>
             </div>
 

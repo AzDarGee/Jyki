@@ -1,7 +1,7 @@
 <%# DJ 6-DECK PHASE-LOCKED PARALLEL BEATGRID WORKSPACE %>
 <%
   ui_state = local_assigns[:ui_state] || {}
-  is_dj_mode = ui_state["mode"] == "dj"
+  is_dj_mode = local_assigns.key?(:initial_mode) ? (local_assigns[:initial_mode] == "dj") : (ui_state["mode"] == "dj")
   master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
 %>
 <div class="<%= is_dj_mode ? 'flex' : 'hidden' %> flex-1 flex-col p-2 gap-2 overflow-y-auto bg-[#09090b]"

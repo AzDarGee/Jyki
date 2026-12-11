@@ -30,6 +30,10 @@ export default class extends Controller {
       frame.setAttribute("data-theme", saved)
       frame.setAttribute("data-workstation-theme-value", saved)
     }
+    const studioShell = document.getElementById("saanskara-daw")
+    if (studioShell) {
+      studioShell.setAttribute("data-theme", saved)
+    }
   }
 
   lockRootUrl() {
