@@ -7,7 +7,7 @@
       C Kernel + Rust FFI + Rails 8 • Real-Time Advaita Field Calculator
     </p>
 
-    <%= form_with url: spanda_simulator_path, method: :post,
+    <%= form_with url: spanda_simulator_path, method: :get,
                   data: { turbo_frame: "spanda_output", controller: "auto-submit" },
                   class: "space-y-5" do |f| %>
 

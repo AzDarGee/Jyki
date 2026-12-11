@@ -1,19 +1,38 @@
 #!/bin/sh
 set -e
-export PATH="$HOME/.cargo/bin:$HOME/.emsdk/upstream/bin:$PATH"
 
-rustup target add wasm32-unknown-unknown >/dev/null 2>&1 || true
+# Support Docker (emscripten/emsdk: /emsdk/upstream/bin) and local WSL2/Mac (~/.emsdk/upstream/bin)
+export PATH="/emsdk/upstream/bin:$HOME/.emsdk/upstream/bin:$PATH"
 
-# Prefer LLVM/Emscripten clang for wasm32 freestanding C compilation
-if [ -x "$HOME/.emsdk/upstream/bin/clang" ]; then
-  export CC_wasm32_unknown_unknown="$HOME/.emsdk/upstream/bin/clang"
-elif command -v clang >/dev/null 2>&1; then
-  export CC_wasm32_unknown_unknown="$(command -v clang)"
+OUT_DIR="${WASM_OUT_DIR:-public/wasm}"
+OUT_WASM="$OUT_DIR/jyki_master_meter.wasm"
+FORCE=0
+[ "$1" = "--force" ] && FORCE=1
+
+# Auto-locate jyki_master_meter.c (supports either ext/master_meter/ or ext/master_meter/src/)
+if [ -f "ext/master_meter/jyki_master_meter.c" ]; then
+  SRC="ext/master_meter/jyki_master_meter.c"
+elif [ -f "ext/master_meter/src/jyki_master_meter.c" ]; then
+  SRC="ext/master_meter/src/jyki_master_meter.c"
+else
+  echo "❌ jyki_master_meter.c not found in ext/master_meter/" >&2
+  exit 1
 fi
 
-echo "🦀⚙️ Building Rust + C99 Master Meter WASM..."
-(cd ext/master_meter && cargo build --target wasm32-unknown-unknown --release)
+mkdir -p "$OUT_DIR"
 
-mkdir -p public/wasm
-cp ext/master_meter/target/wasm32-unknown-unknown/release/jyki_master_meter.wasm public/wasm/jyki_master_meter.wasm
-echo "✅ Built public/wasm/jyki_master_meter.wasm ($(du -h public/wasm/jyki_master_meter.wasm | cut -f1))!"
+# Locally skip rebuild if unchanged unless --force is passed
+if [ "$FORCE" -eq 0 ] && [ -f "$OUT_WASM" ] && [ "$OUT_WASM" -nt "$SRC" ]; then
+  echo "⚡ [Up to date] jyki_master_meter.wasm"
+  exit 0
+fi
+
+echo "⚙️  Compiling Pure C99 Master Meter -> $OUT_WASM (Zero Rust)..."
+clang --target=wasm32 -O3 -ffreestanding -nostdlib \
+  -fvisibility=hidden \
+  -Wl,--no-entry \
+  -Wl,--export-dynamic \
+  -Wl,--strip-all \
+  "$SRC" -o "$OUT_WASM"
+
+echo "✅ Built $OUT_WASM ($(du -h "$OUT_WASM" | cut -f1))!"

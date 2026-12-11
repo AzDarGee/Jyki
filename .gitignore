@@ -41,7 +41,8 @@
 /config/credentials/*.key
 
 research/*.dylib
-/public/wasm/*
+/public/wasm/*.wasm
+/public/wasm/*.js
 
 # Rust Targets
 /ext/spanda_engine/target/*
