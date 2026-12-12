@@ -26,6 +26,10 @@ Rails.application.routes.draw do
   end
 
   namespace :workstation do
+    resource :dsp, only: [ :show ], controller: "dsp" do
+      post :evaluate
+      post :process, action: :process_audio
+    end
     resources :sound_library_items, only: [ :create, :destroy ]
     resources :projects, only: [ :index, :create, :update, :destroy ] do
       member do

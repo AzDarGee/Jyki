@@ -79,7 +79,8 @@ RUN bundle install && \
 COPY . .
 COPY --from=wasm-build /out/* ./public/wasm/
 
-RUN bundle exec rails spanda:compile
+RUN bundle exec rails spanda:compile && \
+    bundle exec rails jyki_dsp:compile
 
 RUN bundle exec bootsnap precompile -j 1 app/ lib/
 

@@ -54,7 +54,7 @@
     workstation_master_meter_mode_value: initial_master_meter_mode,
     workstation_ui_state_value: ui_state.to_json,
     mixer_selected_track_value: @tracks.first&.dig(:id) || 1,
-    action: "keydown@window->workstation#handleGlobalKeydown keydown.esc@window->auth-drawer#close"
+    action: "keydown@window->workstation#handleGlobalKeydown keydown.esc@window->auth-drawer#close dsp-rack:commit-master-out->workstation#handleDspRackCommit dsp-rack:toggle-project-sync->workstation#toggleMainDspSync"
   }
   if can_collaborate
     shell_data.merge!(
@@ -195,6 +195,14 @@
 
   <%# New Project Template Modal (<dialog>) %>
   <%= render "workstation/new_project_modal" %>
+
+  <%# Interactive Backend (Ruby/Rust/C23) <-> Frontend (WebAudio) DSP Rack Modal (<dialog>) %>
+  <%= render "workstation/dsp_rack_modal",
+        project: @project,
+        master_out_state: @master_out_state,
+        dsp_engine_info: @dsp_engine_info,
+        dsp_presets: @dsp_presets,
+        ui_state: ui_state %>
 
   <%# Right-Side Slide-Over "Studio Auth" Drawer & Backdrop %>
   <%= render "shared/studio_auth_drawer", current_producer: current_user, project: @project %>

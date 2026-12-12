@@ -22,6 +22,8 @@ module WorkstationStateLoader
       @active_branch = @project_access_granted ? (@project.crdt_branch || @crdt_branches.last || @crdt_branches.first) : nil
       @studio_note = @project_access_granted ? (@project.settings_jsonb&.dig("studio_note") || {}) : {}
       @master_out_state = @project_access_granted ? @project.master_out_state : { "master_volume_db" => 0.0, "master_dsp" => Project::DEFAULT_MASTER_DSP_CONFIG.deep_dup }
+      @dsp_engine_info = JykiDspEngine.engine_info
+      @dsp_presets = BackendDspService.preset_list
       stored_timeline = @project_access_granted ? (project.settings_jsonb&.dig("timeline") || {}) : {}
       @timeline_config = WorkstationController::DEFAULT_TIMELINE_CONFIG.merge(stored_timeline).merge(
         "follow_playhead" => @user_ui_state["follow_playhead"],
@@ -195,6 +197,8 @@ module WorkstationStateLoader
       @active_branch = nil
       @studio_note = {}
       @master_out_state = { "master_volume_db" => 0.0, "master_dsp" => Project::DEFAULT_MASTER_DSP_CONFIG.deep_dup }
+      @dsp_engine_info = JykiDspEngine.engine_info
+      @dsp_presets = BackendDspService.preset_list
       @timeline_config = WorkstationController::DEFAULT_TIMELINE_CONFIG.deep_dup.merge(
         "follow_playhead" => @user_ui_state["follow_playhead"]
       )

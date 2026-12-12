@@ -436,11 +436,19 @@ class WorkstationController < ApplicationController
     end
   end
 
+  MASTER_DSP_PERMITTED_KEYS = [
+    :enabled, :muted, :hpf_hz, :lpf_hz,
+    :low_shelf_db, :mid_peak_db, :mid_peak_hz, :mid_peak_q, :high_shelf_db,
+    :drive, :stereo_width,
+    :comp_threshold_db, :comp_ratio, :comp_attack_ms, :comp_release_ms,
+    :makeup_gain_db, :limiter_ceiling_db, :preset
+  ].freeze
+
   def update_master_out
     raw_master = params.expect(
       master_out: [
         :master_volume_db,
-        { master_dsp: [ :enabled, :muted, :hpf_hz, :lpf_hz, :drive, :comp_threshold_db, :comp_ratio, :limiter_ceiling_db ] }
+        { master_dsp: MASTER_DSP_PERMITTED_KEYS }
       ]
     )
 

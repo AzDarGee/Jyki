@@ -55,6 +55,19 @@ class JykiMasterAudioBus {
         }
         this.masterGainDb = 0.0
         this.driveCurveCache = new Map()
+        this.backendHookupEnabled = true
+        this.backendWaveShaperCurve = null
+        this.backendDspState = {
+            connected: false,
+            engine: null,
+            telemetry: null,
+            biquads: null,
+            frequencyResponse: null,
+            transferCurve: null,
+            processTimeUs: null,
+            lastSyncedAt: null
+        }
+        this.activeAuditionSource = null
         this.listeners = new Set()
         this.instanceId = `bus_${Math.random().toString(36).slice(2, 10)}`
         this.channel = null
@@ -219,6 +232,12 @@ class JykiMasterAudioBus {
             sourcesEnabled: { ...this.sourcesEnabled },
             masterGainDb: active.masterGainDb,
             dsp: { ...active.dsp },
+            backendHookupEnabled: this.backendHookupEnabled,
+            backendDsp: {
+                ...this.backendDspState,
+                engine: this.backendDspState.engine ? { ...this.backendDspState.engine } : null,
+                telemetry: this.backendDspState.telemetry ? { ...this.backendDspState.telemetry } : null
+            },
             projectMasterState: {
                 masterGainDb: this.projectMasterState.masterGainDb,
                 dsp: { ...this.projectMasterState.dsp }
@@ -445,6 +464,163 @@ class JykiMasterAudioBus {
         return this.driveCurveCache.get(key)
     }
 
+    setBackendHookupEnabled(enabled, { notify = true } = {}) {
+        this.backendHookupEnabled = Boolean(enabled)
+        this.applyMainDspParams()
+        if (notify) {
+            this.notifyListeners({ type: "backend-dsp-hookup", ...this.getState(), remote: false })
+        }
+        return this.backendHookupEnabled
+    }
+
+    applyBackendDspSpec(spec, { applyParams = false, notify = true } = {}) {
+        if (!spec || typeof spec !== "object") return this.backendDspState
+
+        const hookup = spec.frontend_hookup && typeof spec.frontend_hookup === "object"
+            ? spec.frontend_hookup
+            : spec
+        const rawCurve = Array.isArray(hookup.waveshaper_curve)
+            ? hookup.waveshaper_curve
+            : (Array.isArray(spec.transfer_curve) ? spec.transfer_curve : null)
+
+        if (rawCurve && rawCurve.length >= 16) {
+            const curve = new Float32Array(rawCurve.length)
+            for (let i = 0; i < rawCurve.length; i++) {
+                const n = Number(rawCurve[i])
+                curve[i] = Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0
+            }
+            this.backendWaveShaperCurve = curve
+        }
+
+        const engine = spec.engine && typeof spec.engine === "object"
+            ? { ...spec.engine }
+            : (hookup.engine_backend ? { backend: hookup.engine_backend, stack: hookup.stack || "" } : this.backendDspState.engine)
+
+        this.backendDspState = {
+            connected: true,
+            engine,
+            telemetry: spec.telemetry && typeof spec.telemetry === "object" ? { ...spec.telemetry } : this.backendDspState.telemetry,
+            biquads: spec.biquads || hookup.biquads || this.backendDspState.biquads,
+            frequencyResponse: spec.frequency_response || this.backendDspState.frequencyResponse,
+            transferCurve: Array.isArray(spec.transfer_curve) ? spec.transfer_curve.slice() : this.backendDspState.transferCurve,
+            processTimeUs: hookup.process_time_us ?? spec.telemetry?.process_time_us ?? this.backendDspState.processTimeUs,
+            lastSyncedAt: Date.now()
+        }
+
+        if (applyParams) {
+            const incomingVol = hookup.master_volume_db ?? spec.master_out?.master_volume_db
+            const incomingDsp = hookup.master_dsp ?? spec.master_out?.master_dsp
+            if (incomingVol !== undefined) {
+                this.setMasterGainDb(incomingVol, { origin: "backend_dsp", broadcast: false })
+            }
+            if (incomingDsp && typeof incomingDsp === "object") {
+                this.setMainDspParams(incomingDsp, { origin: "backend_dsp", broadcast: false })
+            }
+        } else {
+            this.applyMainDspParams()
+        }
+
+        if (notify) {
+            this.notifyListeners({
+                type: "backend-dsp-sync",
+                ...this.getState(),
+                remote: false
+            })
+        }
+
+        return this.backendDspState
+    }
+
+    captureLiveStereoFrame(frameCount = 512) {
+        const count = Math.max(64, Math.min(4096, Math.round(Number(frameCount) || 512)))
+        const samples = this.readStereoSamples()
+        if (!samples || !samples.left || !samples.right || samples.left.length === 0) {
+            return {
+                left: new Array(count).fill(0),
+                right: new Array(count).fill(0),
+                sampleRate: this.ctx?.sampleRate || 48000,
+                hasSignal: false
+            }
+        }
+
+        const srcLen = Math.min(samples.left.length, samples.right.length)
+        const start = Math.max(0, srcLen - count)
+        const outL = new Array(count)
+        const outR = new Array(count)
+        let peak = 0
+        for (let i = 0; i < count; i++) {
+            const idx = start + (i % (srcLen - start))
+            const l = Number.isFinite(samples.left[idx]) ? samples.left[idx] : 0
+            const r = Number.isFinite(samples.right[idx]) ? samples.right[idx] : 0
+            outL[i] = Math.round(l * 100000) / 100000
+            outR[i] = Math.round(r * 100000) / 100000
+            const a = Math.max(Math.abs(l), Math.abs(r))
+            if (a > peak) peak = a
+        }
+
+        return {
+            left: outL,
+            right: outR,
+            sampleRate: samples.sampleRate || this.ctx?.sampleRate || 48000,
+            hasSignal: peak > 0.0005
+        }
+    }
+
+    auditionStereoBuffer(leftSamples, rightSamples, sampleRate = 48000) {
+        if (!Array.isArray(leftSamples) || !Array.isArray(rightSamples) || leftSamples.length === 0) {
+            return false
+        }
+        const ctx = this.ensureContext()
+        if (!ctx || typeof ctx.createBuffer !== "function" || typeof ctx.createBufferSource !== "function") {
+            return false
+        }
+
+        if (this.activeAuditionSource) {
+            try {
+                this.activeAuditionSource.stop()
+            } catch (_e) {
+                // Already stopped
+            }
+            this.activeAuditionSource = null
+        }
+
+        const fs = Math.max(22050, Math.min(384000, Number(sampleRate) || ctx.sampleRate || 48000))
+        const srcLen = Math.min(leftSamples.length, rightSamples.length)
+        // Repeat short blocks cleanly to ~0.45s so Rust+C DSP renders are clearly audible without clicks
+        const targetFrames = Math.max(srcLen, Math.min(fs, Math.round(fs * 0.45)))
+        const buffer = ctx.createBuffer(2, targetFrames, fs)
+        const chL = buffer.getChannelData(0)
+        const chR = buffer.getChannelData(1)
+        const fadeSamples = Math.min(Math.floor(targetFrames * 0.08), Math.round(fs * 0.015))
+
+        for (let i = 0; i < targetFrames; i++) {
+            const idx = i % srcLen
+            let env = 1.0
+            if (fadeSamples > 0) {
+                if (i < fadeSamples) env = i / fadeSamples
+                else if (i >= targetFrames - fadeSamples) env = (targetFrames - 1 - i) / fadeSamples
+            }
+            const l = Number(leftSamples[idx])
+            const r = Number(rightSamples[idx])
+            chL[i] = (Number.isFinite(l) ? Math.max(-1, Math.min(1, l)) : 0) * env
+            chR[i] = (Number.isFinite(r) ? Math.max(-1, Math.min(1, r)) : 0) * env
+        }
+
+        const source = ctx.createBufferSource()
+        source.buffer = buffer
+        source.__jykiBypassTap = true
+
+        const tap = this.getTapForContext(ctx)
+        if (tap?.auditionInput) {
+            source.connect(tap.auditionInput)
+        } else {
+            source.connect(ctx.destination)
+        }
+        source.start()
+        this.activeAuditionSource = source
+        return true
+    }
+
     applyBusGains() {
         const active = this.isSyncedToProjectMasterOut() ? this.projectMasterState : this.localMasterState
         const muted = Boolean(active.dsp?.muted)
@@ -475,6 +651,12 @@ class JykiMasterAudioBus {
         const active = this.isSyncedToProjectMasterOut() ? this.projectMasterState : this.localMasterState
         const dsp = active.dsp || DEFAULT_MAIN_DSP
         const enabled = Boolean(dsp.enabled)
+        const driveVal = Number(dsp.drive || 0)
+        const width = enabled ? Math.max(0, Math.min(2, Number(dsp.stereo_width ?? 1.0))) : 1.0
+        const sameGain = 0.5 * (1.0 + width)
+        const crossGain = 0.5 * (1.0 - width)
+        const makeupDb = enabled ? Number(dsp.makeup_gain_db || 0) : 0
+        const makeupLinear = Math.pow(10, makeupDb / 20)
 
         for (const [ ctx, tap ] of this.taps.entries()) {
             if (ctx.state === "closed") continue
@@ -482,15 +664,43 @@ class JykiMasterAudioBus {
             if (tap.hpfFilter) {
                 tap.hpfFilter.frequency.setTargetAtTime(enabled ? Number(dsp.hpf_hz || 20.0) : 20.0, now, 0.015)
             }
+            if (tap.lowShelfFilter) {
+                tap.lowShelfFilter.gain.setTargetAtTime(enabled ? Number(dsp.low_shelf_db || 0.0) : 0.0, now, 0.015)
+            }
+            if (tap.midPeakFilter) {
+                tap.midPeakFilter.frequency.setTargetAtTime(Number(dsp.mid_peak_hz || 1200.0), now, 0.015)
+                tap.midPeakFilter.Q.setTargetAtTime(Number(dsp.mid_peak_q || 1.0), now, 0.015)
+                tap.midPeakFilter.gain.setTargetAtTime(enabled ? Number(dsp.mid_peak_db || 0.0) : 0.0, now, 0.015)
+            }
+            if (tap.highShelfFilter) {
+                tap.highShelfFilter.gain.setTargetAtTime(enabled ? Number(dsp.high_shelf_db || 0.0) : 0.0, now, 0.015)
+            }
             if (tap.lpfFilter) {
                 tap.lpfFilter.frequency.setTargetAtTime(enabled ? Number(dsp.lpf_hz || 20000.0) : 20000.0, now, 0.015)
             }
             if (tap.driveShaper) {
-                tap.driveShaper.curve = enabled ? this.getSoftClipCurve(dsp.drive) : null
+                if (!enabled || driveVal <= 0.0001) {
+                    tap.driveShaper.curve = null
+                } else if (this.backendHookupEnabled && this.backendWaveShaperCurve) {
+                    tap.driveShaper.curve = this.backendWaveShaperCurve
+                } else {
+                    tap.driveShaper.curve = this.getSoftClipCurve(driveVal)
+                }
+            }
+            if (tap.msMatrix) {
+                tap.msMatrix.ll.gain.setTargetAtTime(sameGain, now, 0.015)
+                tap.msMatrix.rr.gain.setTargetAtTime(sameGain, now, 0.015)
+                tap.msMatrix.rl.gain.setTargetAtTime(crossGain, now, 0.015)
+                tap.msMatrix.lr.gain.setTargetAtTime(crossGain, now, 0.015)
             }
             if (tap.busCompressor) {
                 tap.busCompressor.threshold.setTargetAtTime(enabled ? Number(dsp.comp_threshold_db ?? -12.0) : 0.0, now, 0.015)
                 tap.busCompressor.ratio.setTargetAtTime(enabled ? Number(dsp.comp_ratio ?? 3.0) : 1.0, now, 0.015)
+                tap.busCompressor.attack.setTargetAtTime(Math.max(0.0005, Math.min(0.1, Number(dsp.comp_attack_ms ?? 5.0) / 1000.0)), now, 0.015)
+                tap.busCompressor.release.setTargetAtTime(Math.max(0.02, Math.min(1.0, Number(dsp.comp_release_ms ?? 120.0) / 1000.0)), now, 0.015)
+            }
+            if (tap.makeupGain) {
+                tap.makeupGain.gain.setTargetAtTime(makeupLinear, now, 0.015)
             }
             if (tap.limiterNode) {
                 tap.limiterNode.threshold.setTargetAtTime(enabled ? Number(dsp.limiter_ceiling_db ?? -0.3) : 0.0, now, 0.015)
@@ -585,12 +795,19 @@ class JykiMasterAudioBus {
             sourceGains[src] = g
         })
 
-        // Main DSP Chain: HPF -> LPF -> Soft-Clip Drive -> Bus Compressor -> Master Out Gain
+        // Main DSP Chain (1:1 mirror of C23 -> Rust Backend DSP):
+        // HPF -> Low Shelf -> Mid Peak -> High Shelf -> LPF -> Soft-Clip Drive ->
+        // Mid/Side Stereo Width -> Bus Compressor -> Makeup Gain -> Limiter -> Master Out Gain
         let chainTail = masterInput
         let hpfFilter = null
+        let lowShelfFilter = null
+        let midPeakFilter = null
+        let highShelfFilter = null
         let lpfFilter = null
         let driveShaper = null
+        let msMatrix = null
         let busCompressor = null
+        let makeupGain = null
         let limiterNode = null
 
         if (typeof ctx.createBiquadFilter === "function") {
@@ -600,6 +817,31 @@ class JykiMasterAudioBus {
             hpfFilter.__jykiBypassTap = true
             chainTail.connect(hpfFilter)
             chainTail = hpfFilter
+
+            lowShelfFilter = ctx.createBiquadFilter()
+            lowShelfFilter.type = "lowshelf"
+            lowShelfFilter.frequency.value = 100.0
+            lowShelfFilter.gain.value = 0.0
+            lowShelfFilter.__jykiBypassTap = true
+            chainTail.connect(lowShelfFilter)
+            chainTail = lowShelfFilter
+
+            midPeakFilter = ctx.createBiquadFilter()
+            midPeakFilter.type = "peaking"
+            midPeakFilter.frequency.value = 1200.0
+            midPeakFilter.Q.value = 1.0
+            midPeakFilter.gain.value = 0.0
+            midPeakFilter.__jykiBypassTap = true
+            chainTail.connect(midPeakFilter)
+            chainTail = midPeakFilter
+
+            highShelfFilter = ctx.createBiquadFilter()
+            highShelfFilter.type = "highshelf"
+            highShelfFilter.frequency.value = 8000.0
+            highShelfFilter.gain.value = 0.0
+            highShelfFilter.__jykiBypassTap = true
+            chainTail.connect(highShelfFilter)
+            chainTail = highShelfFilter
 
             lpfFilter = ctx.createBiquadFilter()
             lpfFilter.type = "lowpass"
@@ -617,6 +859,37 @@ class JykiMasterAudioBus {
             chainTail = driveShaper
         }
 
+        if (typeof ctx.createChannelSplitter === "function" && typeof ctx.createChannelMerger === "function") {
+            const msSplitter = ctx.createChannelSplitter(2)
+            const msMerger = ctx.createChannelMerger(2)
+            const ll = ctx.createGain()
+            const rl = ctx.createGain()
+            const lr = ctx.createGain()
+            const rr = ctx.createGain()
+            ll.gain.value = 1.0
+            rl.gain.value = 0.0
+            lr.gain.value = 0.0
+            rr.gain.value = 1.0
+            msSplitter.__jykiBypassTap = true
+            msMerger.__jykiBypassTap = true
+            ll.__jykiBypassTap = true
+            rl.__jykiBypassTap = true
+            lr.__jykiBypassTap = true
+            rr.__jykiBypassTap = true
+
+            chainTail.connect(msSplitter)
+            msSplitter.connect(ll, 0)
+            msSplitter.connect(lr, 0)
+            msSplitter.connect(rl, 1)
+            msSplitter.connect(rr, 1)
+            ll.connect(msMerger, 0, 0)
+            rl.connect(msMerger, 0, 0)
+            lr.connect(msMerger, 0, 1)
+            rr.connect(msMerger, 0, 1)
+            chainTail = msMerger
+            msMatrix = { splitter: msSplitter, merger: msMerger, ll, rl, lr, rr }
+        }
+
         if (typeof ctx.createDynamicsCompressor === "function") {
             busCompressor = ctx.createDynamicsCompressor()
             busCompressor.knee.value = 6
@@ -625,6 +898,12 @@ class JykiMasterAudioBus {
             busCompressor.__jykiBypassTap = true
             chainTail.connect(busCompressor)
             chainTail = busCompressor
+
+            makeupGain = ctx.createGain()
+            makeupGain.gain.value = 1.0
+            makeupGain.__jykiBypassTap = true
+            chainTail.connect(makeupGain)
+            chainTail = makeupGain
 
             limiterNode = ctx.createDynamicsCompressor()
             limiterNode.knee.value = 0
@@ -643,6 +922,11 @@ class JykiMasterAudioBus {
         masterOutGain.__jykiBypassTap = true
         chainTail.connect(masterOutGain)
 
+        // Direct audition bus (post-DSP) so Rust+C rendered previews play directly to meter & speakers without double-processing
+        const auditionInput = ctx.createGain()
+        auditionInput.gain.value = 0.9
+        auditionInput.__jykiBypassTap = true
+
         const splitter = ctx.createChannelSplitter(2)
         const analyserL = ctx.createAnalyser()
         const analyserR = ctx.createAnalyser()
@@ -651,20 +935,28 @@ class JykiMasterAudioBus {
         analyserL.smoothingTimeConstant = 0.0
         analyserR.smoothingTimeConstant = 0.0
 
-        // Connect masterOutGain -> Analyser L/R AND -> Speakers (bypass tap to avoid recursion!)
+        // Connect masterOutGain & auditionInput -> Analyser L/R AND -> Speakers (bypass tap to avoid recursion!)
         masterOutGain.connect(splitter)
+        auditionInput.connect(splitter)
         splitter.connect(analyserL, 0)
         splitter.connect(analyserR, 1)
         masterOutGain.connect(ctx.destination)
+        auditionInput.connect(ctx.destination)
 
         const tap = {
             masterInput,
             hpfFilter,
+            lowShelfFilter,
+            midPeakFilter,
+            highShelfFilter,
             lpfFilter,
             driveShaper,
+            msMatrix,
             busCompressor,
+            makeupGain,
             limiterNode,
             masterOutGain,
+            auditionInput,
             sourceGains,
             analyserL,
             analyserR,
@@ -677,12 +969,36 @@ class JykiMasterAudioBus {
         const dsp = active.dsp || DEFAULT_MAIN_DSP
         const enabled = Boolean(dsp.enabled)
         const now = ctx.currentTime || 0
+        const driveVal = Number(dsp.drive || 0)
+        const width = enabled ? Math.max(0, Math.min(2, Number(dsp.stereo_width ?? 1.0))) : 1.0
         if (hpfFilter) hpfFilter.frequency.setValueAtTime(enabled ? Number(dsp.hpf_hz || 20.0) : 20.0, now)
+        if (lowShelfFilter) lowShelfFilter.gain.setValueAtTime(enabled ? Number(dsp.low_shelf_db || 0.0) : 0.0, now)
+        if (midPeakFilter) {
+            midPeakFilter.frequency.setValueAtTime(Number(dsp.mid_peak_hz || 1200.0), now)
+            midPeakFilter.Q.setValueAtTime(Number(dsp.mid_peak_q || 1.0), now)
+            midPeakFilter.gain.setValueAtTime(enabled ? Number(dsp.mid_peak_db || 0.0) : 0.0, now)
+        }
+        if (highShelfFilter) highShelfFilter.gain.setValueAtTime(enabled ? Number(dsp.high_shelf_db || 0.0) : 0.0, now)
         if (lpfFilter) lpfFilter.frequency.setValueAtTime(enabled ? Number(dsp.lpf_hz || 20000.0) : 20000.0, now)
-        if (driveShaper) driveShaper.curve = enabled ? this.getSoftClipCurve(dsp.drive) : null
+        if (driveShaper) {
+            driveShaper.curve = (!enabled || driveVal <= 0.0001)
+                ? null
+                : (this.backendHookupEnabled && this.backendWaveShaperCurve ? this.backendWaveShaperCurve : this.getSoftClipCurve(driveVal))
+        }
+        if (msMatrix) {
+            msMatrix.ll.gain.setValueAtTime(0.5 * (1.0 + width), now)
+            msMatrix.rr.gain.setValueAtTime(0.5 * (1.0 + width), now)
+            msMatrix.rl.gain.setValueAtTime(0.5 * (1.0 - width), now)
+            msMatrix.lr.gain.setValueAtTime(0.5 * (1.0 - width), now)
+        }
         if (busCompressor) {
             busCompressor.threshold.setValueAtTime(enabled ? Number(dsp.comp_threshold_db ?? -12.0) : 0.0, now)
             busCompressor.ratio.setValueAtTime(enabled ? Number(dsp.comp_ratio ?? 3.0) : 1.0, now)
+            busCompressor.attack.setValueAtTime(Math.max(0.0005, Math.min(0.1, Number(dsp.comp_attack_ms ?? 5.0) / 1000.0)), now)
+            busCompressor.release.setValueAtTime(Math.max(0.02, Math.min(1.0, Number(dsp.comp_release_ms ?? 120.0) / 1000.0)), now)
+        }
+        if (makeupGain) {
+            makeupGain.gain.setValueAtTime(enabled ? Math.pow(10, Number(dsp.makeup_gain_db || 0.0) / 20) : 1.0, now)
         }
         if (limiterNode) {
             limiterNode.threshold.setValueAtTime(enabled ? Number(dsp.limiter_ceiling_db ?? -0.3) : 0.0, now)

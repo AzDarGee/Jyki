@@ -5,11 +5,21 @@ class Project < ApplicationRecord
     "enabled" => true,
     "muted" => false,
     "hpf_hz" => 20.0,
-    "lpf_hz" => 20000.0,
+    "lpf_hz" => 20_000.0,
+    "low_shelf_db" => 0.0,
+    "mid_peak_db" => 0.0,
+    "mid_peak_hz" => 1_200.0,
+    "mid_peak_q" => 1.0,
+    "high_shelf_db" => 0.0,
     "drive" => 0.0,
+    "stereo_width" => 1.0,
     "comp_threshold_db" => -12.0,
     "comp_ratio" => 3.0,
-    "limiter_ceiling_db" => -0.3
+    "comp_attack_ms" => 5.0,
+    "comp_release_ms" => 120.0,
+    "makeup_gain_db" => 0.0,
+    "limiter_ceiling_db" => -0.3,
+    "preset" => "clean_master"
   }.freeze
 
   PROJECT_TYPES = {

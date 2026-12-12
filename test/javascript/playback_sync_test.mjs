@@ -130,20 +130,40 @@ test("sanitizeMainDspConfig clamps parameters safely and preserves defaults", ()
     muted: true,
     hpf_hz: 999,
     lpf_hz: 50,
+    low_shelf_db: 24,
+    mid_peak_db: -30,
+    mid_peak_hz: 9000,
+    mid_peak_q: 12,
+    high_shelf_db: 18,
     drive: 2.5,
+    stereo_width: 4.0,
     comp_threshold_db: -90,
     comp_ratio: 50,
-    limiter_ceiling_db: 4
+    comp_attack_ms: 0.05,
+    comp_release_ms: 5000,
+    makeup_gain_db: 25,
+    limiter_ceiling_db: 4,
+    preset: "Warm_Tape!!"
   })
 
   assert.equal(clean.enabled, false)
   assert.equal(clean.muted, true)
   assert.equal(clean.hpf_hz, 400)
   assert.equal(clean.lpf_hz, 1000)
+  assert.equal(clean.low_shelf_db, 12)
+  assert.equal(clean.mid_peak_db, -12)
+  assert.equal(clean.mid_peak_hz, 6000)
+  assert.equal(clean.mid_peak_q, 6)
+  assert.equal(clean.high_shelf_db, 12)
   assert.equal(clean.drive, 1)
+  assert.equal(clean.stereo_width, 2)
   assert.equal(clean.comp_threshold_db, -40)
   assert.equal(clean.comp_ratio, 20)
+  assert.equal(clean.comp_attack_ms, 0.5)
+  assert.equal(clean.comp_release_ms, 1000)
+  assert.equal(clean.makeup_gain_db, 12)
   assert.equal(clean.limiter_ceiling_db, 0)
+  assert.equal(clean.preset, "warm_tape")
 
   const defaults = sanitizeMainDspConfig({})
   assert.deepEqual(defaults, DEFAULT_MAIN_DSP)

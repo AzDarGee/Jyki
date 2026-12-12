@@ -1,0 +1,70 @@
+// app/assets/scss/components/_dsp_rack.scss
+@use "../abstracts" as *;
+
+dialog#jaku-dsp-rack-modal {
+  background-color: theme("bg-surface");
+  border-color: theme("border-bronze");
+  color: theme("text-primary");
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+
+  &::backdrop {
+    background-color: theme("backdrop");
+  }
+
+  .dsp-rack-header,
+  .dsp-rack-footer {
+    background-color: theme("bg-obsidian");
+    border-color: theme("border-subtle");
+  }
+
+  .dsp-rack-stage-card {
+    background-color: theme("bg-card");
+    border-color: theme("border-card");
+    transition: border-color $jaku-theme-transition, background-color $jaku-theme-transition;
+
+    &:hover {
+      border-color: theme("border-bronze");
+    }
+  }
+
+  .dsp-rack-canvas-frame {
+    background-color: theme("bg-obsidian");
+    border-color: theme("border-subtle");
+  }
+
+  button[aria-pressed="true"].dsp-rack-toggle {
+    background-color: rgba(20, 184, 166, 0.16);
+    border-color: theme("accent-cyan");
+    color: theme("accent-cyan");
+  }
+
+  button[aria-pressed="false"].dsp-rack-toggle {
+    background-color: theme("bg-elevated");
+    border-color: theme("border-subtle");
+    color: theme("text-muted");
+  }
+
+  button[data-synced="false"].dsp-rack-sync-pill {
+    background-color: rgba(245, 158, 11, 0.16);
+    border-color: theme("accent-amber");
+    color: theme("accent-amber");
+  }
+
+  button[aria-pressed="true"].dsp-rack-mute-btn {
+    background-color: theme("accent-amber");
+    border-color: theme("accent-amber");
+    color: #09090b;
+  }
+
+  [data-dsp-rack-target="engineBadge"][data-native="true"] {
+    background-color: rgba(20, 184, 166, 0.16);
+    border-color: rgba(20, 184, 166, 0.65);
+    color: #2dd4bf;
+  }
+
+  [data-dsp-rack-target="engineBadge"][data-native="false"] {
+    background-color: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.65);
+    color: #f59e0b;
+  }
+}

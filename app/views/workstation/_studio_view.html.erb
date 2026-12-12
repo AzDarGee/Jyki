@@ -145,6 +145,12 @@
                 title="Sync or detach Main DSP & Master Out Channel with Project Master Out">
           <%= studio_project_master_synced ? "🎚 Main DSP Sync" : "⛓ Local Master Out" %>
         </button>
+        <button type="button"
+                class="theme-pill-btn text-center justify-center"
+                data-action="click->studio#openDspRack"
+                title="Open Interactive Ruby/Rust/C23 Backend <-> Frontend Master DSP Rack">
+          🎛 DSP Rack
+        </button>
       </div>
 
       <!-- Digital Transport LCD -->

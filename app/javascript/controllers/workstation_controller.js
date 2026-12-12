@@ -1265,7 +1265,18 @@ export default class extends Controller {
     this.applyLocalOrProjectMasterOut({ master_dsp: { [param]: defaultVal } })
   }
 
-  applyLocalOrProjectMasterOut(patch) {
+  openDspRack(event) {
+    event?.stopPropagation?.()
+    window.dispatchEvent(new CustomEvent("jyki:open-dsp-rack"))
+  }
+
+  handleDspRackCommit(event) {
+    const patch = event?.detail?.patch
+    if (!patch || typeof patch !== "object") return
+    this.applyLocalOrProjectMasterOut(patch, { origin: event.detail.origin || "dsp_rack" })
+  }
+
+  applyLocalOrProjectMasterOut(patch, { origin = "workstation" } = {}) {
     if (!this.masterBus) return
     const syncedToProject = this.masterBus.isSyncedToProjectMasterOut()
     const canWriteProject = syncedToProject && this.canEditProjectMasterOut()
@@ -1273,14 +1284,14 @@ export default class extends Controller {
 
     if (patch.master_volume_db !== undefined) {
       this.masterBus.setMasterGainDb(patch.master_volume_db, {
-        origin: "workstation",
+        origin,
         broadcast: true,
         target
       })
     }
     if (patch.master_dsp && typeof patch.master_dsp === "object") {
       this.masterBus.setMainDspParams(patch.master_dsp, {
-        origin: "workstation",
+        origin,
         broadcast: true,
         target
       })

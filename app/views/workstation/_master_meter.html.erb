@@ -75,6 +75,12 @@
                 class="h-5 px-1.5 rounded-xs border cursor-pointer transition-colors <%= effective_dsp_sync ? 'bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf] font-semibold' : 'bg-[#141312] border-[#262320] text-[#71717a]' %>">
           MAIN DSP
         </button>
+        <button type="button"
+                data-action="click-><%= controller_name %>#openDspRack"
+                title="Open Interactive Ruby/Rust/C23 Backend <-> Frontend DSP Rack"
+                class="h-5 px-1.5 rounded-xs border border-[#5c3d1e] bg-[#231911] hover:border-[#f5a623] text-[#f5a623] font-semibold cursor-pointer transition-colors">
+          ⚙ DSP RACK
+        </button>
       </div>
     </div>
 

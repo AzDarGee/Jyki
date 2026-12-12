@@ -35,6 +35,15 @@
       <span>WAVE</span>
     </button>
 
+    <button type="button"
+            data-action="click->workstation#openDspRack"
+            title="Open Saanskara Backend (Ruby/Rust/C23) <-> Frontend DSP Rack"
+            aria-label="Open Master DSP Rack"
+            class="h-6 px-2 rounded-full bg-[#0f2422] border border-[#14b8a6]/60 hover:border-[#2dd4bf] font-mono text-[10px] font-semibold text-[#2dd4bf] flex items-center gap-1 transition-colors cursor-pointer">
+      <span>⚡</span>
+      <span>DSP</span>
+    </button>
+
     <%= render "workstation/project_switcher",
           project: local_assigns[:project],
           user_projects: local_assigns[:user_projects],

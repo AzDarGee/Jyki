@@ -1,0 +1,391 @@
+<%# Interactive Saanskara Backend (Ruby -> Rust -> C23) <-> Frontend (WebAudio) DSP Rack Modal %>
+<%
+  master_out = local_assigns[:master_out_state].is_a?(Hash) ? local_assigns[:master_out_state] : {}
+  master_vol_db = (master_out["master_volume_db"] || 0.0).to_f.clamp(-24.0, 6.0).round(1)
+  dsp = Project::DEFAULT_MASTER_DSP_CONFIG.merge(master_out["master_dsp"].is_a?(Hash) ? master_out["master_dsp"] : {})
+  engine_info = local_assigns[:dsp_engine_info] || JykiDspEngine.engine_info
+  presets = local_assigns[:dsp_presets] || BackendDspService.preset_list
+  ui_state = local_assigns[:ui_state] || {}
+  master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+  main_dsp_sync_on = ui_state.key?("master_dsp_sync") ? ui_state["master_dsp_sync"] : true
+  project_synced = master_sync_on && main_dsp_sync_on
+  master_vol_label = master_vol_db.abs < 0.05 ? "0.0 dB" : "#{master_vol_db.positive? ? '+' : ''}#{format('%.1f', master_vol_db)} dB"
+%>
+<dialog id="jaku-dsp-rack-modal"
+        data-controller="dsp-rack"
+        data-dsp-rack-project-uuid-value="<%= local_assigns[:project]&.uuid.to_s %>"
+        data-dsp-rack-presets-value="<%= presets.to_json %>"
+        data-action="click->dsp-rack#handleBackdropClick"
+        aria-labelledby="jaku-dsp-rack-title"
+        class="jaku-studio-modal m-auto p-0 rounded-xl border w-[1120px] max-w-[96vw] max-h-[92vh] overflow-hidden select-none">
+  <div class="flex flex-col max-h-[92vh]">
+    <%# 1. Studio Rack Header %>
+    <header class="dsp-rack-header px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+      <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-[#112422] border border-[#14b8a6]/60 flex items-center justify-center text-sm shrink-0">
+          🎛
+        </div>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 id="jaku-dsp-rack-title" class="text-xs sm:text-sm font-bold tracking-wider uppercase text-[#f4f4f0]">
+              Saanskara Master DSP Rack
+            </h3>
+            <span data-dsp-rack-target="engineBadge"
+                  data-native="<%= engine_info[:native_loaded] ? 'true' : 'false' %>"
+                  class="px-2 py-0.5 rounded border font-mono text-[9.5px] font-bold uppercase tracking-wide">
+              <%= engine_info[:native_loaded] ? "NATIVE RUST+C" : "RUBY FALLBACK" %>
+            </span>
+          </div>
+          <p data-dsp-rack-target="engineStackReadout" class="font-mono text-[10px] text-[#8e8a83] truncate">
+            <%= engine_info[:stack] %> &lt;-&gt; WebAudio Master Bus
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+        <label class="flex items-center gap-1.5 px-2 py-1 rounded bg-[#121215] border border-[#262320]">
+          <span class="text-[#8e8a83] uppercase text-[9px]">Preset</span>
+          <select aria-label="Mastering DSP Preset"
+                  data-dsp-rack-target="presetSelect"
+                  data-action="change->dsp-rack#applyPreset"
+                  class="bg-transparent text-[#f5a623] font-semibold focus:outline-none cursor-pointer">
+            <% presets.each do |preset| %>
+              <option value="<%= preset[:id] %>" <%= "selected" if dsp["preset"] == preset[:id] %> class="bg-[#0d0d0f] text-[#f4f4f0]">
+                <%= preset[:name] %>
+              </option>
+            <% end %>
+            <option value="custom" <%= "selected" if dsp["preset"] == "custom" %> class="bg-[#0d0d0f] text-[#f4f4f0]">
+              Custom Tweak
+            </option>
+          </select>
+        </label>
+
+        <button type="button"
+                data-dsp-rack-target="syncBadge"
+                data-synced="<%= project_synced ? 'true' : 'false' %>"
+                aria-pressed="<%= project_synced ? 'true' : 'false' %>"
+                data-action="click->dsp-rack#toggleProjectSync"
+                title="Toggle sync with Project Master Out & collaborators"
+                class="dsp-rack-toggle dsp-rack-sync-pill h-7 px-2.5 rounded border font-semibold cursor-pointer transition-colors">
+          <%= project_synced ? "🔗 PROJECT MASTER SYNC" : "⛓ LOCAL MASTER SPLIT" %>
+        </button>
+
+        <button type="button"
+                data-dsp-rack-target="hookupToggleButton"
+                aria-pressed="true"
+                data-action="click->dsp-rack#toggleBackendHookup"
+                title="Toggle live Rust+C23 waveshaper curve & telemetry hookup to Frontend WebAudio DSP"
+                class="dsp-rack-toggle h-7 px-2.5 rounded border font-semibold cursor-pointer transition-colors">
+          ⚡ HOOKUP: LIVE
+        </button>
+
+        <button type="button"
+                data-dsp-rack-target="powerButton"
+                aria-pressed="<%= dsp['enabled'] ? 'true' : 'false' %>"
+                data-action="click->dsp-rack#togglePower"
+                title="Enable or bypass the entire Master DSP chain"
+                class="dsp-rack-toggle h-7 px-2.5 rounded border font-bold cursor-pointer transition-colors">
+          <%= dsp["enabled"] ? "⏻ DSP ACTIVE" : "⏻ BYPASSED" %>
+        </button>
+
+        <button type="button"
+                data-action="click->dsp-rack#resetAll"
+                title="Reset all DSP stages to Clean Master unity"
+                class="h-7 px-2.5 rounded border border-[#2b2825] bg-[#161514] hover:border-[#5c3d1e] text-[#c4bfb6] hover:text-[#f4f4f0] cursor-pointer transition-colors">
+          Reset
+        </button>
+
+        <button type="button"
+                data-action="click->dsp-rack#close"
+                aria-label="Close Saanskara DSP Rack"
+                class="w-7 h-7 rounded border border-[#262320] bg-[#141416] text-[#8e8a83] hover:text-[#f4f4f0] flex items-center justify-center cursor-pointer transition-colors text-xs">
+          ✕
+        </button>
+      </div>
+    </header>
+
+    <%# 2. Scrollable Rack Body %>
+    <div class="p-4 overflow-y-auto space-y-3.5 flex-1">
+      <%# 2A. Visualizers Row: Interactive EQ+FFT (7 cols) + Transfer Curve & Pre/Post Scope (5 cols) %>
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
+        <%# Left: Interactive Parametric EQ & Live FFT Spectrum Canvas %>
+        <section class="dsp-rack-canvas-frame lg:col-span-7 rounded-lg border p-2.5 flex flex-col gap-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[9.5px]">
+            <span class="font-bold text-[#2dd4bf] uppercase tracking-wider">
+              5-Stage C23 Frequency Response &amp; Live FFT Spectrum
+            </span>
+            <span class="text-[#8e8a83]">
+              Drag nodes (HPF · LOW · MID · HIGH · LPF) · Scroll on graph for MID Q
+            </span>
+          </div>
+          <canvas data-dsp-rack-target="eqCanvas"
+                  data-action="pointerdown->dsp-rack#onEqPointerDown pointermove->dsp-rack#onEqPointerMove pointerup->dsp-rack#onEqPointerUp pointercancel->dsp-rack#onEqPointerUp wheel->dsp-rack#onEqWheel"
+                  aria-label="Interactive Parametric EQ and Frequency Response Curve"
+                  class="w-full h-[212px] rounded block cursor-crosshair touch-none"></canvas>
+        </section>
+
+        <%# Right: Transfer Curve + GR Meters (Top) & Pre/Post Oscilloscope (Bottom) %>
+        <div class="lg:col-span-5 flex flex-col gap-3">
+          <section class="dsp-rack-canvas-frame rounded-lg border p-2.5 flex flex-col gap-1">
+            <div class="flex items-center justify-between font-mono text-[9.5px]">
+              <span class="font-bold text-[#f5a623] uppercase tracking-wider">
+                Drive + Comp + Limiter Transfer
+              </span>
+              <span data-dsp-rack-target="biquadReadout" class="text-[#8e8a83] text-[9px] truncate">
+                MID b0=1.000 b1=0.000 a1=0.000
+              </span>
+            </div>
+            <canvas data-dsp-rack-target="transferCanvas"
+                    aria-label="Nonlinear Saturation and Dynamics Transfer Curve"
+                    class="w-full h-[104px] rounded block"></canvas>
+          </section>
+
+          <section class="dsp-rack-canvas-frame rounded-lg border p-2.5 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between font-mono text-[9.5px]">
+              <span class="font-bold text-[#38bdf8] uppercase tracking-wider">
+                Backend Rust+C Pre vs. Post Scope
+              </span>
+              <span data-dsp-rack-target="execTimeReadout" class="text-[#2dd4bf] font-semibold">
+                0.0 µs
+              </span>
+            </div>
+            <canvas data-dsp-rack-target="scopeCanvas"
+                    aria-label="Backend Pre vs Post Waveform Oscilloscope"
+                    class="w-full h-[76px] rounded block"></canvas>
+            <div class="grid grid-cols-4 gap-1.5 pt-1 border-t border-[#1e1d1b] font-mono text-[9px]">
+              <div class="flex flex-col">
+                <span class="text-[#7c7872]">IN LUFS</span>
+                <span data-dsp-rack-target="inLufsReadout" class="text-[#c4bfb6] font-semibold">-inf</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="text-[#7c7872]">OUT LUFS</span>
+                <span data-dsp-rack-target="outLufsReadout" class="text-[#2dd4bf] font-semibold">-inf</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="text-[#7c7872]">OUT PEAK</span>
+                <span data-dsp-rack-target="peakReadout" class="text-[#f5a623] font-semibold">-inf dBFS</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="text-[#7c7872]">PHASE CORR</span>
+                <span data-dsp-rack-target="corrReadout" class="text-[#f4f4f0] font-semibold">+1.00</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <%# 2B. Four Modular Tactile DSP Parameter Stage Cards %>
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 font-mono">
+        <%# Stage 1: Filter & 3-Band Mastering EQ %>
+        <section class="dsp-rack-stage-card rounded-lg border p-3 space-y-2">
+          <div class="flex items-center justify-between pb-1.5 border-b border-[#22201d] text-[10px]">
+            <span class="font-bold text-[#2dd4bf] uppercase tracking-wider">01 · Filter &amp; 3-Band EQ</span>
+            <span class="text-[8.5px] text-[#8e8a83]">5x BIQUAD</span>
+          </div>
+
+          <% [
+               [ "hpf_hz", "HPF Cutoff", 20, 400, 1, dsp["hpf_hz"].to_f.round, 20, "#{dsp['hpf_hz'].to_f.round} Hz" ],
+               [ "lpf_hz", "LPF Cutoff", 1000, 20000, 100, dsp["lpf_hz"].to_f.round, 20000, "#{(dsp['lpf_hz'].to_f / 1000.0).round(1)} kHz" ],
+               [ "low_shelf_db", "Low Shelf (100Hz)", -12, 12, 0.2, dsp["low_shelf_db"].to_f.round(1), 0, "#{format('%+.1f', dsp['low_shelf_db'].to_f)} dB" ],
+               [ "mid_peak_hz", "Mid Freq", 250, 6000, 10, dsp["mid_peak_hz"].to_f.round, 1200, "#{(dsp['mid_peak_hz'].to_f / 1000.0).round(2)} kHz" ],
+               [ "mid_peak_db", "Mid Gain", -12, 12, 0.2, dsp["mid_peak_db"].to_f.round(1), 0, "#{format('%+.1f', dsp['mid_peak_db'].to_f)} dB" ],
+               [ "mid_peak_q", "Mid Q", 0.4, 6.0, 0.05, dsp["mid_peak_q"].to_f.round(2), 1.0, "Q #{format('%.2f', dsp['mid_peak_q'].to_f)}" ],
+               [ "high_shelf_db", "High Shelf (8kHz)", -12, 12, 0.2, dsp["high_shelf_db"].to_f.round(1), 0, "#{format('%+.1f', dsp['high_shelf_db'].to_f)} dB" ]
+             ].each do |key, label, min_v, max_v, step_v, val_v, def_v, readout| %>
+            <div>
+              <div class="flex items-center justify-between text-[9.5px] mb-0.5">
+                <span class="text-[#9c978f]"><%= label %></span>
+                <span data-dsp-rack-target="paramReadout" data-dsp-readout="<%= key %>" class="text-[#f4f4f0] font-semibold"><%= readout %></span>
+              </div>
+              <input type="range"
+                     min="<%= min_v %>"
+                     max="<%= max_v %>"
+                     step="<%= step_v %>"
+                     value="<%= val_v %>"
+                     aria-label="<%= label %>"
+                     data-dsp-param="<%= key %>"
+                     data-default-value="<%= def_v %>"
+                     data-dsp-rack-target="paramSlider"
+                     data-action="input->dsp-rack#updateParam dblclick->dsp-rack#resetParam"
+                     class="jaku-fader w-full" />
+            </div>
+          <% end %>
+        </section>
+
+        <%# Stage 2: Analog Tape Saturation & Mid/Side Stereo Stage %>
+        <section class="dsp-rack-stage-card rounded-lg border p-3 flex flex-col justify-between space-y-2.5">
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between pb-1.5 border-b border-[#22201d] text-[10px]">
+              <span class="font-bold text-[#f5a623] uppercase tracking-wider">02 · Analog Drive &amp; M/S</span>
+              <span class="text-[8.5px] text-[#8e8a83]">TANH + M/S</span>
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between text-[9.5px] mb-0.5">
+                <span class="text-[#9c978f]">Tape Soft-Clip Drive</span>
+                <span data-dsp-rack-target="paramReadout" data-dsp-readout="drive" class="text-[#f5a623] font-semibold"><%= (dsp["drive"].to_f * 100).round %>%</span>
+              </div>
+              <input type="range"
+                     min="0"
+                     max="1"
+                     step="0.01"
+                     value="<%= dsp['drive'].to_f.round(2) %>"
+                     aria-label="Tape Soft-Clip Drive"
+                     data-dsp-param="drive"
+                     data-default-value="0"
+                     data-dsp-rack-target="paramSlider"
+                     data-action="input->dsp-rack#updateParam dblclick->dsp-rack#resetParam"
+                     class="jaku-fader w-full" />
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between text-[9.5px] mb-0.5">
+                <span class="text-[#9c978f]">M/S Stereo Width</span>
+                <span data-dsp-rack-target="paramReadout" data-dsp-readout="stereo_width" class="text-[#2dd4bf] font-semibold"><%= (dsp["stereo_width"].to_f * 100).round %>%</span>
+              </div>
+              <input type="range"
+                     min="0"
+                     max="2"
+                     step="0.01"
+                     value="<%= dsp['stereo_width'].to_f.round(2) %>"
+                     aria-label="Mid Side Stereo Width"
+                     data-dsp-param="stereo_width"
+                     data-default-value="1"
+                     data-dsp-rack-target="paramSlider"
+                     data-action="input->dsp-rack#updateParam dblclick->dsp-rack#resetParam"
+                     class="jaku-fader w-full" />
+              <div class="flex justify-between text-[8px] text-[#7c7872] mt-0.5">
+                <span>0% MONO</span>
+                <span>100% STD</span>
+                <span>200% WIDE</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded bg-[#0b0a09] border border-[#22201d] space-y-1.5">
+            <div class="flex items-center justify-between text-[9px] text-[#8e8a83]">
+              <span>STEREO CORRELATION</span>
+              <span>-1 · 0 · +1</span>
+            </div>
+            <div class="w-full h-2 rounded bg-[#18181b] overflow-hidden">
+              <div data-dsp-rack-target="corrBar"
+                   class="h-full bg-gradient-to-r from-[#ef4444] via-[#f59e0b] to-[#14b8a6] transition-all duration-100"
+                   style="width: 100%;"></div>
+            </div>
+            <p class="text-[8.5px] text-[#7c7872] leading-snug">
+              Double-click any slider to reset. Backend Rust+C23 saturation curves inject directly into Frontend WebAudio <code class="text-[#e5c185]">WaveShaperNode</code>.
+            </p>
+          </div>
+        </section>
+
+        <%# Stage 3: Stereo Bus Compressor & Brickwall Limiter %>
+        <section class="dsp-rack-stage-card rounded-lg border p-3 space-y-2">
+          <div class="flex items-center justify-between pb-1.5 border-b border-[#22201d] text-[10px]">
+            <span class="font-bold text-[#38bdf8] uppercase tracking-wider">03 · Bus Comp &amp; Limiter</span>
+            <span class="text-[8.5px] text-[#8e8a83]">DYNAMICS</span>
+          </div>
+
+          <% [
+               [ "comp_threshold_db", "Threshold", -40, 0, 0.5, dsp["comp_threshold_db"].to_f.round(1), -12, "#{dsp['comp_threshold_db'].to_f.round(1)} dB" ],
+               [ "comp_ratio", "Ratio", 1, 20, 0.1, dsp["comp_ratio"].to_f.round(1), 3.0, "#{dsp['comp_ratio'].to_f.round(1)}:1" ],
+               [ "comp_attack_ms", "Attack", 0.5, 100, 0.5, dsp["comp_attack_ms"].to_f.round(1), 5.0, "#{dsp['comp_attack_ms'].to_f.round(1)} ms" ],
+               [ "comp_release_ms", "Release", 20, 1000, 5, dsp["comp_release_ms"].to_f.round, 120, "#{dsp['comp_release_ms'].to_f.round} ms" ],
+               [ "makeup_gain_db", "Makeup Gain", -6, 12, 0.2, dsp["makeup_gain_db"].to_f.round(1), 0, "#{format('%+.1f', dsp['makeup_gain_db'].to_f)} dB" ],
+               [ "limiter_ceiling_db", "Limiter Ceiling", -6, 0, 0.1, dsp["limiter_ceiling_db"].to_f.round(1), -0.3, "#{dsp['limiter_ceiling_db'].to_f.round(1)} dB" ]
+             ].each do |key, label, min_v, max_v, step_v, val_v, def_v, readout| %>
+            <div>
+              <div class="flex items-center justify-between text-[9.5px] mb-0.5">
+                <span class="text-[#9c978f]"><%= label %></span>
+                <span data-dsp-rack-target="paramReadout" data-dsp-readout="<%= key %>" class="text-[#f4f4f0] font-semibold"><%= readout %></span>
+              </div>
+              <input type="range"
+                     min="<%= min_v %>"
+                     max="<%= max_v %>"
+                     step="<%= step_v %>"
+                     value="<%= val_v %>"
+                     aria-label="<%= label %>"
+                     data-dsp-param="<%= key %>"
+                     data-default-value="<%= def_v %>"
+                     data-dsp-rack-target="paramSlider"
+                     data-action="input->dsp-rack#updateParam dblclick->dsp-rack#resetParam"
+                     class="jaku-fader w-full" />
+            </div>
+          <% end %>
+        </section>
+
+        <%# Stage 4: Backend <-> Frontend Bridge & Master Output Stage %>
+        <section class="dsp-rack-stage-card rounded-lg border p-3 flex flex-col justify-between space-y-2.5">
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between pb-1.5 border-b border-[#22201d] text-[10px]">
+              <span class="font-bold text-[#f4f4f0] uppercase tracking-wider">04 · Bridge &amp; Master Out</span>
+              <span class="text-[8.5px] text-[#2dd4bf]">C23 ↔ BUS</span>
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between text-[9.5px] mb-1">
+                <span class="text-[#9c978f]">Master Out Level</span>
+                <div class="flex items-center gap-1.5">
+                  <span data-dsp-rack-target="masterLevelReadout" class="text-[#f4f4f0] font-semibold"><%= master_vol_label %></span>
+                  <button type="button"
+                          data-dsp-rack-target="masterMuteButton"
+                          aria-pressed="<%= dsp['muted'] ? 'true' : 'false' %>"
+                          data-action="click->dsp-rack#toggleMute"
+                          class="dsp-rack-mute-btn px-1.5 py-0.5 rounded-xs border border-[#2b2825] bg-[#1a1918] text-[8.5px] font-bold text-[#8e8a83] cursor-pointer transition-colors">
+                    <%= dsp["muted"] ? "MUTED" : "MUTE" %>
+                  </button>
+                </div>
+              </div>
+              <input type="range"
+                     min="-24"
+                     max="6"
+                     step="0.1"
+                     value="<%= master_vol_db %>"
+                     aria-label="Master Out Level dB"
+                     data-dsp-rack-target="masterLevelSlider"
+                     data-action="input->dsp-rack#updateMasterLevel dblclick->dsp-rack#resetMasterLevel"
+                     class="jaku-fader w-full" />
+            </div>
+
+            <div>
+              <label for="dsp_rack_signal_source" class="block text-[9.5px] text-[#9c978f] mb-1">
+                Backend Audio Probe Source
+              </label>
+              <select id="dsp_rack_signal_source"
+                      data-dsp-rack-target="signalSourceSelect"
+                      data-action="change->dsp-rack#onSignalSourceChange"
+                      class="w-full px-2 py-1.5 rounded bg-[#09090b] border border-[#262320] text-[10px] text-[#f4f4f0] focus:border-[#14b8a6] focus:outline-none cursor-pointer">
+                <option value="live_bus">Live Frontend Master Bus Tap</option>
+                <% BackendDspService::SIGNAL_TYPES.each do |sig| %>
+                  <option value="<%= sig[:id] %>" <%= "selected" if sig[:id] == 0 %>><%= sig[:label] %></option>
+                <% end %>
+              </select>
+            </div>
+          </div>
+
+          <div class="space-y-1.5 pt-1">
+            <button type="button"
+                    data-dsp-rack-target="processButton"
+                    data-action="click->dsp-rack#runBackendProcess"
+                    class="w-full h-8 px-3 rounded bg-[#0f2422] hover:bg-[#153431] border border-[#14b8a6]/70 text-[#2dd4bf] text-[10.5px] font-bold cursor-pointer transition-colors">
+              ⚡ Process Stereo in Rust + C23
+            </button>
+            <button type="button"
+                    data-dsp-rack-target="auditionButton"
+                    data-action="click->dsp-rack#auditionBackendOutput"
+                    class="w-full h-8 px-3 rounded bg-[#231911] hover:bg-[#312216] border border-[#d97706]/70 text-[#f5a623] text-[10.5px] font-bold cursor-pointer transition-colors">
+              🔊 Audition Rust + C23 Output
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <%# 3. Footer Status Strip %>
+    <footer class="dsp-rack-footer px-4 py-2 border-t flex flex-wrap items-center justify-between gap-2 font-mono text-[9.5px] text-[#8e8a83] shrink-0">
+      <span data-dsp-rack-target="bridgeStatus">
+        Ready · Ruby -&gt; Rust cdylib -&gt; C23 kernel wired to Frontend WebAudio Master Bus
+      </span>
+      <span>Esc to close · Changes sync live across Workstation, DJ &amp; Studio</span>
+    </footer>
+  </div>
+</dialog>

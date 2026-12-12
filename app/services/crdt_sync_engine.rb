@@ -464,11 +464,24 @@ class CrdtSyncEngine
       out["enabled"] = bool_caster.cast(src["enabled"]) if src.key?("enabled")
       out["muted"] = bool_caster.cast(src["muted"]) if src.key?("muted")
       out["hpf_hz"] = src["hpf_hz"].to_f.clamp(20.0, 400.0).round(1) if src.key?("hpf_hz")
-      out["lpf_hz"] = src["lpf_hz"].to_f.clamp(1000.0, 20000.0).round(1) if src.key?("lpf_hz")
+      out["lpf_hz"] = src["lpf_hz"].to_f.clamp(1_000.0, 20_000.0).round(1) if src.key?("lpf_hz")
+      out["low_shelf_db"] = src["low_shelf_db"].to_f.clamp(-12.0, 12.0).round(2) if src.key?("low_shelf_db")
+      out["mid_peak_db"] = src["mid_peak_db"].to_f.clamp(-12.0, 12.0).round(2) if src.key?("mid_peak_db")
+      out["mid_peak_hz"] = src["mid_peak_hz"].to_f.clamp(250.0, 6_000.0).round(1) if src.key?("mid_peak_hz")
+      out["mid_peak_q"] = src["mid_peak_q"].to_f.clamp(0.4, 6.0).round(2) if src.key?("mid_peak_q")
+      out["high_shelf_db"] = src["high_shelf_db"].to_f.clamp(-12.0, 12.0).round(2) if src.key?("high_shelf_db")
       out["drive"] = src["drive"].to_f.clamp(0.0, 1.0).round(3) if src.key?("drive")
+      out["stereo_width"] = src["stereo_width"].to_f.clamp(0.0, 2.0).round(3) if src.key?("stereo_width")
       out["comp_threshold_db"] = src["comp_threshold_db"].to_f.clamp(-40.0, 0.0).round(1) if src.key?("comp_threshold_db")
       out["comp_ratio"] = src["comp_ratio"].to_f.clamp(1.0, 20.0).round(2) if src.key?("comp_ratio")
+      out["comp_attack_ms"] = src["comp_attack_ms"].to_f.clamp(0.5, 100.0).round(2) if src.key?("comp_attack_ms")
+      out["comp_release_ms"] = src["comp_release_ms"].to_f.clamp(20.0, 1_000.0).round(1) if src.key?("comp_release_ms")
+      out["makeup_gain_db"] = src["makeup_gain_db"].to_f.clamp(-6.0, 12.0).round(2) if src.key?("makeup_gain_db")
       out["limiter_ceiling_db"] = src["limiter_ceiling_db"].to_f.clamp(-6.0, 0.0).round(2) if src.key?("limiter_ceiling_db")
+      if src.key?("preset")
+        clean_preset = src["preset"].to_s.strip.downcase.gsub(/[^a-z0-9_]/, "").slice(0, 32)
+        out["preset"] = clean_preset if clean_preset.present?
+      end
       out
     end
 

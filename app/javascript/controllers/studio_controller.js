@@ -414,6 +414,11 @@ export default class extends Controller {
     })
   }
 
+  openDspRack(event) {
+    event?.stopPropagation?.()
+    window.dispatchEvent(new CustomEvent("jyki:open-dsp-rack"))
+  }
+
   toggleMainDspSync() {
     const nextSynced = !this.masterBus?.isSyncedToProjectMasterOut()
     this.masterDspSyncValue = nextSynced

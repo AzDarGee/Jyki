@@ -71,6 +71,7 @@ function installFakeWebAudio() {
       this.type = "lowpass"
       this.frequency = new FakeAudioParam(350)
       this.Q = new FakeAudioParam(1)
+      this.gain = new FakeAudioParam(0)
     }
   }
 
@@ -100,6 +101,39 @@ function installFakeWebAudio() {
     }
   }
 
+  class FakeMergerNode extends FakeAudioNode {
+    constructor(context, channels) {
+      super(context, "merger")
+      this.numberOfInputs = channels
+    }
+  }
+
+  class FakeAudioBuffer {
+    constructor(channels, length, sampleRate) {
+      this.numberOfChannels = channels
+      this.length = length
+      this.sampleRate = sampleRate
+      this._data = Array.from({ length: channels }, () => new Float32Array(length))
+    }
+    getChannelData(ch) {
+      return this._data[ch]
+    }
+  }
+
+  class FakeBufferSourceNode extends FakeAudioNode {
+    constructor(context) {
+      super(context, "buffer-source")
+      this.buffer = null
+      this.started = false
+    }
+    start() {
+      this.started = true
+    }
+    stop() {
+      this.started = false
+    }
+  }
+
   class FakeAnalyserNode extends FakeAudioNode {
     constructor(context) {
       super(context, "analyser")
@@ -125,6 +159,7 @@ function installFakeWebAudio() {
       this.createdFilters = []
       this.createdShapers = []
       this.createdCompressors = []
+      this.createdBufferSources = []
       this.currentTime = 0
     }
     resume() {
@@ -158,6 +193,17 @@ function installFakeWebAudio() {
     }
     createChannelSplitter(n = 2) {
       return new FakeSplitterNode(this, n)
+    }
+    createChannelMerger(n = 2) {
+      return new FakeMergerNode(this, n)
+    }
+    createBuffer(channels, length, sampleRate) {
+      return new FakeAudioBuffer(channels, length, sampleRate)
+    }
+    createBufferSource() {
+      const s = new FakeBufferSourceNode(this)
+      this.createdBufferSources.push(s)
+      return s
     }
     createAnalyser() {
       const a = new FakeAnalyserNode(this)
@@ -313,4 +359,86 @@ test("JykiMasterAudioBus syncs Main DSP chain and Master Out channel when synced
   assert.ok(Math.abs(tap.masterOutGain.gain.value - Math.pow(10, -1.5 / 20)) < 1e-4)
 
   bus.destroy()
+})
+
+test("JykiMasterAudioBus hooks up 3-band EQ, Mid/Side stereo width, backend Rust+C curve/telemetry, live capture, and audition", () => {
+  installFakeWebAudio()
+  const bus = getJykiMasterBus()
+  try {
+    const ctx = bus.ensureContext()
+    const tap = bus.getTapForContext(ctx)
+
+    // Verify extended frontend DSP nodes exist
+    assert.ok(tap.lowShelfFilter, "Main DSP should attach lowShelfFilter BiquadFilterNode")
+    assert.ok(tap.midPeakFilter, "Main DSP should attach midPeakFilter BiquadFilterNode")
+    assert.ok(tap.highShelfFilter, "Main DSP should attach highShelfFilter BiquadFilterNode")
+    assert.ok(tap.msMatrix, "Main DSP should attach Mid/Side stereo width matrix")
+    assert.ok(tap.makeupGain, "Main DSP should attach bus compressor makeupGain GainNode")
+
+    // Apply extended mastering DSP parameters
+    bus.setMainDspParams({
+      enabled: true,
+      low_shelf_db: 3.5,
+      mid_peak_db: -2.5,
+      mid_peak_hz: 950,
+      mid_peak_q: 1.8,
+      high_shelf_db: 4.0,
+      drive: 0.5,
+      stereo_width: 0.0,
+      comp_attack_ms: 15.0,
+      comp_release_ms: 250.0,
+      makeup_gain_db: 3.0
+    }, { broadcast: false })
+
+    assert.equal(tap.lowShelfFilter.gain.value, 3.5)
+    assert.equal(tap.midPeakFilter.gain.value, -2.5)
+    assert.equal(tap.midPeakFilter.frequency.value, 950)
+    assert.equal(tap.midPeakFilter.Q.value, 1.8)
+    assert.equal(tap.highShelfFilter.gain.value, 4.0)
+    assert.ok(Math.abs(tap.msMatrix.ll.gain.value - 0.5) < 1e-4, "Width=0 mono folddown should set L->L gain to 0.5")
+    assert.ok(Math.abs(tap.msMatrix.rl.gain.value - 0.5) < 1e-4, "Width=0 mono folddown should set R->L gain to 0.5")
+    assert.ok(Math.abs(tap.busCompressor.attack.value - 0.015) < 1e-4)
+    assert.ok(Math.abs(tap.busCompressor.release.value - 0.25) < 1e-4)
+    assert.ok(Math.abs(tap.makeupGain.gain.value - Math.pow(10, 3.0 / 20)) < 1e-4)
+
+    // Hook up backend Rust+C DSP spec -> injects backend waveshaper curve & telemetry into frontend bus
+    const backendCurve = Array.from({ length: 64 }, (_, i) => Math.tanh(((i * 2) / 63 - 1) * 4) / Math.tanh(4))
+    bus.applyBackendDspSpec({
+      engine: { backend: "native_rust_c", stack: "Ruby -> Rust -> C23" },
+      telemetry: { out_lufs: -11.4, gain_reduction_db: -3.2, process_time_us: 38.5 },
+      frontend_hookup: {
+        engine_backend: "native_rust_c",
+        waveshaper_curve: backendCurve,
+        process_time_us: 38.5
+      }
+    })
+
+    const state = bus.getState()
+    assert.equal(state.backendHookupEnabled, true)
+    assert.equal(state.backendDsp.connected, true)
+    assert.equal(state.backendDsp.engine.backend, "native_rust_c")
+    assert.equal(state.backendDsp.telemetry.out_lufs, -11.4)
+    assert.equal(tap.driveShaper.curve.length, 64, "Frontend WaveShaperNode should receive the exact backend Rust+C curve")
+
+    // Capture live stereo frame from active analysers
+    ctx.createdAnalysers[0]._samples.fill(0.32)
+    ctx.createdAnalysers[1]._samples.fill(-0.18)
+    const captured = bus.captureLiveStereoFrame(256)
+    assert.equal(captured.left.length, 256)
+    assert.equal(captured.right.length, 256)
+    assert.equal(captured.hasSignal, true)
+    assert.ok(Math.abs(captured.left[0] - 0.32) < 1e-4)
+
+    // Audition backend-rendered stereo buffer plays cleanly through AudioBufferSourceNode
+    const played = bus.auditionStereoBuffer(
+      Array.from({ length: 256 }, () => 0.25),
+      Array.from({ length: 256 }, () => -0.25),
+      48000
+    )
+    assert.equal(played, true)
+    assert.equal(ctx.createdBufferSources.length, 1)
+    assert.equal(ctx.createdBufferSources[0].started, true)
+  } finally {
+    bus.destroy()
+  }
 })

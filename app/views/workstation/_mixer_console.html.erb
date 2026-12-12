@@ -50,14 +50,22 @@
             <%= project_master_synced ? "SYNCED" : "LOCAL" %>
           </span>
         </div>
-        <button type="button"
-                data-workstation-target="mainDspSyncButton"
-                data-action="click->workstation#toggleMainDspSync"
-                aria-pressed="<%= project_master_synced ? 'true' : 'false' %>"
-                title="Sync or detach this creator from the Project's Main DSP & Master Out channel"
-                class="h-5 px-1.5 rounded-xs border font-mono text-[9px] font-semibold cursor-pointer transition-colors <%= project_master_synced ? 'bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf]' : 'bg-[#1c150e] border-[#7c3f1c] text-[#f59e0b] hover:border-[#d97706]' %>">
-          <span data-workstation-target="mainDspSyncLabel"><%= project_master_synced ? "🔗 Sync DSP" : "⛓ Local Out" %></span>
-        </button>
+        <div class="flex items-center gap-1">
+          <button type="button"
+                  data-action="click->workstation#openDspRack"
+                  title="Open Full Visual Ruby/Rust/C23 DSP Mastering Rack"
+                  class="h-5 px-1.5 rounded-xs border border-[#5c3d1e] bg-[#231911] hover:border-[#f5a623] text-[#f5a623] font-mono text-[9px] font-semibold cursor-pointer transition-colors">
+            🎛 Lab
+          </button>
+          <button type="button"
+                  data-workstation-target="mainDspSyncButton"
+                  data-action="click->workstation#toggleMainDspSync"
+                  aria-pressed="<%= project_master_synced ? 'true' : 'false' %>"
+                  title="Sync or detach this creator from the Project's Main DSP & Master Out channel"
+                  class="h-5 px-1.5 rounded-xs border font-mono text-[9px] font-semibold cursor-pointer transition-colors <%= project_master_synced ? 'bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf]' : 'bg-[#1c150e] border-[#7c3f1c] text-[#f59e0b] hover:border-[#d97706]' %>">
+            <span data-workstation-target="mainDspSyncLabel"><%= project_master_synced ? "🔗 Sync DSP" : "⛓ Local Out" %></span>
+          </button>
+        </div>
       </div>
 
       <%# Master Out Level + Mute + Main DSP Active/Bypass %>
