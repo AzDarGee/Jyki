@@ -381,4 +381,65 @@ class CrdtSyncEngineTest < ActiveSupport::TestCase
     assert del2[:ok]
     assert_not del2[:applied]
   end
+
+  test "merges Project master_volume_db and settings_jsonb.master_dsp leaves via HLC LWW with clamping" do
+    res_a = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_master_dsp_a",
+        origin_node_id: "node_a",
+        actor: "aria_mastering",
+        entity_type: "Project",
+        entity_uuid: @project.uuid,
+        action: "update",
+        changes: {
+          "master_volume_db" => 99.0,
+          "settings_jsonb" => {
+            "master_dsp" => {
+              "enabled" => true,
+              "hpf_hz" => 95.0,
+              "drive" => 0.45,
+              "comp_threshold_db" => -18.5
+            }
+          }
+        },
+        hlc: "1762809200000-0001-node_a"
+      }
+    )
+    assert res_a[:applied]
+
+    # Concurrent peer updates lpf_hz & muted while sending a stale drive value
+    res_b = CrdtSyncEngine.apply_delta!(
+      @project,
+      {
+        op_id: "op_master_dsp_b",
+        origin_node_id: "node_b",
+        actor: "devon_synth",
+        entity_type: "Project",
+        entity_uuid: @project.uuid,
+        action: "update",
+        changes: {
+          "settings_jsonb" => {
+            "master_dsp" => {
+              "drive" => 0.9,
+              "lpf_hz" => 12500.0,
+              "muted" => true
+            }
+          }
+        },
+        hlc: "1762809195000-0001-node_b"
+      }
+    )
+    assert res_b[:applied]
+
+    @project.reload
+    assert_in_delta 6.0, @project.master_volume_db, 0.01, "master_volume_db should be clamped to +6.0 dB"
+    dsp = @project.master_dsp_config
+    assert_equal true, dsp["enabled"]
+    assert_equal true, dsp["muted"]
+    assert_in_delta 95.0, dsp["hpf_hz"], 0.01
+    assert_in_delta 12500.0, dsp["lpf_hz"], 0.01
+    assert_in_delta 0.45, dsp["drive"], 0.001, "Stale HLC drive update must be rejected"
+    assert_in_delta(-18.5, dsp["comp_threshold_db"], 0.01)
+  end
 end

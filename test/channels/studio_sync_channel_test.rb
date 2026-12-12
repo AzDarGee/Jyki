@@ -177,4 +177,109 @@ class StudioSyncChannelTest < ActionCable::Channel::TestCase
       end
     end
   end
+
+  test "suppresses transport broadcast in individual playback mode while keeping cursor telemetry" do
+    subscribe(project_uuid: @project.uuid, client_node_id: "node_peer_1", playback_mode: "individual")
+
+    broadcast_messages = capture_broadcasts(@stream_name) do
+      perform :ephemeral_telemetry, {
+        playback_mode: "individual",
+        master_out_synced: false,
+        cursor_bar: 3.5,
+        transport: { playing: true, playhead_bar: 3.5 },
+        live_master_volume: -9.0,
+        live_master_dsp: { drive: 0.8 }
+      }
+    end
+
+    assert_equal 1, broadcast_messages.size
+    msg = broadcast_messages.first
+    assert_equal "ephemeral_telemetry", msg["type"]
+    assert_equal "individual", msg["playback_mode"]
+    assert_equal false, msg["master_out_synced"]
+    assert_in_delta 3.5, msg["cursor_bar"], 0.001
+    assert_nil msg["transport"], "Individual playback mode must NOT broadcast transport commands to peers"
+    assert_nil msg["live_master_volume"], "De-synced master out must NOT broadcast live_master_volume to peers"
+    assert_nil msg["live_master_dsp"], "De-synced master out must NOT broadcast live_master_dsp to peers"
+  end
+
+  test "strips transport and master DSP telemetry from read-only VIEWER collaborators" do
+    viewer = User.create!(
+      username: "viewer_listener",
+      email: "viewer_listener@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+    @project.grant_collaborator!(user: viewer, role: "VIEWER")
+    stub_connection(current_user: viewer, collaborator_profile: { node_id: "node_viewer", username: "viewer_listener", role: "VIEWER" })
+    subscribe(project_uuid: @project.uuid, client_node_id: "node_viewer", playback_mode: "sync")
+
+    broadcast_messages = capture_broadcasts(@stream_name) do
+      perform :ephemeral_telemetry, {
+        playback_mode: "sync",
+        master_out_synced: true,
+        cursor_bar: 2.0,
+        transport: { playing: true, playhead_bar: 2.0 },
+        live_master_volume: -10.0,
+        live_master_dsp: { drive: 0.9 }
+      }
+    end
+
+    assert_equal 1, broadcast_messages.size
+    msg = broadcast_messages.first
+    assert_nil msg["transport"], "VIEWER must not hijack synced playback transport"
+    assert_nil msg["live_master_volume"], "VIEWER must not broadcast master out gain"
+    assert_nil msg["live_master_dsp"], "VIEWER must not broadcast Main DSP parameters"
+  end
+
+  test "caches synced transport state and returns authoritative master_sync_state on request_master_sync" do
+    @project.update!(
+      master_volume_db: -2.5,
+      settings_jsonb: (@project.settings_jsonb || {}).merge("master_dsp" => { "enabled" => true, "hpf_hz" => 65.0, "drive" => 0.35 })
+    )
+    subscribe(project_uuid: @project.uuid, client_node_id: "node_peer_1", playback_mode: "sync", master_out_synced: true)
+
+    perform :ephemeral_telemetry, {
+      playback_mode: "sync",
+      master_out_synced: true,
+      transport: { playing: true, recording: false, playhead_bar: 5.25, sent_at_ms: 1_762_809_999_000 },
+      live_master_volume: -2.5,
+      live_master_dsp: { hpf_hz: 65.0, drive: 0.35 }
+    }
+
+    assert_no_difference -> { Project.count + Track.count } do
+      broadcasts = capture_broadcasts(@stream_name) do
+        perform :request_master_sync, {}
+      end
+      assert_equal "master_sync_request", broadcasts.last["type"]
+    end
+
+    last_tx = transmissions.last
+    assert_equal "master_sync_state", last_tx["type"]
+    assert_in_delta(-2.5, last_tx.dig("master_out", "master_volume_db"), 0.01)
+    assert_in_delta 65.0, last_tx.dig("master_out", "master_dsp", "hpf_hz"), 0.01
+    assert_in_delta 0.35, last_tx.dig("master_out", "master_dsp", "drive"), 0.01
+    assert_equal true, last_tx.dig("transport", "playing")
+    assert_in_delta 5.25, last_tx.dig("transport", "playhead_bar"), 0.01
+  end
+
+  test "playback_mode_update broadcasts peer playback and master out sync status with zero DB writes" do
+    subscribe(project_uuid: @project.uuid, client_node_id: "node_peer_1")
+
+    assert_no_difference -> { Project.count + Track.count + ProjectCollaborator.count } do
+      broadcasts = capture_broadcasts(@stream_name) do
+        perform :playback_mode_update, {
+          playback_mode: "individual",
+          master_out_synced: true,
+          main_dsp_synced: false
+        }
+      end
+      assert_equal 1, broadcasts.size
+      assert_equal "peer_playback_mode", broadcasts.first["type"]
+      assert_equal "individual", broadcasts.first["playback_mode"]
+      assert_equal true, broadcasts.first["master_out_synced"]
+      assert_equal false, broadcasts.first["main_dsp_synced"]
+    end
+  end
 end

@@ -25,6 +25,11 @@ import {
 import { TimelineAudioEngine } from "lib/timeline_audio_engine"
 import { TimelineRecorder } from "lib/timeline_recorder"
 import { HybridLogicalClock } from "lib/crdt_clock"
+import {
+  shouldBroadcastTransport,
+  shouldApplyRemoteTransport,
+  computeSyncedPlayheadBar
+} from "lib/playback_sync"
 
 const TRACK_STYLES = {
   audio: { waveStyle: "sub808", tint: "#14b8a6", bg: "rgba(18, 45, 43, 0.58)", border: "#1f5c54" },
@@ -2665,6 +2670,12 @@ export default class extends Controller {
       case "jump-playhead-to-cursor":
         this.setPlayheadBar(this.editCursorBar, { autoScroll: true })
         break
+      case "sync-playhead": {
+        const targetBar = Math.max(1.0, Number(value?.bar ?? value) || 1.0)
+        this.setPlayheadBar(targetBar, { autoScroll: this.followPlayhead })
+        this.prevPlayheadBar = this.playheadBar
+        break
+      }
       case "record-start":
         this.startRecording()
         break
@@ -3453,7 +3464,22 @@ export default class extends Controller {
 
   emitTimelineTelemetry(detail) {
     if (!this.crdtHost) return
-    this.crdtHost.dispatchEvent(new CustomEvent("crdt:local-telemetry", { detail }))
+    const playbackMode = this.crdtHost.dataset.playbackSyncMode || "sync"
+    const payload = { ...detail, playback_mode: playbackMode }
+    if (payload.transport && !shouldBroadcastTransport(playbackMode)) {
+      delete payload.transport
+    } else if (payload.transport) {
+      payload.transport = {
+        ...payload.transport,
+        bpm: this.bpmValue,
+        beats_per_bar: this.beatsPerBar,
+        loop_enabled: this.loopEnabled,
+        loop_start_bar: this.loopStartBar,
+        loop_end_bar: this.loopEndBar,
+        sent_at_ms: Date.now()
+      }
+    }
+    this.crdtHost.dispatchEvent(new CustomEvent("crdt:local-telemetry", { detail: payload }))
   }
 
   emitTimelineCrdtDelta(entityType, entityMeta, changes, { sendViaCable = false } = {}) {
@@ -3617,8 +3643,24 @@ export default class extends Controller {
       })
       this.renderFrame()
     }
-    if (data.transport && typeof data.transport.playhead_bar === "number" && Number.isFinite(data.transport.playhead_bar)) {
-      const remoteBar = Math.max(1.0, Number(data.transport.playhead_bar) || 1.0)
+    const localPlaybackMode = this.crdtHost?.dataset?.playbackSyncMode || "sync"
+    if (
+      shouldApplyRemoteTransport(localPlaybackMode) &&
+      data.transport &&
+      typeof data.transport.playhead_bar === "number" &&
+      Number.isFinite(data.transport.playhead_bar)
+    ) {
+      const remoteBar = computeSyncedPlayheadBar({
+        playheadBar: data.transport.playhead_bar,
+        playing: Boolean(data.transport.playing),
+        bpm: Number(data.transport.bpm) || this.bpmValue,
+        beatsPerBar: Number(data.transport.beats_per_bar) || this.beatsPerBar,
+        sentAtMs: Number(data.transport.sent_at_ms) || Number(data.timestamp_ms) || 0,
+        nowMs: Date.now(),
+        loopEnabled: data.transport.loop_enabled !== undefined ? Boolean(data.transport.loop_enabled) : this.loopEnabled,
+        loopStartBar: Number(data.transport.loop_start_bar) || this.loopStartBar,
+        loopEndBar: Number(data.transport.loop_end_bar) || this.loopEndBar
+      })
       if (typeof data.transport.playing === "boolean" && data.transport.playing !== this.playingValue) {
         this.element.dataset.dawTimelineRemotePlayheadBar = String(remoteBar)
       }

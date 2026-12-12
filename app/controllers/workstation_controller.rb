@@ -436,6 +436,81 @@ class WorkstationController < ApplicationController
     end
   end
 
+  def update_master_out
+    raw_master = params.expect(
+      master_out: [
+        :master_volume_db,
+        { master_dsp: [ :enabled, :muted, :hpf_hz, :lpf_hz, :drive, :comp_threshold_db, :comp_ratio, :limiter_ceiling_db ] }
+      ]
+    )
+
+    unless user_signed_in?
+      sanitized_dsp = Project::DEFAULT_MASTER_DSP_CONFIG.merge(
+        CrdtSyncEngine.sanitize_master_dsp_settings(raw_master[:master_dsp]&.to_h || {})
+      )
+      vol_db = raw_master.key?(:master_volume_db) ? raw_master[:master_volume_db].to_f.clamp(-24.0, 6.0).round(2) : 0.0
+      respond_to do |format|
+        format.json do
+          render json: {
+            status: "local_only",
+            scope: "guest",
+            master_out: {
+              "master_volume_db" => vol_db,
+              "master_dsp" => sanitized_dsp
+            }
+          }, status: :ok
+        end
+        format.turbo_stream { head :ok }
+      end
+      return
+    end
+
+    project = resolve_workstation_project!
+    return unless authorize_project_access!(project, write: true)
+
+    changes = {}
+    if raw_master.key?(:master_volume_db)
+      changes["master_volume_db"] = raw_master[:master_volume_db].to_f.clamp(-24.0, 6.0).round(2)
+    end
+    if raw_master[:master_dsp].present?
+      sanitized_dsp = CrdtSyncEngine.sanitize_master_dsp_settings(raw_master[:master_dsp].to_h)
+      changes["settings_jsonb"] = { "master_dsp" => sanitized_dsp } if sanitized_dsp.any?
+    end
+
+    result = nil
+    if changes.any?
+      origin_node = extract_client_node_id
+      actor_handle = extract_actor_handle
+      incoming_hlc = extract_incoming_hlc(origin_node)
+
+      result = CrdtSyncEngine.apply_delta!(
+        project,
+        {
+          op_id: params[:op_id],
+          origin_node_id: origin_node,
+          actor: actor_handle,
+          entity_type: "Project",
+          entity_uuid: project.uuid,
+          action: "update",
+          changes: changes,
+          hlc: incoming_hlc
+        }
+      )
+      StudioSyncChannel.broadcast_delta_ack(project, result) if result[:applied]
+    end
+
+    respond_to do |format|
+      format.json do
+        render json: {
+          status: "synced",
+          master_out: project.reload.master_out_state,
+          crdt: result
+        }, status: :ok
+      end
+      format.turbo_stream { head :ok }
+    end
+  end
+
   def update_timeline
     unless user_signed_in?
       respond_to do |format|
@@ -746,6 +821,7 @@ class WorkstationController < ApplicationController
       time_signature_denominator: (project.time_signature_denominator || 4).to_i,
       sample_rate: project.sample_rate.to_i,
       timeline_config: timeline_config,
+      master_out: project.master_out_state,
       studio_note: studio_note,
       tracks: tracks,
       active_branch: CrdtSyncEngine.serialize_branch(project.crdt_branch, active_branch_id: project.crdt_branch_id)

@@ -1,6 +1,17 @@
 # frozen_string_literal: true
 
 class Project < ApplicationRecord
+  DEFAULT_MASTER_DSP_CONFIG = {
+    "enabled" => true,
+    "muted" => false,
+    "hpf_hz" => 20.0,
+    "lpf_hz" => 20000.0,
+    "drive" => 0.0,
+    "comp_threshold_db" => -12.0,
+    "comp_ratio" => 3.0,
+    "limiter_ceiling_db" => -0.3
+  }.freeze
+
   PROJECT_TYPES = {
     "beat" => {
       label: "Beat",
@@ -434,6 +445,18 @@ class Project < ApplicationRecord
 
   def default_workstation_ui_state
     (project_type_meta[:default_ui_state] || {}).deep_dup
+  end
+
+  def master_dsp_config
+    stored = settings_jsonb&.dig("master_dsp")
+    DEFAULT_MASTER_DSP_CONFIG.merge(stored.is_a?(Hash) ? stored.stringify_keys : {})
+  end
+
+  def master_out_state
+    {
+      "master_volume_db" => (master_volume_db || 0.0).to_f.clamp(-24.0, 6.0).round(2),
+      "master_dsp" => master_dsp_config
+    }
   end
 
   def seed_template_content!(seed_tracks: true, author: nil)

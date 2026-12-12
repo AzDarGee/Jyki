@@ -181,6 +181,7 @@ class StudioBootstrapper
         root_note: project.root_note,
         scale_name: project.scale_name,
         master_volume_db: project.master_volume_db.to_f.round(2),
+        master_out: project.master_out_state,
         swing_amount: project.swing_amount.to_f.round(2),
         workspace_mode: project.workspace_mode,
         theme_name: project.theme_name,

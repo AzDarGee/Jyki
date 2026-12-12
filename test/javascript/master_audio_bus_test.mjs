@@ -40,13 +40,56 @@ function installFakeWebAudio() {
     }
   }
 
+  class FakeAudioParam {
+    constructor(initialValue = 0) {
+      this.value = initialValue
+      this.lastTarget = initialValue
+    }
+    setTargetAtTime(val) {
+      this.value = val
+      this.lastTarget = val
+    }
+    setValueAtTime(val) {
+      this.value = val
+      this.lastTarget = val
+    }
+  }
+
   class FakeGainNode extends FakeAudioNode {
     constructor(context) {
       super(context, "gain")
-      this.gain = { value: 1.0, setTargetAtTime() {}, setValueAtTime() {} }
+      this.gain = new FakeAudioParam(1.0)
       this.channelCount = 2
       this.channelCountMode = "max"
       this.channelInterpretation = "speakers"
+    }
+  }
+
+  class FakeBiquadFilterNode extends FakeAudioNode {
+    constructor(context) {
+      super(context, "biquad")
+      this.type = "lowpass"
+      this.frequency = new FakeAudioParam(350)
+      this.Q = new FakeAudioParam(1)
+    }
+  }
+
+  class FakeWaveShaperNode extends FakeAudioNode {
+    constructor(context) {
+      super(context, "waveshaper")
+      this.curve = null
+      this.oversample = "none"
+    }
+  }
+
+  class FakeDynamicsCompressorNode extends FakeAudioNode {
+    constructor(context) {
+      super(context, "compressor")
+      this.threshold = new FakeAudioParam(-24)
+      this.knee = new FakeAudioParam(30)
+      this.ratio = new FakeAudioParam(12)
+      this.attack = new FakeAudioParam(0.003)
+      this.release = new FakeAudioParam(0.25)
     }
   }
 
@@ -79,6 +122,10 @@ function installFakeWebAudio() {
       this.destination = new FakeAudioDestinationNode(this)
       this.createdAnalysers = []
       this.createdGains = []
+      this.createdFilters = []
+      this.createdShapers = []
+      this.createdCompressors = []
+      this.currentTime = 0
     }
     resume() {
       this.state = "running"
@@ -93,6 +140,21 @@ function installFakeWebAudio() {
       const g = new FakeGainNode(this)
       this.createdGains.push(g)
       return g
+    }
+    createBiquadFilter() {
+      const f = new FakeBiquadFilterNode(this)
+      this.createdFilters.push(f)
+      return f
+    }
+    createWaveShaper() {
+      const w = new FakeWaveShaperNode(this)
+      this.createdShapers.push(w)
+      return w
+    }
+    createDynamicsCompressor() {
+      const c = new FakeDynamicsCompressorNode(this)
+      this.createdCompressors.push(c)
+      return c
     }
     createChannelSplitter(n = 2) {
       return new FakeSplitterNode(this, n)
@@ -124,6 +186,7 @@ test("JykiMasterAudioBus.connectNode safely ignores undefined/invalid nodes", ()
   assert.doesNotThrow(() => bus.connectNode(undefined))
   assert.doesNotThrow(() => bus.connectNode(null))
   assert.doesNotThrow(() => bus.connectNode({}))
+  bus.destroy()
 })
 
 test("JykiMasterAudioBus does not clobber an active AudioContext when another AudioContext connects", () => {
@@ -157,6 +220,7 @@ test("JykiMasterAudioBus does not clobber an active AudioContext when another Au
   const extraGain = ctx1.createGain()
   bus.connectNode(extraGain)
   assert.equal(ctx1.createdAnalysers.length, 2, "Should reuse existing tap graph per AudioContext")
+  bus.destroy()
 })
 
 test("JykiMasterAudioBus configures masterInput with explicit stereo upmix for mono sources", () => {
@@ -167,6 +231,7 @@ test("JykiMasterAudioBus configures masterInput with explicit stereo upmix for m
   assert.equal(masterInput.channelCount, 2)
   assert.equal(masterInput.channelCountMode, "explicit")
   assert.equal(masterInput.channelInterpretation, "speakers")
+  bus.destroy()
 })
 
 test("TimelineAudioEngine reuses shared JykiMasterBus AudioContext and does not close it on destroy", () => {
@@ -180,4 +245,72 @@ test("TimelineAudioEngine reuses shared JykiMasterBus AudioContext and does not 
 
   engine.destroy()
   assert.equal(sharedCtx.closed, false, "Destroying TimelineAudioEngine must not close shared JykiMasterBus context")
+  bus.destroy()
+})
+
+test("JykiMasterAudioBus syncs Main DSP chain and Master Out channel when synced with project master out, isolates local edits when split, and snaps on re-sync", () => {
+  installFakeWebAudio()
+  const bus = getJykiMasterBus()
+  const ctx = bus.ensureContext()
+  const tap = bus.getTapForContext(ctx)
+
+  assert.ok(tap.hpfFilter, "Main DSP should attach HPF BiquadFilterNode")
+  assert.ok(tap.lpfFilter, "Main DSP should attach LPF BiquadFilterNode")
+  assert.ok(tap.driveShaper, "Main DSP should attach soft-clip WaveShaperNode")
+  assert.ok(tap.busCompressor, "Main DSP should attach bus DynamicsCompressorNode")
+  assert.ok(tap.masterOutGain, "Master Out channel should attach masterOutGain GainNode")
+
+  // 1. Synced with Project Master Out -> project updates apply live to DSP & Master Out
+  assert.equal(bus.isSyncedToProjectMasterOut(), true)
+  bus.applyProjectMasterOutState({
+    master_volume_db: -3.5,
+    master_dsp: {
+      enabled: true,
+      muted: false,
+      hpf_hz: 85,
+      lpf_hz: 14500,
+      drive: 0.4,
+      comp_threshold_db: -18,
+      comp_ratio: 4.5
+    }
+  })
+
+  assert.equal(bus.masterGainDb, -3.5)
+  assert.equal(tap.hpfFilter.frequency.value, 85)
+  assert.equal(tap.lpfFilter.frequency.value, 14500)
+  assert.ok(tap.driveShaper.curve instanceof Float32Array)
+  assert.equal(tap.busCompressor.threshold.value, -18)
+  assert.equal(tap.busCompressor.ratio.value, 4.5)
+  assert.ok(Math.abs(tap.masterOutGain.gain.value - Math.pow(10, -3.5 / 20)) < 1e-4)
+
+  // 2. Creator splits / de-syncs from Project Master Out -> local changes stay local
+  bus.setMainDspSynced(false, { broadcast: false })
+  assert.equal(bus.isSyncedToProjectMasterOut(), false)
+
+  bus.setMasterGainDb(-9.0, { broadcast: false })
+  bus.setMainDspParams({ hpf_hz: 160, drive: 0.0 }, { broadcast: false })
+  assert.equal(bus.masterGainDb, -9.0)
+  assert.equal(tap.hpfFilter.frequency.value, 160)
+  assert.equal(bus.projectMasterState.masterGainDb, -3.5, "Local edits must NOT mutate project master state while de-synced")
+  assert.equal(bus.projectMasterState.dsp.hpf_hz, 85)
+
+  // 3. Remote creator updates Project Master Out while local creator is de-synced -> buffered without overriding local bus
+  bus.applyProjectMasterOutState({
+    master_volume_db: -1.5,
+    master_dsp: { hpf_hz: 45, drive: 0.7, comp_threshold_db: -22 }
+  })
+  assert.equal(bus.masterGainDb, -9.0, "Remote project update must not override de-synced local master out")
+  assert.equal(tap.hpfFilter.frequency.value, 160)
+  assert.equal(bus.projectMasterState.masterGainDb, -1.5)
+  assert.equal(bus.projectMasterState.dsp.hpf_hz, 45)
+
+  // 4. Re-sync with Project Master Out -> immediately snaps live Main DSP & Master Out channel to buffered project state!
+  bus.setMainDspSynced(true, { broadcast: false })
+  assert.equal(bus.isSyncedToProjectMasterOut(), true)
+  assert.equal(bus.masterGainDb, -1.5)
+  assert.equal(tap.hpfFilter.frequency.value, 45)
+  assert.equal(tap.busCompressor.threshold.value, -22)
+  assert.ok(Math.abs(tap.masterOutGain.gain.value - Math.pow(10, -1.5 / 20)) < 1e-4)
+
+  bus.destroy()
 })

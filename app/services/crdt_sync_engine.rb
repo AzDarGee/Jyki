@@ -455,6 +455,23 @@ class CrdtSyncEngine
       {}.with_indifferent_access
     end
 
+    def sanitize_master_dsp_settings(raw_dsp)
+      return {} unless raw_dsp.is_a?(Hash)
+
+      src = raw_dsp.deep_stringify_keys
+      bool_caster = ActiveModel::Type::Boolean.new
+      out = {}
+      out["enabled"] = bool_caster.cast(src["enabled"]) if src.key?("enabled")
+      out["muted"] = bool_caster.cast(src["muted"]) if src.key?("muted")
+      out["hpf_hz"] = src["hpf_hz"].to_f.clamp(20.0, 400.0).round(1) if src.key?("hpf_hz")
+      out["lpf_hz"] = src["lpf_hz"].to_f.clamp(1000.0, 20000.0).round(1) if src.key?("lpf_hz")
+      out["drive"] = src["drive"].to_f.clamp(0.0, 1.0).round(3) if src.key?("drive")
+      out["comp_threshold_db"] = src["comp_threshold_db"].to_f.clamp(-40.0, 0.0).round(1) if src.key?("comp_threshold_db")
+      out["comp_ratio"] = src["comp_ratio"].to_f.clamp(1.0, 20.0).round(2) if src.key?("comp_ratio")
+      out["limiter_ceiling_db"] = src["limiter_ceiling_db"].to_f.clamp(-6.0, 0.0).round(2) if src.key?("limiter_ceiling_db")
+      out
+    end
+
     def sanitize_timeline_settings(raw_timeline)
       return {} unless raw_timeline.is_a?(Hash)
 
@@ -830,6 +847,9 @@ class CrdtSyncEngine
         if entity_type == "Project" && canonical_field == "bpm"
           return value.to_f.clamp(30.0, 300.0).round(2)
         end
+        if entity_type == "Project" && canonical_field == "master_volume_db"
+          return value.to_f.clamp(-24.0, 6.0).round(2)
+        end
         value
       end
 
@@ -843,6 +863,9 @@ class CrdtSyncEngine
         elsif entity_type == "Project" && canonical_field == "settings_jsonb"
           if out["timeline"].is_a?(Hash)
             out["timeline"] = sanitize_timeline_settings(out["timeline"])
+          end
+          if out["master_dsp"].is_a?(Hash)
+            out["master_dsp"] = sanitize_master_dsp_settings(out["master_dsp"])
           end
         end
         out

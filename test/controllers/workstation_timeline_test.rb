@@ -450,4 +450,111 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     broadcast_clip = broadcast_hydration[:tracks].find { |t| t[:id] == track.id }[:clips].find { |c| c[:id] == "clip_shared_sitar" }
     assert_match %r{\A/rails/active_storage/blobs/}, broadcast_clip[:url].to_s
   end
+
+  test "renders multi-creator playback sync/individual controls and Master Out Main DSP strip and persists master_out + per-user sync preferences" do
+    user_b = User.create!(
+      username: "collab_playback_b",
+      email: "collab_playback_b@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+
+    sign_in @user
+    get workstation_url
+    assert_response :success
+    project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
+    project.grant_collaborator!(user: user_b, role: "VIEWER")
+
+    # Zone C exposes Playback Sync / Individual radiogroup
+    assert_select "[data-zone='transport'] button[data-workstation-target='playbackModeButton'][data-playback-mode='sync'][aria-checked='true']"
+    assert_select "[data-zone='transport'] button[data-workstation-target='playbackModeButton'][data-playback-mode='individual'][aria-checked='false']"
+
+    # Zone E exposes Project Master Out & Main DSP channel strip with Sync DSP control
+    assert_select "[data-zone='master-out-channel']"
+    assert_select "[data-zone='master-out-channel'] button[data-workstation-target='mainDspSyncButton'][aria-pressed='true']"
+    assert_select "[data-zone='master-out-channel'] input[data-workstation-target='masterOutGainSlider']"
+    assert_select "[data-zone='master-out-channel'] input[data-workstation-target='masterDspHpfSlider']"
+    assert_select "[data-zone='master-out-channel'] input[data-workstation-target='masterDspDriveSlider']"
+    assert_select "[data-zone='master-out-channel'] input[data-workstation-target='masterDspCompSlider']"
+
+    # Studio view also exposes Playback Sync / Individual and Main DSP sync controls
+    get studio_url
+    assert_response :success
+    assert_select "button[data-studio-target='playbackModeButton'][data-playback-mode='sync']"
+    assert_select "button[data-studio-target='playbackModeButton'][data-playback-mode='individual']"
+    assert_select "button[data-studio-target='mainDspSyncButton']"
+
+    # Persist User A's per-user playback_sync_mode: "individual" & master_dsp_sync: false
+    patch workstation_ui_state_url, params: {
+      project_uuid: project.uuid,
+      ui_state: {
+        playback_sync_mode: "individual",
+        master_dsp_sync: false,
+        updated_at_ms: 1762820000000
+      }
+    }, as: :json
+    assert_response :success
+    ui_body = JSON.parse(response.body)
+    assert_equal "individual", ui_body.dig("ui_state", "playback_sync_mode")
+    assert_equal false, ui_body.dig("ui_state", "master_dsp_sync")
+
+    # Persist Project Master Out & Main DSP via PATCH /workstation/master_out through CrdtSyncEngine
+    patch workstation_master_out_url, params: {
+      hlc: "1762820005000-0001-node_a",
+      client_node_id: "node_a",
+      master_out: {
+        master_volume_db: -3.2,
+        master_dsp: {
+          enabled: true,
+          muted: false,
+          hpf_hz: 75.0,
+          lpf_hz: 16500.0,
+          drive: 0.42,
+          comp_threshold_db: -16.0,
+          comp_ratio: 4.0,
+          limiter_ceiling_db: -0.5
+        }
+      }
+    }, as: :json
+    assert_response :success
+    master_body = JSON.parse(response.body)
+    assert_equal "synced", master_body["status"]
+    assert_in_delta(-3.2, master_body.dig("master_out", "master_volume_db"), 0.01)
+    assert_in_delta 75.0, master_body.dig("master_out", "master_dsp", "hpf_hz"), 0.01
+    assert_in_delta 0.42, master_body.dig("master_out", "master_dsp", "drive"), 0.01
+
+    project.reload
+    assert_in_delta(-3.2, project.master_volume_db, 0.01)
+    assert_in_delta 75.0, project.master_dsp_config["hpf_hz"], 0.01
+    assert_in_delta 0.42, project.master_dsp_config["drive"], 0.01
+
+    # Reload for User A -> sees Individual playback mode & Main DSP sync OFF
+    get workstation_url(project_uuid: project.uuid)
+    assert_response :success
+    assert_select "#jaku_workstation[data-workstation-playback-sync-mode-value='individual'][data-workstation-master-dsp-sync-value='false']"
+    assert_select "[data-zone='transport'] button[data-playback-mode='individual'][aria-checked='true']"
+
+    # User B (VIEWER) still sees default Sync mode & Main DSP Sync ON, and cannot mutate project master_out (403)
+    sign_out @user
+    sign_in user_b
+    get workstation_url(project_uuid: project.uuid)
+    assert_response :success
+    assert_select "#jaku_workstation[data-workstation-playback-sync-mode-value='sync'][data-workstation-master-dsp-sync-value='true']"
+
+    patch workstation_master_out_url(project_uuid: project.uuid), params: {
+      master_out: { master_volume_db: -12.0 }
+    }, as: :json
+    assert_response :forbidden
+    assert_in_delta(-3.2, project.reload.master_volume_db, 0.01)
+
+    # Signed-out guest gets local_only and never mutates DB
+    sign_out user_b
+    patch workstation_master_out_url, params: {
+      master_out: { master_volume_db: -15.0 }
+    }, as: :json
+    assert_response :success
+    assert_equal "local_only", JSON.parse(response.body)["status"]
+    assert_in_delta(-3.2, project.reload.master_volume_db, 0.01)
+  end
 end

@@ -3,6 +3,15 @@
   ui_state = local_assigns[:ui_state] || {}
   current_mode = local_assigns[:initial_mode].presence || ui_state["mode"].presence || "create"
   mixer_open = current_mode == "create" && (ui_state.key?("mixer_open") ? ui_state["mixer_open"] : true)
+  master_out = local_assigns[:master_out_state].is_a?(Hash) ? local_assigns[:master_out_state] : {}
+  master_vol_db = (master_out["master_volume_db"] || 0.0).to_f.clamp(-24.0, 6.0).round(1)
+  master_dsp = Project::DEFAULT_MASTER_DSP_CONFIG.merge(master_out["master_dsp"].is_a?(Hash) ? master_out["master_dsp"] : {})
+  master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+  main_dsp_sync_on = ui_state.key?("master_dsp_sync") ? ui_state["master_dsp_sync"] : true
+  project_master_synced = master_sync_on && main_dsp_sync_on
+  master_vol_label = master_vol_db.abs < 0.05 ? "0.0 dB" : "#{master_vol_db.positive? ? '+' : ''}#{format('%.1f', master_vol_db)} dB"
+  lpf_khz_label = "#{(master_dsp['lpf_hz'].to_f / 1000.0).round(1)}k"
+  drive_pct = (master_dsp["drive"].to_f * 100.0).round
 %>
 <footer class="<%= mixer_open ? 'flex' : 'hidden' %> h-56 border-t border-[#26221e] bg-[#0e0d0c] px-4 py-2 flex-col shrink-0 transition-all"
         data-zone="mixer-console"
@@ -21,11 +30,145 @@
 
   <%# Horizontal Cards Grid %>
   <div class="flex gap-3 flex-1 overflow-x-auto pb-1">
-    <%# 1. 4 Channel Strip Cards %>
+    <%# 1. Track Channel Strip Cards %>
     <div id="mixer_channels_list" class="flex gap-3 flex-1">
       <% tracks.each do |track| %>
         <%= render "workstation/mixer_channel_card", track: track %>
       <% end %>
+    </div>
+
+    <%# 1B. Project Master Out & Main DSP Channel Strip %>
+    <div id="project_master_out_channel"
+         data-zone="master-out-channel"
+         class="w-72 bg-[#121316] border <%= project_master_synced ? 'border-[#14b8a6]/60' : 'border-[#7c3f1c]' %> rounded p-2.5 flex flex-col justify-between shrink-0 transition-colors"
+         aria-label="Project Master Out and Main DSP Channel">
+      <div class="flex items-center justify-between gap-1.5 pb-1.5 border-b border-[#1f2229] font-mono text-[10px]">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="font-bold text-[#f4f4f0] tracking-wide">MASTER OUT</span>
+          <span data-workstation-target="masterOutSyncStatusBadge"
+                class="px-1.5 py-0.2 rounded text-[8.5px] font-bold uppercase <%= project_master_synced ? 'bg-[#0f2422] border border-[#14b8a6]/60 text-[#2dd4bf]' : 'bg-[#231911] border border-[#7c3f1c] text-[#f59e0b]' %>">
+            <%= project_master_synced ? "SYNCED" : "LOCAL" %>
+          </span>
+        </div>
+        <button type="button"
+                data-workstation-target="mainDspSyncButton"
+                data-action="click->workstation#toggleMainDspSync"
+                aria-pressed="<%= project_master_synced ? 'true' : 'false' %>"
+                title="Sync or detach this creator from the Project's Main DSP & Master Out channel"
+                class="h-5 px-1.5 rounded-xs border font-mono text-[9px] font-semibold cursor-pointer transition-colors <%= project_master_synced ? 'bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf]' : 'bg-[#1c150e] border-[#7c3f1c] text-[#f59e0b] hover:border-[#d97706]' %>">
+          <span data-workstation-target="mainDspSyncLabel"><%= project_master_synced ? "🔗 Sync DSP" : "⛓ Local Out" %></span>
+        </button>
+      </div>
+
+      <%# Master Out Level + Mute + Main DSP Active/Bypass %>
+      <div class="my-1.5 space-y-1">
+        <div class="flex items-center justify-between gap-2 font-mono text-[9px]">
+          <span class="text-[#8e8a83]">MASTER LEVEL</span>
+          <div class="flex items-center gap-1">
+            <span data-workstation-target="masterOutGainReadout" class="text-[#f4f4f0] font-semibold min-w-[44px] text-right"><%= master_vol_label %></span>
+            <button type="button"
+                    data-workstation-target="masterOutMuteButton"
+                    data-action="click->workstation#toggleMasterOutMute"
+                    aria-pressed="<%= master_dsp['muted'] ? 'true' : 'false' %>"
+                    title="Mute Master Out Channel"
+                    class="w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors <%= master_dsp['muted'] ? 'bg-[#d97706] text-[#09090b] border-[#f59e0b]' : 'bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]' %>">
+              M
+            </button>
+            <button type="button"
+                    data-workstation-target="masterDspEnabledButton"
+                    data-action="click->workstation#toggleMasterDspEnabled"
+                    aria-pressed="<%= master_dsp['enabled'] ? 'true' : 'false' %>"
+                    title="Enable / Bypass Main DSP Processing Chain"
+                    class="px-1.5 h-4 rounded-xs font-mono text-[8.5px] font-bold flex items-center justify-center border cursor-pointer transition-colors <%= master_dsp['enabled'] ? 'bg-[#0f2422] text-[#2dd4bf] border-[#14b8a6]/70' : 'bg-[#1a1918] text-[#71717a] border-[#2b2825]' %>">
+              <%= master_dsp["enabled"] ? "DSP ON" : "BYPASS" %>
+            </button>
+          </div>
+        </div>
+        <input type="range"
+               min="-24"
+               max="6"
+               step="0.1"
+               value="<%= master_vol_db %>"
+               aria-label="Master Out Volume dB"
+               data-workstation-target="masterOutGainSlider"
+               data-action="input->workstation#updateMasterOutGain dblclick->workstation#resetMasterOutGain"
+               class="jaku-fader w-full" />
+      </div>
+
+      <%# Main DSP Chain Parameters: HPF, LPF, Soft-Clip Drive, Bus Comp Threshold %>
+      <div class="grid grid-cols-2 gap-x-2.5 gap-y-1.5 pt-1 border-t border-[#1f2229] font-mono text-[9px]">
+        <div>
+          <div class="flex items-center justify-between text-[#8e8a83] mb-0.5">
+            <span>HPF</span>
+            <span data-workstation-target="masterDspHpfReadout" class="text-[#e5e2dc]"><%= master_dsp["hpf_hz"].to_f.round %>Hz</span>
+          </div>
+          <input type="range"
+                 min="20"
+                 max="400"
+                 step="1"
+                 value="<%= master_dsp['hpf_hz'].to_f.round %>"
+                 aria-label="Main DSP High-Pass Filter Hz"
+                 data-dsp-param="hpf_hz"
+                 data-workstation-target="masterDspHpfSlider"
+                 data-action="input->workstation#updateMasterDspParam dblclick->workstation#resetMasterDspParam"
+                 data-default-value="20"
+                 class="jaku-fader w-full" />
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between text-[#8e8a83] mb-0.5">
+            <span>LPF</span>
+            <span data-workstation-target="masterDspLpfReadout" class="text-[#e5e2dc]"><%= lpf_khz_label %></span>
+          </div>
+          <input type="range"
+                 min="1000"
+                 max="20000"
+                 step="100"
+                 value="<%= master_dsp['lpf_hz'].to_f.round %>"
+                 aria-label="Main DSP Low-Pass Filter Hz"
+                 data-dsp-param="lpf_hz"
+                 data-workstation-target="masterDspLpfSlider"
+                 data-action="input->workstation#updateMasterDspParam dblclick->workstation#resetMasterDspParam"
+                 data-default-value="20000"
+                 class="jaku-fader w-full" />
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between text-[#8e8a83] mb-0.5">
+            <span>DRIVE</span>
+            <span data-workstation-target="masterDspDriveReadout" class="text-[#f5a623]"><%= drive_pct %>%</span>
+          </div>
+          <input type="range"
+                 min="0"
+                 max="1"
+                 step="0.01"
+                 value="<%= master_dsp['drive'].to_f.round(2) %>"
+                 aria-label="Main DSP Saturation Drive"
+                 data-dsp-param="drive"
+                 data-workstation-target="masterDspDriveSlider"
+                 data-action="input->workstation#updateMasterDspParam dblclick->workstation#resetMasterDspParam"
+                 data-default-value="0"
+                 class="jaku-fader w-full" />
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between text-[#8e8a83] mb-0.5">
+            <span>COMP</span>
+            <span data-workstation-target="masterDspCompReadout" class="text-[#2dd4bf]"><%= master_dsp["comp_threshold_db"].to_f.round(1) %>dB</span>
+          </div>
+          <input type="range"
+                 min="-40"
+                 max="0"
+                 step="0.5"
+                 value="<%= master_dsp['comp_threshold_db'].to_f.round(1) %>"
+                 aria-label="Main DSP Bus Compressor Threshold dB"
+                 data-dsp-param="comp_threshold_db"
+                 data-workstation-target="masterDspCompSlider"
+                 data-action="input->workstation#updateMasterDspParam dblclick->workstation#resetMasterDspParam"
+                 data-default-value="-12"
+                 class="jaku-fader w-full" />
+        </div>
+      </div>
     </div>
 
     <%# 2. Left Card — INSERTS Rack %>

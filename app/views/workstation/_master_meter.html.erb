@@ -4,6 +4,8 @@
   ui_state = local_assigns[:ui_state] || {}
   controller_name = local_assigns[:controller_name].presence || "workstation"
   master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+  main_dsp_sync_on = ui_state.key?("master_dsp_sync") ? ui_state["master_dsp_sync"] : true
+  effective_dsp_sync = master_sync_on && main_dsp_sync_on
   sources = ui_state["master_audio_sources"].is_a?(Hash) ? ui_state["master_audio_sources"] : { "workstation" => true, "dj" => true, "studio" => true }
   daw_on = sources.key?("workstation") ? sources["workstation"] : true
   dj_on = sources.key?("dj") ? sources["dj"] : true
@@ -64,6 +66,14 @@
                 title="Studio Master Out (/studio) (Click to toggle routing when de-synced)"
                 class="h-5 px-1.5 rounded-xs border cursor-pointer transition-colors <%= studio_on ? 'bg-[#1a1626] border-[#4c3a7a] text-[#c4b5fd]' : 'bg-[#141312] border-[#262320] text-[#52525b] line-through' %>">
           STUDIO
+        </button>
+        <button type="button"
+                data-<%= controller_name %>-target="mainDspSyncBadge"
+                data-action="click-><%= controller_name %>#toggleMainDspSync"
+                aria-pressed="<%= effective_dsp_sync ? 'true' : 'false' %>"
+                title="Sync Main DSP & Master Out Channel with Project Master Out"
+                class="h-5 px-1.5 rounded-xs border cursor-pointer transition-colors <%= effective_dsp_sync ? 'bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf] font-semibold' : 'bg-[#141312] border-[#262320] text-[#71717a]' %>">
+          MAIN DSP
         </button>
       </div>
     </div>

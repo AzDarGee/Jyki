@@ -1,6 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 import { HybridLogicalClock } from "lib/crdt_clock"
 import { getJykiMasterBus } from "lib/master_audio_bus"
+import { shouldBroadcastTransport, shouldApplyRemoteTransport } from "lib/playback_sync"
 
 // Hardware-accelerated 6-Lane Phase-Locked Parallel Beatgrid Renderer
 // Renders Decks A–F in parallel swimlanes with beat-grid ticks, downbeat transient spikes,
@@ -136,9 +137,11 @@ export default class extends Controller {
 
   emitDjTelemetry(djState, immediate = false) {
     if (!this.crdtHost) return
+    const playbackMode = this.crdtHost.dataset.playbackSyncMode || "sync"
+    if (!shouldBroadcastTransport(playbackMode)) return
     this.crdtHost.dispatchEvent(
       new CustomEvent("crdt:local-telemetry", {
-        detail: { immediate, dj_state: djState }
+        detail: { immediate, playback_mode: playbackMode, dj_state: djState }
       })
     )
   }
@@ -300,6 +303,8 @@ export default class extends Controller {
   onCrdtRemoteTelemetry(data) {
     const dj = data?.dj_state
     if (!dj) return
+    const playbackMode = this.crdtHost?.dataset?.playbackSyncMode || "sync"
+    if (!shouldApplyRemoteTransport(playbackMode)) return
     if (dj.nudge?.letter) {
       this.onDeckNudge({ detail: { ...dj.nudge, remote: true } })
     }

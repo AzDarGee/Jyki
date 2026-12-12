@@ -12,6 +12,9 @@
   initial_renderer = ui_state["renderer"].presence || "webgpu"
   initial_zoom = (ui_state["zoom"] || 100).to_f
   initial_master_audio_sync = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+  initial_playback_sync_mode = ui_state["playback_sync_mode"].presence == "individual" ? "individual" : "sync"
+  initial_master_dsp_sync = ui_state.key?("master_dsp_sync") ? ui_state["master_dsp_sync"] : true
+  initial_project_master_synced = initial_master_audio_sync && initial_master_dsp_sync
   initial_master_meter_mode = ui_state["master_meter_mode"].presence || "wave"
   initial_mode = @initial_mode_override.presence || ui_state["mode"].presence || (@project&.workspace_mode == "dj_6deck" ? "dj" : "create")
   initial_submode = ui_state["submode"].presence || "song"
@@ -23,6 +26,8 @@
   shell_data = {
     controller: shell_controllers.join(" "),
     theme: initial_theme,
+    playback_sync_mode: initial_playback_sync_mode,
+    master_dsp_synced: initial_project_master_synced,
     project_acl_locked: project_acl_locked,
     project_acl_role: @project_acl_role,
     workstation_theme_value: initial_theme,
@@ -43,6 +48,9 @@
     workstation_renderer_value: initial_renderer,
     workstation_zoom_value: initial_zoom,
     workstation_master_audio_sync_value: initial_master_audio_sync,
+    workstation_playback_sync_mode_value: initial_playback_sync_mode,
+    workstation_master_dsp_sync_value: initial_master_dsp_sync,
+    workstation_master_out_value: (@master_out_state || {}).to_json,
     workstation_master_meter_mode_value: initial_master_meter_mode,
     workstation_ui_state_value: ui_state.to_json,
     mixer_selected_track_value: @tracks.first&.dig(:id) || 1,
@@ -55,7 +63,10 @@
       crdt_sync_current_username_value: current_handle,
       crdt_sync_current_role_value: (@project_acl_role.presence || current_role),
       crdt_sync_branch_name_value: @active_branch&.name,
-      crdt_sync_branch_vector_value: @active_branch&.delta_vector
+      crdt_sync_branch_vector_value: @active_branch&.delta_vector,
+      crdt_sync_playback_mode_value: initial_playback_sync_mode,
+      crdt_sync_master_out_synced_value: initial_master_audio_sync,
+      crdt_sync_main_dsp_synced_value: initial_master_dsp_sync
     )
   end
 %>
@@ -75,7 +86,7 @@
   <%= render "workstation/master_meter", transport: @transport, ui_state: ui_state %>
 
   <%# ZONE C: Primary Transport & Sub-Mode Toolbar %>
-  <%= render "workstation/transport_bar", transport: @transport %>
+  <%= render "workstation/transport_bar", transport: @transport, ui_state: ui_state %>
 
   <%# ZONE D: Main Center Workstation Area %>
   <div id="jaku_stage_body" class="flex-1 flex overflow-hidden relative" data-zone="center-workstation">
@@ -172,7 +183,12 @@
   </div>
 
   <%# ZONE E: Bottom Mixer Console & Smooth Gain Automation Drawer %>
-  <%= render "workstation/mixer_console", tracks: @tracks, inserts: @inserts, ui_state: ui_state, initial_mode: initial_mode %>
+  <%= render "workstation/mixer_console",
+        tracks: @tracks,
+        inserts: @inserts,
+        master_out_state: @master_out_state,
+        ui_state: ui_state,
+        initial_mode: initial_mode %>
 
   <%# Hidden Turbo Stream CRDT Branch Hydration Carrier %>
   <div id="crdt_branch_hydration_carrier" class="hidden"></div>

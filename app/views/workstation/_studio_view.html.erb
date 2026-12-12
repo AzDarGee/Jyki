@@ -11,22 +11,33 @@
   ui_state = local_assigns[:ui_state] || @user_ui_state || User::DEFAULT_UI_PREFERENCES
   is_studio_mode = local_assigns.key?(:initial_mode) ? (local_assigns[:initial_mode] == "studio") : (ui_state["mode"] == "studio")
   master_sync_on = ui_state.key?("master_audio_sync") ? ui_state["master_audio_sync"] : true
+  studio_playback_mode = ui_state["playback_sync_mode"].presence == "individual" ? "individual" : "sync"
+  studio_main_dsp_sync_on = ui_state.key?("master_dsp_sync") ? ui_state["master_dsp_sync"] : true
+  studio_project_master_synced = master_sync_on && studio_main_dsp_sync_on
+  studio_master_dsp = studio_project.master_dsp_config
 %>
 <div class="<%= is_studio_mode ? 'flex' : 'hidden' %> daw-pwa-shell flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden flex-col pb-16 sm:pb-12"
      id="saanskara-daw"
      data-workstation-target="studioWorkspace"
      data-controller="studio crdt-sync"
      data-theme="<%= ui_state["theme"].presence || studio_project.theme_name || "midnight" %>"
+     data-playback-sync-mode="<%= studio_playback_mode %>"
+     data-master-dsp-synced="<%= studio_project_master_synced %>"
      data-studio-project-value="<%= studio_payload_json %>"
      data-studio-user-id-value="<%= current_user&.id || 0 %>"
      data-studio-master-audio-sync-value="<%= master_sync_on %>"
+     data-studio-playback-sync-mode-value="<%= studio_playback_mode %>"
+     data-studio-master-dsp-sync-value="<%= studio_main_dsp_sync_on %>"
      data-studio-master-meter-mode-value="<%= ui_state["master_meter_mode"] || "wave" %>"
      data-crdt-sync-project-uuid-value="<%= studio_project.uuid %>"
      data-crdt-sync-project-id-value="<%= studio_project.id %>"
      data-crdt-sync-current-username-value="<%= current_handle %>"
      data-crdt-sync-current-role-value="<%= current_role %>"
      data-crdt-sync-branch-name-value="<%= active_branch&.name %>"
-     data-crdt-sync-branch-vector-value="<%= active_branch&.delta_vector %>">
+     data-crdt-sync-branch-vector-value="<%= active_branch&.delta_vector %>"
+     data-crdt-sync-playback-mode-value="<%= studio_playback_mode %>"
+     data-crdt-sync-master-out-synced-value="<%= master_sync_on %>"
+     data-crdt-sync-main-dsp-synced-value="<%= studio_main_dsp_sync_on %>">
 
   <!-- 1. TOP TRANSPORT, WORKSPACE MODE & RAGA THEME BAR -->
   <header class="daw-transport-bar px-3 sm:px-6 py-2.5 sm:py-3 gap-2.5 sm:gap-4">
@@ -102,6 +113,37 @@
                 data-action="click->studio#toggleMasterAudioSync"
                 title="Sync or De-Sync Studio Master Out with Workstation & DJ Deck Master Out">
           <%= master_sync_on ? "🔗 Master Sync ON" : "⛓ Master Split" %>
+        </button>
+        <div class="inline-flex items-center rounded-md p-0.5 border"
+             role="radiogroup"
+             aria-label="Multi-Creator Playback Mode"
+             style="background-color: var(--saanskara-bg-canvas); border-color: var(--saanskara-border-subtle)">
+          <button type="button"
+                  role="radio"
+                  aria-checked="<%= studio_playback_mode == 'sync' ? 'true' : 'false' %>"
+                  data-playback-mode="sync"
+                  data-studio-target="playbackModeButton"
+                  data-action="click->studio#switchPlaybackMode"
+                  class="theme-pill-btn !px-2 !py-1 !text-[10px]">
+            🔗 Sync
+          </button>
+          <button type="button"
+                  role="radio"
+                  aria-checked="<%= studio_playback_mode == 'individual' ? 'true' : 'false' %>"
+                  data-playback-mode="individual"
+                  data-studio-target="playbackModeButton"
+                  data-action="click->studio#switchPlaybackMode"
+                  class="theme-pill-btn !px-2 !py-1 !text-[10px]">
+            👤 Indiv
+          </button>
+        </div>
+        <button type="button"
+                class="theme-pill-btn text-center justify-center"
+                aria-pressed="<%= studio_project_master_synced ? 'true' : 'false' %>"
+                data-studio-target="mainDspSyncButton"
+                data-action="click->studio#toggleMainDspSync"
+                title="Sync or detach Main DSP & Master Out Channel with Project Master Out">
+          <%= studio_project_master_synced ? "🎚 Main DSP Sync" : "⛓ Local Master Out" %>
         </button>
       </div>
 
@@ -434,11 +476,11 @@
           </p>
         </div>
 
-        <div class="flex items-center gap-3 text-xs font-mono w-full sm:w-auto">
+        <div class="flex flex-wrap items-center gap-3 text-xs font-mono w-full sm:w-auto">
           <label class="flex items-center justify-between sm:justify-start gap-1.5 w-full sm:w-auto">
             <span style="color: var(--saanskara-text-muted)">Master Vol:</span>
             <input type="range"
-                   min="-18"
+                   min="-24"
                    max="6"
                    step="0.5"
                    value="<%= studio_project.master_volume_db %>"
@@ -449,6 +491,45 @@
             <span data-studio-target="masterVolumeDisplay" class="shrink-0" style="color: var(--saanskara-accent-primary)">
               <%= studio_project.master_volume_db >= 0 ? "+#{studio_project.master_volume_db.round(1)}" : studio_project.master_volume_db.round(1) %> dB
             </span>
+          </label>
+          <label class="flex items-center gap-1" title="Main DSP High-Pass Filter">
+            <span style="color: var(--saanskara-text-muted)">HPF</span>
+            <input type="range"
+                   min="20"
+                   max="400"
+                   step="1"
+                   value="<%= studio_master_dsp['hpf_hz'].to_f.round %>"
+                   aria-label="Studio Main DSP HPF Hz"
+                   data-dsp-param="hpf_hz"
+                   data-studio-target="masterDspInput"
+                   data-action="input->studio#changeMasterDspParam"
+                   class="w-14 accent-amber-500 cursor-pointer" />
+          </label>
+          <label class="flex items-center gap-1" title="Main DSP Analog Drive">
+            <span style="color: var(--saanskara-text-muted)">DRV</span>
+            <input type="range"
+                   min="0"
+                   max="1"
+                   step="0.01"
+                   value="<%= studio_master_dsp['drive'].to_f.round(2) %>"
+                   aria-label="Studio Main DSP Drive"
+                   data-dsp-param="drive"
+                   data-studio-target="masterDspInput"
+                   data-action="input->studio#changeMasterDspParam"
+                   class="w-14 accent-amber-500 cursor-pointer" />
+          </label>
+          <label class="flex items-center gap-1" title="Main DSP Bus Comp Threshold">
+            <span style="color: var(--saanskara-text-muted)">CMP</span>
+            <input type="range"
+                   min="-40"
+                   max="0"
+                   step="0.5"
+                   value="<%= studio_master_dsp['comp_threshold_db'].to_f.round(1) %>"
+                   aria-label="Studio Main DSP Comp Threshold"
+                   data-dsp-param="comp_threshold_db"
+                   data-studio-target="masterDspInput"
+                   data-action="input->studio#changeMasterDspParam"
+                   class="w-14 accent-amber-500 cursor-pointer" />
           </label>
         </div>
       </div>

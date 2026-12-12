@@ -1,6 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 import { createConsumer } from "@rails/actioncable"
 import { HybridLogicalClock } from "lib/crdt_clock"
+import { normalizePlaybackMode, formatPeerSyncSummary } from "lib/playback_sync"
 
 const PEER_COLORS = [
   "#f59e0b",
@@ -44,7 +45,10 @@ export default class extends Controller {
     currentUsername: String,
     currentRole: String,
     branchName: String,
-    branchVector: String
+    branchVector: String,
+    playbackMode: { type: String, default: "sync" },
+    masterOutSynced: { type: Boolean, default: true },
+    mainDspSynced: { type: Boolean, default: true }
   }
 
   connect() {
@@ -66,9 +70,15 @@ export default class extends Controller {
     this.boundLocalChange = (e) => this.onLocalChange(e)
     this.boundLocalTelemetry = (e) => this.onLocalTelemetry(e)
     this.boundRequestPing = () => this.pingSync()
+    this.boundPlaybackModeChange = (e) => this.onPlaybackModeChange(e)
+    this.boundRequestMasterSync = () => this.requestMasterSync()
+    this.boundRespondMasterSync = (e) => this.respondMasterSync(e)
     this.element.addEventListener("crdt:local-change", this.boundLocalChange)
     this.element.addEventListener("crdt:local-telemetry", this.boundLocalTelemetry)
     this.element.addEventListener("crdt:ping-request", this.boundRequestPing)
+    this.element.addEventListener("crdt:playback-mode-change", this.boundPlaybackModeChange)
+    this.element.addEventListener("crdt:request-master-sync", this.boundRequestMasterSync)
+    this.element.addEventListener("crdt:respond-master-sync", this.boundRespondMasterSync)
 
     // Register local session in presence map
     this.activePeers.set(this.nodeId, {
@@ -77,6 +87,9 @@ export default class extends Controller {
       display_name: `${this.username} (You)`,
       role: this.userRole,
       color_hex: this.peerColor,
+      playback_mode: normalizePlaybackMode(this.playbackModeValue),
+      master_out_synced: this.masterOutSyncedValue !== false,
+      main_dsp_synced: this.mainDspSyncedValue !== false,
       isSelf: true
     })
     this.renderPresenceAvatars()
@@ -99,6 +112,9 @@ export default class extends Controller {
     this.element.removeEventListener("crdt:local-change", this.boundLocalChange)
     this.element.removeEventListener("crdt:local-telemetry", this.boundLocalTelemetry)
     this.element.removeEventListener("crdt:ping-request", this.boundRequestPing)
+    this.element.removeEventListener("crdt:playback-mode-change", this.boundPlaybackModeChange)
+    this.element.removeEventListener("crdt:request-master-sync", this.boundRequestMasterSync)
+    this.element.removeEventListener("crdt:respond-master-sync", this.boundRespondMasterSync)
 
     if (this.subscription) {
       this.subscription.unsubscribe()
@@ -144,7 +160,10 @@ export default class extends Controller {
           channel: "StudioSyncChannel",
           project_uuid: this.projectUuidValue,
           project_id: this.projectIdValue,
-          client_node_id: this.nodeId
+          client_node_id: this.nodeId,
+          playback_mode: normalizePlaybackMode(this.playbackModeValue),
+          master_out_synced: this.masterOutSyncedValue !== false,
+          main_dsp_synced: this.mainDspSyncedValue !== false
         },
         {
           connected: () => this.handleConnected(),
@@ -178,6 +197,11 @@ export default class extends Controller {
       direction: "sys"
     })
     this.flushPendingDeltas()
+
+    // Request authoritative Project Master Out / Main DSP & active synced transport upon joining
+    if (this.subscription) {
+      this.subscription.perform("request_master_sync", {})
+    }
 
     this.element.dispatchEvent(
       new CustomEvent("crdt:connected", {
@@ -238,6 +262,15 @@ export default class extends Controller {
         break
       case "ephemeral_telemetry":
         this.onRemoteTelemetry(data)
+        break
+      case "peer_playback_mode":
+        this.onPeerPlaybackMode(data)
+        break
+      case "master_sync_state":
+        this.onMasterSyncState(data)
+        break
+      case "master_sync_request":
+        this.onMasterSyncRequest(data)
         break
       case "chat_message":
         this.onChatMessageReceived(data)
@@ -330,6 +363,9 @@ export default class extends Controller {
       node_id: this.nodeId,
       username: this.username,
       color_hex: this.peerColor,
+      playback_mode: normalizePlaybackMode(detail.playback_mode || this.playbackModeValue),
+      master_out_synced: detail.master_out_synced !== undefined ? Boolean(detail.master_out_synced) : (this.masterOutSyncedValue !== false),
+      main_dsp_synced: detail.main_dsp_synced !== undefined ? Boolean(detail.main_dsp_synced) : (this.mainDspSyncedValue !== false),
       cursor_tick: detail.cursor_tick,
       cursor_bar: detail.cursor_bar,
       cursor_track_uuid: detail.cursor_track_uuid,
@@ -342,9 +378,109 @@ export default class extends Controller {
       preview_length_bars: detail.preview_length_bars,
       live_fader: detail.live_fader,
       live_master_volume: detail.live_master_volume,
+      live_master_dsp: detail.live_master_dsp,
       transport: detail.transport,
       dj_state: detail.dj_state
     })
+  }
+
+  onPlaybackModeChange(event) {
+    const detail = event.detail || {}
+    if (detail.playback_mode) {
+      this.playbackModeValue = normalizePlaybackMode(detail.playback_mode)
+    }
+    if (detail.master_out_synced !== undefined) {
+      this.masterOutSyncedValue = Boolean(detail.master_out_synced)
+    }
+    if (detail.main_dsp_synced !== undefined) {
+      this.mainDspSyncedValue = Boolean(detail.main_dsp_synced)
+    }
+
+    const selfPeer = this.activePeers.get(this.nodeId)
+    if (selfPeer) {
+      selfPeer.playback_mode = this.playbackModeValue
+      selfPeer.master_out_synced = this.masterOutSyncedValue
+      selfPeer.main_dsp_synced = this.mainDspSyncedValue
+      this.renderPresenceAvatars()
+    }
+
+    if (this.isConnected && this.subscription) {
+      this.subscription.perform("playback_mode_update", {
+        playback_mode: this.playbackModeValue,
+        master_out_synced: this.masterOutSyncedValue,
+        main_dsp_synced: this.mainDspSyncedValue
+      })
+      if (detail.requestSync) {
+        this.subscription.perform("request_master_sync", {})
+      }
+    }
+  }
+
+  requestMasterSync() {
+    if (!this.isConnected || !this.subscription) return
+    this.subscription.perform("request_master_sync", {})
+  }
+
+  respondMasterSync(event) {
+    if (!this.isConnected || !this.subscription) return
+    const detail = event.detail || {}
+    this.subscription.perform("respond_master_sync", {
+      target_node_id: detail.target_node_id,
+      transport: detail.transport
+    })
+  }
+
+  onPeerPlaybackMode(data) {
+    const peer = data?.peer
+    if (!peer?.node_id) return
+
+    const existing = this.activePeers.get(peer.node_id) || peer
+    this.activePeers.set(peer.node_id, {
+      ...existing,
+      ...peer,
+      playback_mode: normalizePlaybackMode(data.playback_mode || peer.playback_mode),
+      master_out_synced: data.master_out_synced !== undefined ? Boolean(data.master_out_synced) : existing.master_out_synced !== false,
+      main_dsp_synced: data.main_dsp_synced !== undefined ? Boolean(data.main_dsp_synced) : existing.main_dsp_synced !== false,
+      isSelf: peer.node_id === this.nodeId
+    })
+    this.renderPresenceAvatars()
+
+    if (peer.node_id !== this.nodeId) {
+      const modeLabel = normalizePlaybackMode(data.playback_mode) === "sync" ? "Synced Playback" : "Individual Playback"
+      const dspLabel = data.master_out_synced && data.main_dsp_synced ? "Master Out Synced" : "Local Master Out"
+      this.appendVectorLogEntry({
+        hlc: this.clock.now(),
+        actor: peer.username || peer.node_id,
+        summary: `Switched to ${modeLabel} · ${dspLabel}`,
+        direction: "in"
+      })
+    }
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:peer-playback-mode", {
+        detail: {
+          ...data,
+          summary: formatPeerSyncSummary(this.activePeers)
+        }
+      })
+    )
+  }
+
+  onMasterSyncState(data) {
+    if (!data) return
+    if (data.origin_node_id && data.origin_node_id === this.nodeId) return
+    if (data.target_node_id && data.target_node_id !== this.nodeId) return
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:master-sync-state", { detail: data })
+    )
+  }
+
+  onMasterSyncRequest(data) {
+    if (!data || data.requester_node_id === this.nodeId) return
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:master-sync-request", { detail: data })
+    )
   }
 
   // --- INBOUND REMOTE EVENTS ---
@@ -443,10 +579,24 @@ export default class extends Controller {
         username: data.username || data.origin_node_id,
         display_name: data.display_name || data.username || data.origin_node_id,
         role: "COLLABORATOR",
-        color_hex: data.color_hex || this.pickColorForNode(data.origin_node_id)
+        color_hex: data.color_hex || this.pickColorForNode(data.origin_node_id),
+        playback_mode: normalizePlaybackMode(data.playback_mode),
+        master_out_synced: data.master_out_synced !== false,
+        main_dsp_synced: data.main_dsp_synced !== false
       })
       this.renderPresenceAvatars()
       this.updateConnectionUI(this.isConnected)
+    } else if (data.playback_mode || data.master_out_synced !== undefined || data.main_dsp_synced !== undefined) {
+      const existing = this.activePeers.get(data.origin_node_id)
+      const nextMode = data.playback_mode ? normalizePlaybackMode(data.playback_mode) : existing.playback_mode
+      const nextMasterSync = data.master_out_synced !== undefined ? Boolean(data.master_out_synced) : existing.master_out_synced
+      const nextDspSync = data.main_dsp_synced !== undefined ? Boolean(data.main_dsp_synced) : existing.main_dsp_synced
+      if (existing.playback_mode !== nextMode || existing.master_out_synced !== nextMasterSync || existing.main_dsp_synced !== nextDspSync) {
+        existing.playback_mode = nextMode
+        existing.master_out_synced = nextMasterSync
+        existing.main_dsp_synced = nextDspSync
+        this.renderPresenceAvatars()
+      }
     }
 
     this.element.dispatchEvent(
@@ -709,9 +859,12 @@ export default class extends Controller {
   }
 
   renderPresenceAvatars() {
+    const syncSummary = formatPeerSyncSummary(this.activePeers)
     this.element.dataset.crdtPeerCount = String(this.activePeers.size)
+    this.element.dataset.crdtSyncedPeers = String(syncSummary.syncedPeers)
+    this.element.dataset.crdtIndividualPeers = String(syncSummary.individualPeers)
     if (this.hasPeerCountBadgeTarget) {
-      this.peerCountBadgeTarget.textContent = `${this.activePeers.size} Live`
+      this.peerCountBadgeTarget.textContent = `${this.activePeers.size} Live · ${syncSummary.syncedPeers} Sync`
     }
     if (!this.hasPresenceStripTarget) return
 
@@ -724,10 +877,16 @@ export default class extends Controller {
           .toUpperCase()
         const color = peer.color_hex || "#f59e0b"
         const label = peer.isSelf ? `@${peer.username} (You)` : `@${peer.username}`
+        const mode = normalizePlaybackMode(peer.playback_mode)
+        const modeIcon = mode === "sync" ? "🔗" : "👤"
+        const modeText = mode === "sync" ? "Synced Playback" : "Individual Playback"
+        const dspSynced = peer.master_out_synced !== false && peer.main_dsp_synced !== false
+        const dspText = dspSynced ? "Project Master Out + Main DSP" : "Local Master Out"
         return `
-          <span class="crdt-peer-pill" title="${this.escapeHtml(label)} • ${this.escapeHtml(peer.role || "PEER")}" style="border-color: ${color};">
+          <span class="crdt-peer-pill" title="${this.escapeHtml(label)} • ${this.escapeHtml(peer.role || "PEER")} • ${modeText} • ${dspText}" style="border-color: ${color};">
             <span class="crdt-peer-avatar" style="background-color: ${color};">${this.escapeHtml(initials)}</span>
             <span class="crdt-peer-handle">${this.escapeHtml(peer.username)}</span>
+            <span class="text-[9px] opacity-85" aria-label="${modeText}">${modeIcon}</span>
           </span>
         `
       })

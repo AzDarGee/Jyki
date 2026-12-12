@@ -2,6 +2,14 @@ import { Controller } from "@hotwired/stimulus"
 import { HybridLogicalClock } from "lib/crdt_clock"
 import { getJykiMasterBus } from "lib/master_audio_bus"
 import {
+  DEFAULT_MAIN_DSP,
+  normalizePlaybackMode,
+  shouldBroadcastTransport,
+  shouldApplyRemoteTransport,
+  computeSyncedPlayheadBar,
+  sanitizeMainDspConfig
+} from "lib/playback_sync"
+import {
   clampZoom,
   formatZoomLabel,
   zoomToSliderValue,
@@ -42,7 +50,12 @@ export default class extends Controller {
     "newProjectModal", "newProjectTypeInput", "projectTypeOption", "newProjectNameInput",
     "newProjectBpmInput", "newProjectTsSelect", "newProjectTsNumInput", "newProjectTsDenInput", "newProjectTracksPreview",
     "masterMeterCanvas", "meterModeButton", "meterBarL", "meterBarR", "lufsReadout",
-    "masterAudioSyncButton", "masterAudioSyncLabel", "masterBusSourceButton"
+    "masterAudioSyncButton", "masterAudioSyncLabel", "masterBusSourceButton",
+    "playbackModeButton",
+    "mainDspSyncButton", "mainDspSyncLabel", "mainDspSyncBadge", "masterOutSyncStatusBadge",
+    "masterOutGainSlider", "masterOutGainReadout", "masterOutMuteButton", "masterDspEnabledButton",
+    "masterDspHpfSlider", "masterDspHpfReadout", "masterDspLpfSlider", "masterDspLpfReadout",
+    "masterDspDriveSlider", "masterDspDriveReadout", "masterDspCompSlider", "masterDspCompReadout"
   ]
 
   static values = {
@@ -64,6 +77,9 @@ export default class extends Controller {
     renderer: { type: String, default: "webgpu" },
     zoom: { type: Number, default: 100 },
     masterAudioSync: { type: Boolean, default: true },
+    playbackSyncMode: { type: String, default: "sync" },
+    masterDspSync: { type: Boolean, default: true },
+    masterOut: { type: Object, default: {} },
     masterMeterMode: { type: String, default: "wave" },
     uiState: { type: Object, default: {} }
   }
@@ -128,6 +144,8 @@ export default class extends Controller {
     this.boundCrdtPinged = (e) => this.onCrdtPinged(e.detail)
     this.boundRemoteCrdtDelta = (e) => this.onRemoteCrdtDelta(e.detail)
     this.boundRemoteCrdtTelemetry = (e) => this.onRemoteCrdtTelemetry(e.detail)
+    this.boundMasterSyncState = (e) => this.onMasterSyncState(e.detail)
+    this.boundMasterSyncRequest = (e) => this.onMasterSyncRequest(e.detail)
     this.boundTimelineRemoteConfig = (e) => this.onTimelineRemoteConfig(e.detail)
     this.boundTimelineTick = this.onTimelineTick.bind(this)
     this.boundTimelineCursor = this.onTimelineCursor.bind(this)
@@ -146,6 +164,8 @@ export default class extends Controller {
     this.element.addEventListener("crdt:pinged", this.boundCrdtPinged)
     this.element.addEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
     this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
+    this.element.addEventListener("crdt:master-sync-state", this.boundMasterSyncState)
+    this.element.addEventListener("crdt:master-sync-request", this.boundMasterSyncRequest)
     this.element.addEventListener("daw-timeline:remote-config-updated", this.boundTimelineRemoteConfig)
     this.element.addEventListener("daw-timeline:tick", this.boundTimelineTick)
     this.element.addEventListener("daw-timeline:cursor", this.boundTimelineCursor)
@@ -168,13 +188,20 @@ export default class extends Controller {
     if (this.hasZoomReadoutTarget) this.zoomReadoutTarget.textContent = formatZoomLabel(this.zoomValue)
 
     this.masterBus = getJykiMasterBus()
+    this.masterOutPersistTimer = null
+    this.pendingMasterOutPatch = null
     this.meterWasm = null
     this.masterMeterMode = this.masterMeterModeValue || "wave"
     this.fftPeakHold = new Float32Array(128)
     this.emptyFftBars = new Float32Array(128)
     this.lastMeterTickMs = performance.now()
     this.unsubscribeMasterBus = this.masterBus.subscribe((evt) => this.onMasterBusEvent(evt))
+    if (this.hasMasterOutValue && this.masterOutValue && typeof this.masterOutValue === "object") {
+      this.masterBus.applyProjectMasterOutState(this.masterOutValue, { source: "hydrate", broadcast: false, notify: false })
+    }
     this.reconcileUserUiState()
+    this.syncPlaybackModeUi()
+    this.syncMasterOutDspUi()
     this.initMasterMeterWasm()
     this.startMasterMeterLoop()
   }
@@ -184,6 +211,8 @@ export default class extends Controller {
     this.element.removeEventListener("crdt:pinged", this.boundCrdtPinged)
     this.element.removeEventListener("crdt:remote-delta", this.boundRemoteCrdtDelta)
     this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteCrdtTelemetry)
+    this.element.removeEventListener("crdt:master-sync-state", this.boundMasterSyncState)
+    this.element.removeEventListener("crdt:master-sync-request", this.boundMasterSyncRequest)
     this.element.removeEventListener("daw-timeline:remote-config-updated", this.boundTimelineRemoteConfig)
     this.element.removeEventListener("daw-timeline:tick", this.boundTimelineTick)
     this.element.removeEventListener("daw-timeline:cursor", this.boundTimelineCursor)
@@ -200,6 +229,7 @@ export default class extends Controller {
     document.removeEventListener("keydown", this.boundDocumentKeydown)
     if (this.unsubscribeMasterBus) this.unsubscribeMasterBus()
     if (this.uiStatePersistTimer) clearTimeout(this.uiStatePersistTimer)
+    if (this.masterOutPersistTimer) clearTimeout(this.masterOutPersistTimer)
     if (this.meterRafId) cancelAnimationFrame(this.meterRafId)
   }
 
@@ -253,6 +283,8 @@ export default class extends Controller {
         renderer: this.rendererValue,
         zoom: this.zoomValue,
         master_audio_sync: this.masterAudioSyncValue,
+        playback_sync_mode: normalizePlaybackMode(this.playbackSyncModeValue),
+        master_dsp_sync: this.masterDspSyncValue,
         master_meter_mode: this.masterMeterMode,
         ...cloudState,
         ...(forcedMode ? { mode: forcedMode } : {})
@@ -309,6 +341,15 @@ export default class extends Controller {
       this.masterAudioSyncValue = state.master_audio_sync
       this.masterBus?.setSyncEnabled(state.master_audio_sync, { broadcast: false, notify: false })
     }
+    if (typeof state.playback_sync_mode === "string") {
+      this.playbackSyncModeValue = normalizePlaybackMode(state.playback_sync_mode)
+      this.element.dataset.playbackSyncMode = this.playbackSyncModeValue
+      this.syncPlaybackModeUi()
+    }
+    if (typeof state.master_dsp_sync === "boolean") {
+      this.masterDspSyncValue = state.master_dsp_sync
+      this.masterBus?.setMainDspSynced(state.master_dsp_sync, { broadcast: false, notify: false })
+    }
     if (state.master_audio_sources && typeof state.master_audio_sources === "object") {
       [ "workstation", "dj", "studio" ].forEach((src) => {
         if (typeof state.master_audio_sources[src] === "boolean") {
@@ -318,6 +359,7 @@ export default class extends Controller {
       this.masterBus?.applyBusGains()
     }
     this.syncMasterAudioUi()
+    this.syncMasterOutDspUi()
 
     if (typeof state.right_sidebar_open === "boolean" || typeof state.right_sidebar_tool === "string") {
       this.element.dispatchEvent(
@@ -437,9 +479,42 @@ export default class extends Controller {
   }
 
   emitCrdtTelemetry(payload) {
+    const mode = normalizePlaybackMode(this.playbackSyncModeValue)
+    const masterOutSynced = Boolean(this.masterAudioSyncValue)
+    const mainDspSynced = Boolean(this.masterDspSyncValue)
+    const enriched = {
+      ...payload,
+      playback_mode: mode,
+      master_out_synced: masterOutSynced,
+      main_dsp_synced: mainDspSynced
+    }
+    if (enriched.transport && !shouldBroadcastTransport(mode)) {
+      delete enriched.transport
+    }
+    if (!this.masterBus?.isSyncedToProjectMasterOut()) {
+      delete enriched.live_master_volume
+      delete enriched.live_master_dsp
+    }
     this.element.dispatchEvent(
-      new CustomEvent("crdt:local-telemetry", { detail: payload })
+      new CustomEvent("crdt:local-telemetry", { detail: enriched })
     )
+  }
+
+  currentBeatsPerBar() {
+    if (!this.hasTimeSignatureButtonTarget) return 4
+    const num = parseInt(this.timeSignatureButtonTarget.textContent.trim().split("/")[0], 10)
+    return Number.isFinite(num) && num >= 2 ? num : 4
+  }
+
+  buildTransportTelemetryPayload({ playheadBar = null } = {}) {
+    return {
+      playing: this.playingValue,
+      recording: this.recordingValue,
+      playhead_bar: playheadBar ?? this.currentTransportPlayheadBar({ startingPlayback: this.playingValue }),
+      bpm: this.bpmValue,
+      beats_per_bar: this.currentBeatsPerBar(),
+      sent_at_ms: Date.now()
+    }
   }
 
   // Global DAW keyboard shortcuts
@@ -718,15 +793,14 @@ export default class extends Controller {
 
     if (!remote) {
       const playheadBar = this.currentTransportPlayheadBar({ startingPlayback: this.playingValue })
-      this.masterBus?.broadcastTransport(this.playingValue, { origin: "workstation" })
-      this.emitCrdtTelemetry({
-        immediate: true,
-        transport: {
-          playing: this.playingValue,
-          recording: this.recordingValue,
-          playhead_bar: playheadBar
-        }
-      })
+      const isSyncedPlayback = shouldBroadcastTransport(this.playbackSyncModeValue)
+      if (isSyncedPlayback) {
+        this.masterBus?.broadcastTransport(this.playingValue, { origin: "workstation" })
+        this.emitCrdtTelemetry({
+          immediate: true,
+          transport: this.buildTransportTelemetryPayload({ playheadBar })
+        })
+      }
     }
   }
 
@@ -743,11 +817,11 @@ export default class extends Controller {
     if (this.hasDjWorkspaceTarget && this.masterAudioSyncValue) {
       this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = "false"
     }
-    if (!remote) {
+    if (!remote && shouldBroadcastTransport(this.playbackSyncModeValue)) {
       this.masterBus?.broadcastTransport(false, { origin: "workstation" })
       this.emitCrdtTelemetry({
         immediate: true,
-        transport: { playing: false, recording: false, playhead_bar: 1.0 }
+        transport: this.buildTransportTelemetryPayload({ playheadBar: 1.0 })
       })
     }
   }
@@ -766,14 +840,10 @@ export default class extends Controller {
     if (this.hasTimelineCanvasTarget) {
       this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = String(this.playingValue)
     }
-    if (!remote) {
+    if (!remote && shouldBroadcastTransport(this.playbackSyncModeValue)) {
       this.emitCrdtTelemetry({
         immediate: true,
-        transport: {
-          playing: this.playingValue,
-          recording: this.recordingValue,
-          playhead_bar: this.currentTransportPlayheadBar({ startingPlayback: this.playingValue })
-        }
+        transport: this.buildTransportTelemetryPayload()
       })
     }
   }
@@ -810,14 +880,12 @@ export default class extends Controller {
       this.recordingStatusLabelTarget.textContent = inputSource === "mic" ? "REC · MIC" : "REC · LIVE"
     }
     this.syncTransportUi()
-    this.emitCrdtTelemetry({
-      immediate: true,
-      transport: {
-        playing: this.playingValue,
-        recording: this.recordingValue,
-        playhead_bar: this.currentTransportPlayheadBar()
-      }
-    })
+    if (shouldBroadcastTransport(this.playbackSyncModeValue)) {
+      this.emitCrdtTelemetry({
+        immediate: true,
+        transport: this.buildTransportTelemetryPayload({ playheadBar: this.currentTransportPlayheadBar() })
+      })
+    }
   }
 
   applyHydratedBranchPayload(payload) {
@@ -825,6 +893,10 @@ export default class extends Controller {
 
     if (Number(payload.bpm) > 0) {
       this.setBpmValue(Number(payload.bpm), { remote: true })
+    }
+    if (payload.master_out && typeof payload.master_out === "object") {
+      this.masterBus?.applyProjectMasterOutState(payload.master_out, { source: "remote", broadcast: false, notify: false })
+      this.syncMasterOutDspUi()
     }
     if (payload.time_signature_numerator && payload.time_signature_denominator && this.hasTimeSignatureButtonTarget) {
       this.timeSignatureButtonTarget.textContent = `${payload.time_signature_numerator}/${payload.time_signature_denominator}`
@@ -1065,14 +1137,320 @@ export default class extends Controller {
     }
   }
 
+  // --- MULTI-CREATOR PLAYBACK MODE (Sync vs Individual) & PROJECT MAIN DSP / MASTER OUT SYNC ---
+
+  switchPlaybackMode(event, { persist = true } = {}) {
+    const requested = typeof event === "string" ? event : event?.currentTarget?.dataset?.playbackMode
+    const nextMode = normalizePlaybackMode(requested)
+    const prevMode = normalizePlaybackMode(this.playbackSyncModeValue)
+    this.playbackSyncModeValue = nextMode
+    this.element.dataset.playbackSyncMode = nextMode
+
+    if (nextMode === "sync" && this.masterAudioSyncValue && !this.masterDspSyncValue) {
+      // Returning to synced playback while Master Audio Sync is active re-locks to Project Main DSP & Master Out
+      this.masterDspSyncValue = true
+      this.masterBus?.setMainDspSynced(true, { broadcast: true, notify: true })
+    }
+
+    this.syncPlaybackModeUi()
+    this.syncMasterAudioUi()
+    this.syncMasterOutDspUi()
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:playback-mode-change", {
+        detail: {
+          playback_mode: nextMode,
+          master_out_synced: Boolean(this.masterAudioSyncValue),
+          main_dsp_synced: Boolean(this.masterDspSyncValue),
+          requestSync: nextMode === "sync" && prevMode !== "sync"
+        }
+      })
+    )
+
+    if (persist) {
+      this.saveUserUiState({
+        playback_sync_mode: nextMode,
+        master_dsp_sync: Boolean(this.masterDspSyncValue)
+      })
+    }
+  }
+
+  syncPlaybackModeUi() {
+    const mode = normalizePlaybackMode(this.playbackSyncModeValue)
+    this.element.dataset.playbackSyncMode = mode
+    this.playbackModeButtonTargets.forEach((btn) => {
+      const btnMode = normalizePlaybackMode(btn.dataset.playbackMode)
+      const active = btnMode === mode
+      btn.setAttribute("aria-checked", active ? "true" : "false")
+      if (btnMode === "sync") {
+        btn.className = active
+          ? "h-6 px-2 rounded-xs font-mono text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 bg-[#0f2422] text-[#2dd4bf] border border-[#14b8a6]/70"
+          : "h-6 px-2 rounded-xs font-mono text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 text-[#8e8a83] hover:text-[#f4f4f0] border border-transparent"
+      } else {
+        btn.className = active
+          ? "h-6 px-2 rounded-xs font-mono text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 bg-[#231911] text-[#f5a623] border border-[#5c3d1e]"
+          : "h-6 px-2 rounded-xs font-mono text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 text-[#8e8a83] hover:text-[#f4f4f0] border border-transparent"
+      }
+    })
+  }
+
+  toggleMainDspSync() {
+    const nextSynced = !this.masterBus?.isSyncedToProjectMasterOut()
+    this.masterDspSyncValue = nextSynced
+    if (nextSynced && !this.masterAudioSyncValue) {
+      this.masterAudioSyncValue = true
+    }
+    this.masterBus?.setMainDspSynced(nextSynced, { broadcast: true, notify: true })
+    this.masterAudioSyncValue = Boolean(this.masterBus?.syncEnabled)
+    this.syncMasterAudioUi()
+    this.syncMasterOutDspUi()
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:playback-mode-change", {
+        detail: {
+          playback_mode: normalizePlaybackMode(this.playbackSyncModeValue),
+          master_out_synced: Boolean(this.masterAudioSyncValue),
+          main_dsp_synced: Boolean(this.masterDspSyncValue),
+          requestSync: nextSynced
+        }
+      })
+    )
+
+    this.saveUserUiState({
+      master_audio_sync: Boolean(this.masterAudioSyncValue),
+      master_dsp_sync: Boolean(this.masterDspSyncValue),
+      master_audio_sources: this.masterBus ? { ...this.masterBus.sourcesEnabled } : { workstation: true, dj: true, studio: true }
+    })
+  }
+
+  canEditProjectMasterOut() {
+    const role = (this.element.dataset.projectAclRole || "").toUpperCase()
+    if (role === "VIEWER") return false
+    return this.element.dataset.projectAclLocked !== "true"
+  }
+
+  updateMasterOutGain(event) {
+    const db = Number(event.currentTarget.value)
+    if (!Number.isFinite(db)) return
+    this.applyLocalOrProjectMasterOut({ master_volume_db: db })
+  }
+
+  resetMasterOutGain() {
+    this.applyLocalOrProjectMasterOut({ master_volume_db: 0.0 })
+  }
+
+  toggleMasterOutMute() {
+    const active = this.masterBus?.getActiveMasterOutState()
+    const nextMuted = !active?.dsp?.muted
+    this.applyLocalOrProjectMasterOut({ master_dsp: { muted: nextMuted } })
+  }
+
+  toggleMasterDspEnabled() {
+    const active = this.masterBus?.getActiveMasterOutState()
+    const nextEnabled = !(active?.dsp?.enabled !== false)
+    this.applyLocalOrProjectMasterOut({ master_dsp: { enabled: nextEnabled } })
+  }
+
+  updateMasterDspParam(event) {
+    const param = event.currentTarget?.dataset?.dspParam
+    const val = Number(event.currentTarget?.value)
+    if (!param || !Number.isFinite(val)) return
+    this.applyLocalOrProjectMasterOut({ master_dsp: { [param]: val } })
+  }
+
+  resetMasterDspParam(event) {
+    const param = event.currentTarget?.dataset?.dspParam
+    const defaultVal = Number(event.currentTarget?.dataset?.defaultValue)
+    if (!param || !Number.isFinite(defaultVal)) return
+    this.applyLocalOrProjectMasterOut({ master_dsp: { [param]: defaultVal } })
+  }
+
+  applyLocalOrProjectMasterOut(patch) {
+    if (!this.masterBus) return
+    const syncedToProject = this.masterBus.isSyncedToProjectMasterOut()
+    const canWriteProject = syncedToProject && this.canEditProjectMasterOut()
+    const target = canWriteProject ? "project" : "local"
+
+    if (patch.master_volume_db !== undefined) {
+      this.masterBus.setMasterGainDb(patch.master_volume_db, {
+        origin: "workstation",
+        broadcast: true,
+        target
+      })
+    }
+    if (patch.master_dsp && typeof patch.master_dsp === "object") {
+      this.masterBus.setMainDspParams(patch.master_dsp, {
+        origin: "workstation",
+        broadcast: true,
+        target
+      })
+    }
+
+    this.syncMasterOutDspUi()
+
+    if (canWriteProject) {
+      const active = this.masterBus.getActiveMasterOutState()
+      this.emitCrdtTelemetry({
+        live_master_volume: active.masterGainDb,
+        live_master_dsp: active.dsp
+      })
+      this.scheduleMasterOutPersist(patch)
+    }
+  }
+
+  scheduleMasterOutPersist(patch) {
+    this.pendingMasterOutPatch = this.pendingMasterOutPatch || {}
+    if (patch.master_volume_db !== undefined) {
+      this.pendingMasterOutPatch.master_volume_db = patch.master_volume_db
+    }
+    if (patch.master_dsp) {
+      this.pendingMasterOutPatch.master_dsp = {
+        ...(this.pendingMasterOutPatch.master_dsp || {}),
+        ...patch.master_dsp
+      }
+    }
+    if (this.masterOutPersistTimer) clearTimeout(this.masterOutPersistTimer)
+    this.masterOutPersistTimer = setTimeout(() => {
+      const payload = this.pendingMasterOutPatch
+      this.pendingMasterOutPatch = null
+      this.masterOutPersistTimer = null
+      this.flushMasterOutPersist(payload)
+    }, 150)
+  }
+
+  async flushMasterOutPersist(patch) {
+    if (!patch || Object.keys(patch).length === 0) return
+
+    const crdtChanges = {}
+    if (patch.master_volume_db !== undefined) {
+      crdtChanges.master_volume_db = Number(patch.master_volume_db)
+    }
+    if (patch.master_dsp) {
+      crdtChanges.settings_jsonb = { master_dsp: sanitizeMainDspConfig(patch.master_dsp, this.masterBus?.projectMasterState?.dsp || DEFAULT_MAIN_DSP) }
+    }
+
+    const { hlc, nodeId } = this.emitCrdtChange("Project", null, "update", crdtChanges, { sendViaCable: false })
+    const csrfToken = document.querySelector("meta[name='csrf-token']")?.content
+    try {
+      await fetch("/workstation/master_out", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-CSRF-Token": csrfToken || "",
+          ...(nodeId ? { "X-Saanskara-Node-Id": nodeId } : {}),
+          ...(hlc ? { "X-Saanskara-Hlc": hlc } : {})
+        },
+        body: JSON.stringify({
+          hlc,
+          client_node_id: nodeId,
+          project_uuid: this.projectUuidValue,
+          master_out: patch
+        })
+      })
+    } catch (_e) {
+      // Offline resilient: CRDT queue will flush when reconnected
+    }
+  }
+
+  syncMasterOutDspUi() {
+    const synced = Boolean(this.masterBus?.isSyncedToProjectMasterOut())
+    this.element.dataset.masterDspSynced = String(synced)
+    const active = this.masterBus?.getActiveMasterOutState() || {
+      masterGainDb: 0.0,
+      dsp: { ...DEFAULT_MAIN_DSP }
+    }
+    const dsp = active.dsp || DEFAULT_MAIN_DSP
+    const vol = Number(active.masterGainDb || 0)
+
+    const strip = this.element.querySelector("[data-zone='master-out-channel']")
+    if (strip) {
+      strip.classList.toggle("border-[#14b8a6]/60", synced)
+      strip.classList.toggle("border-[#7c3f1c]", !synced)
+    }
+
+    if (this.hasMasterOutSyncStatusBadgeTarget) {
+      this.masterOutSyncStatusBadgeTarget.textContent = synced ? "SYNCED" : "LOCAL"
+      this.masterOutSyncStatusBadgeTarget.className = synced
+        ? "px-1.5 py-0.2 rounded text-[8.5px] font-bold uppercase bg-[#0f2422] border border-[#14b8a6]/60 text-[#2dd4bf]"
+        : "px-1.5 py-0.2 rounded text-[8.5px] font-bold uppercase bg-[#231911] border border-[#7c3f1c] text-[#f59e0b]"
+    }
+
+    this.mainDspSyncButtonTargets.forEach((btn) => {
+      btn.setAttribute("aria-pressed", synced ? "true" : "false")
+      btn.className = synced
+        ? "h-5 px-1.5 rounded-xs border font-mono text-[9px] font-semibold cursor-pointer transition-colors bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf]"
+        : "h-5 px-1.5 rounded-xs border font-mono text-[9px] font-semibold cursor-pointer transition-colors bg-[#1c150e] border-[#7c3f1c] text-[#f59e0b] hover:border-[#d97706]"
+    })
+
+    this.mainDspSyncLabelTargets.forEach((el) => {
+      el.textContent = synced ? "🔗 Sync DSP" : "⛓ Local Out"
+    })
+
+    this.mainDspSyncBadgeTargets.forEach((btn) => {
+      btn.setAttribute("aria-pressed", synced ? "true" : "false")
+      btn.className = synced
+        ? "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf] font-semibold"
+        : "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#141312] border-[#262320] text-[#71717a]"
+    })
+
+    if (this.hasMasterOutGainSliderTarget) this.masterOutGainSliderTarget.value = String(vol.toFixed(1))
+    if (this.hasMasterOutGainReadoutTarget) {
+      this.masterOutGainReadoutTarget.textContent = Math.abs(vol) < 0.05
+        ? "0.0 dB"
+        : `${vol > 0 ? "+" : ""}${vol.toFixed(1)} dB`
+    }
+
+    if (this.hasMasterOutMuteButtonTarget) {
+      const muted = Boolean(dsp.muted)
+      this.masterOutMuteButtonTarget.setAttribute("aria-pressed", String(muted))
+      this.masterOutMuteButtonTarget.className = muted
+        ? "w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#d97706] text-[#09090b] border-[#f59e0b]"
+        : "w-4 h-4 rounded-xs font-mono text-[9px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#1a1918] text-[#8e8a83] border-[#2b2825] hover:text-[#f4f4f0]"
+    }
+
+    if (this.hasMasterDspEnabledButtonTarget) {
+      const enabled = dsp.enabled !== false
+      this.masterDspEnabledButtonTarget.setAttribute("aria-pressed", String(enabled))
+      this.masterDspEnabledButtonTarget.textContent = enabled ? "DSP ON" : "BYPASS"
+      this.masterDspEnabledButtonTarget.className = enabled
+        ? "px-1.5 h-4 rounded-xs font-mono text-[8.5px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#0f2422] text-[#2dd4bf] border-[#14b8a6]/70"
+        : "px-1.5 h-4 rounded-xs font-mono text-[8.5px] font-bold flex items-center justify-center border cursor-pointer transition-colors bg-[#1a1918] text-[#71717a] border-[#2b2825]"
+    }
+
+    if (this.hasMasterDspHpfSliderTarget) this.masterDspHpfSliderTarget.value = String(Math.round(dsp.hpf_hz))
+    if (this.hasMasterDspHpfReadoutTarget) this.masterDspHpfReadoutTarget.textContent = `${Math.round(dsp.hpf_hz)}Hz`
+
+    if (this.hasMasterDspLpfSliderTarget) this.masterDspLpfSliderTarget.value = String(Math.round(dsp.lpf_hz))
+    if (this.hasMasterDspLpfReadoutTarget) this.masterDspLpfReadoutTarget.textContent = `${(Number(dsp.lpf_hz) / 1000).toFixed(1)}k`
+
+    if (this.hasMasterDspDriveSliderTarget) this.masterDspDriveSliderTarget.value = String(Number(dsp.drive).toFixed(2))
+    if (this.hasMasterDspDriveReadoutTarget) this.masterDspDriveReadoutTarget.textContent = `${Math.round(Number(dsp.drive) * 100)}%`
+
+    if (this.hasMasterDspCompSliderTarget) this.masterDspCompSliderTarget.value = String(Number(dsp.comp_threshold_db).toFixed(1))
+    if (this.hasMasterDspCompReadoutTarget) this.masterDspCompReadoutTarget.textContent = `${Number(dsp.comp_threshold_db).toFixed(1)}dB`
+  }
+
   // --- MASTER AUDIO SYNC / DE-SYNC (Workstation <-> DJ Deck Master Out <-> Studio Master Out) ---
 
   toggleMasterAudioSync() {
     this.masterAudioSyncValue = !this.masterAudioSyncValue
     this.masterBus?.setSyncEnabled(this.masterAudioSyncValue, { broadcast: true, notify: true })
     this.syncMasterAudioUi()
+    this.syncMasterOutDspUi()
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:playback-mode-change", {
+        detail: {
+          playback_mode: normalizePlaybackMode(this.playbackSyncModeValue),
+          master_out_synced: Boolean(this.masterAudioSyncValue),
+          main_dsp_synced: Boolean(this.masterDspSyncValue),
+          requestSync: Boolean(this.masterAudioSyncValue && this.masterDspSyncValue)
+        }
+      })
+    )
     this.saveUserUiState({
       master_audio_sync: this.masterAudioSyncValue,
+      master_dsp_sync: Boolean(this.masterDspSyncValue),
       master_audio_sources: this.masterBus ? { ...this.masterBus.sourcesEnabled } : { workstation: true, dj: true, studio: true }
     })
   }
@@ -1133,13 +1511,22 @@ export default class extends Controller {
     if (!evt) return
     if (evt.type === "sync-state") {
       this.masterAudioSyncValue = Boolean(evt.syncEnabled)
+      if (typeof evt.mainDspSynced === "boolean") {
+        this.masterDspSyncValue = evt.mainDspSynced
+      }
       this.syncMasterAudioUi()
+      this.syncMasterOutDspUi()
       if (evt.remote) {
         this.saveUserUiState({
           master_audio_sync: this.masterAudioSyncValue,
+          master_dsp_sync: Boolean(this.masterDspSyncValue),
           master_audio_sources: { ...(evt.sourcesEnabled || {}) }
         }, { flushCloud: false })
       }
+      return
+    }
+    if (evt.type === "master-dsp-state" || evt.type === "master-volume") {
+      this.syncMasterOutDspUi()
       return
     }
     if (!this.masterAudioSyncValue) return
@@ -1148,7 +1535,12 @@ export default class extends Controller {
       if (Math.abs(evt.bpm - this.bpmValue) > 0.01) {
         this.setBpmValue(evt.bpm, { remote: false, fromMasterBus: true })
       }
-    } else if (evt.type === "master-transport" && evt.origin !== "workstation" && typeof evt.playing === "boolean") {
+    } else if (
+      evt.type === "master-transport" &&
+      evt.origin !== "workstation" &&
+      typeof evt.playing === "boolean" &&
+      shouldApplyRemoteTransport(this.playbackSyncModeValue)
+    ) {
       if (evt.playing !== this.playingValue) {
         this.togglePlay(null, { remote: true })
       }
@@ -2036,9 +2428,55 @@ export default class extends Controller {
 
   // --- REAL-TIME CRDT INBOUND SYNCHRONIZATION ---
 
-  onRemoteCrdtTelemetry(data) {
-    if (!data || !data.transport) return
-    const { playing, recording, playhead_bar: playheadBar } = data.transport
+  onMasterSyncState(data) {
+    if (!data) return
+    if (Number(data.bpm) > 0 && Math.abs(Number(data.bpm) - this.bpmValue) > 0.01) {
+      this.setBpmValue(Number(data.bpm), { remote: true })
+    }
+    if (data.master_out && typeof data.master_out === "object") {
+      this.masterBus?.applyProjectMasterOutState(data.master_out, { source: "remote", broadcast: false, notify: false })
+      this.syncMasterOutDspUi()
+    }
+    if (data.transport && shouldApplyRemoteTransport(this.playbackSyncModeValue)) {
+      this.applyRemoteTransportSnapshot(data.transport, data.server_time_ms, { forceSeek: true })
+    }
+  }
+
+  onMasterSyncRequest(data) {
+    if (!data?.requester_node_id) return
+    if (!shouldBroadcastTransport(this.playbackSyncModeValue)) return
+    if (!this.canEditProjectMasterOut()) return
+
+    // Reply with live transport state when playing or whenever synced creator can act as reference
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:respond-master-sync", {
+        detail: {
+          target_node_id: data.requester_node_id,
+          transport: this.buildTransportTelemetryPayload({
+            playheadBar: this.currentTransportPlayheadBar()
+          })
+        }
+      })
+    )
+  }
+
+  applyRemoteTransportSnapshot(transport, fallbackServerTimeMs = 0, { forceSeek = false } = {}) {
+    if (!transport || typeof transport !== "object") return
+    const { playing, recording, playhead_bar: rawPlayheadBar } = transport
+    const projectedBar = typeof rawPlayheadBar === "number" && Number.isFinite(rawPlayheadBar)
+      ? computeSyncedPlayheadBar({
+          playheadBar: rawPlayheadBar,
+          playing: Boolean(playing),
+          bpm: Number(transport.bpm) || this.bpmValue,
+          beatsPerBar: Number(transport.beats_per_bar) || this.currentBeatsPerBar(),
+          sentAtMs: Number(transport.sent_at_ms) || Number(fallbackServerTimeMs) || 0,
+          nowMs: Date.now(),
+          loopEnabled: Boolean(transport.loop_enabled),
+          loopStartBar: Number(transport.loop_start_bar) || 1.0,
+          loopEndBar: Number(transport.loop_end_bar) || 9.0
+        })
+      : null
+
     let playingChanged = false
     let changed = false
     if (typeof playing === "boolean" && playing !== this.playingValue) {
@@ -2052,15 +2490,42 @@ export default class extends Controller {
     }
     if (changed) {
       this.syncTransportUi()
+      if (this.playingValue) {
+        this.masterBus?.ensureContext()
+      }
       if (this.hasTimelineCanvasTarget) {
-        if (playingChanged && typeof playheadBar === "number" && Number.isFinite(playheadBar)) {
-          this.timelineCanvasTarget.dataset.dawTimelineRemotePlayheadBar = String(playheadBar)
+        if (playingChanged && projectedBar !== null) {
+          this.timelineCanvasTarget.dataset.dawTimelineRemotePlayheadBar = String(projectedBar)
         }
         this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = String(this.playingValue)
       }
-      if (this.hasDjWorkspaceTarget) {
+      if (this.hasDjWorkspaceTarget && this.masterAudioSyncValue) {
         this.djWorkspaceTarget.dataset.djBeatgridPlayingValue = String(this.playingValue)
       }
+    } else if (projectedBar !== null && this.hasTimelineCanvasTarget) {
+      const currentBar = this.currentTransportPlayheadBar()
+      if (forceSeek || Math.abs(projectedBar - currentBar) > 0.12) {
+        this.dispatchTimelineCommand("sync-playhead", { bar: projectedBar })
+      }
+    }
+  }
+
+  onRemoteCrdtTelemetry(data) {
+    if (!data) return
+
+    if (typeof data.live_master_volume === "number" || (data.live_master_dsp && typeof data.live_master_dsp === "object")) {
+      this.masterBus?.applyProjectMasterOutState(
+        {
+          ...(typeof data.live_master_volume === "number" ? { master_volume_db: data.live_master_volume } : {}),
+          ...(data.live_master_dsp ? { master_dsp: data.live_master_dsp } : {})
+        },
+        { source: "remote", broadcast: false, notify: false }
+      )
+      this.syncMasterOutDspUi()
+    }
+
+    if (data.transport && shouldApplyRemoteTransport(this.playbackSyncModeValue)) {
+      this.applyRemoteTransportSnapshot(data.transport, data.timestamp_ms)
     }
   }
 
@@ -2119,6 +2584,13 @@ export default class extends Controller {
               this.toggleLowLatency(null, { remote: true, forceValue: accepted.audio.low_latency })
             }
           }
+          if (accepted.master_dsp && typeof accepted.master_dsp === "object") {
+            this.masterBus?.applyProjectMasterOutState(
+              { master_dsp: accepted.master_dsp },
+              { source: "remote", broadcast: false, notify: false }
+            )
+            this.syncMasterOutDspUi()
+          }
           // Note: auto_lanes & mixer_open are per-user local/cloud UI state and intentionally NOT overwritten by remote peers
           return
         }
@@ -2131,6 +2603,12 @@ export default class extends Controller {
           return
         } else if (field === "bpm" && value) {
           this.setBpmValue(Number(value), { remote: true })
+        } else if (field === "master_volume_db" && Number.isFinite(Number(value))) {
+          this.masterBus?.applyProjectMasterOutState(
+            { master_volume_db: Number(value) },
+            { source: "remote", broadcast: false, notify: false }
+          )
+          this.syncMasterOutDspUi()
         } else if (field === "sample_rate" && value && this.hasSampleRateLabelTarget) {
           this.sampleRateLabelTarget.textContent = `${(Number(value) / 1000).toFixed(1)} kHz`
         } else if ((field === "time_signature_numerator" || field === "time_signature_denominator") && this.hasTimeSignatureButtonTarget) {

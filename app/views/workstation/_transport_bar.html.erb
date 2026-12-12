@@ -1,4 +1,8 @@
 <%# ZONE C: Primary Transport & Sub-Mode Toolbar %>
+<%
+  transport_ui = local_assigns[:ui_state] || {}
+  playback_mode = transport_ui["playback_sync_mode"].presence == "individual" ? "individual" : "sync"
+%>
 <section class="h-11 px-3 border-y border-[#221f1d] bg-[#121110] flex items-center justify-between shrink-0"
          data-zone="transport"
          aria-label="Primary Transport and Audio Engine Controls">
@@ -66,6 +70,34 @@
         <span class="w-1.5 h-1.5 rounded-full bg-[#ef4444]"></span>
         <span data-workstation-target="recordingStatusLabel">REC</span>
       </span>
+    </div>
+
+    <%# Multi-Creator Playback Mode: Sync (Project Master) | Individual (Local) %>
+    <div class="flex items-center bg-[#0c0b0a] p-0.5 rounded border border-[#262320]"
+         role="radiogroup"
+         aria-label="Multi-Creator Playback Mode">
+      <button type="button"
+              role="radio"
+              aria-checked="<%= playback_mode == 'sync' ? 'true' : 'false' %>"
+              data-playback-mode="sync"
+              data-workstation-target="playbackModeButton"
+              data-action="click->workstation#switchPlaybackMode"
+              title="Synced Playback: Follow & drive project playback with connected creators and lock to Project Main DSP & Master Out"
+              class="h-6 px-2 rounded-xs font-mono text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 <%= playback_mode == 'sync' ? 'bg-[#0f2422] text-[#2dd4bf] border border-[#14b8a6]/70' : 'text-[#8e8a83] hover:text-[#f4f4f0] border border-transparent' %>">
+        <span>🔗</span>
+        <span>Sync</span>
+      </button>
+      <button type="button"
+              role="radio"
+              aria-checked="<%= playback_mode == 'individual' ? 'true' : 'false' %>"
+              data-playback-mode="individual"
+              data-workstation-target="playbackModeButton"
+              data-action="click->workstation#switchPlaybackMode"
+              title="Individual Playback: Play, pause, and scrub locally without affecting or following other creators"
+              class="h-6 px-2 rounded-xs font-mono text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 <%= playback_mode == 'individual' ? 'bg-[#231911] text-[#f5a623] border border-[#5c3d1e]' : 'text-[#8e8a83] hover:text-[#f4f4f0] border border-transparent' %>">
+        <span>👤</span>
+        <span>Indiv</span>
+      </button>
     </div>
 
     <%# Monospace Status Pill: BPM 128 | 4/4 | POS 1.1 · 00:00.00 | 48.0 kHz ⌄ / 24-bit ⌄ %>

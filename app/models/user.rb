@@ -38,6 +38,8 @@ class User < ApplicationRecord
     "follow_playhead" => true,
     "master_meter_mode" => "wave",
     "master_audio_sync" => true,
+    "playback_sync_mode" => "sync",
+    "master_dsp_sync" => true,
     "master_audio_sources" => {
       "workstation" => true,
       "dj" => true,
@@ -53,6 +55,7 @@ class User < ApplicationRecord
   VALID_LIBRARY_TABS = [ "library", "my_samples", "plugins" ].freeze
   VALID_RENDERERS = [ "webgpu", "webgl2", "canvas2d" ].freeze
   VALID_METER_MODES = [ "wave", "fft" ].freeze
+  VALID_PLAYBACK_SYNC_MODES = [ "sync", "individual" ].freeze
 
   attr_accessor :login
 
@@ -214,7 +217,7 @@ class User < ApplicationRecord
 
     %w[
       mixer_open auto_lanes sound_browser_open track_headers_open
-      right_sidebar_open follow_playhead master_audio_sync
+      right_sidebar_open follow_playhead master_audio_sync master_dsp_sync
     ].each do |key|
       out[key] = bool_caster.cast(src[key]) if src.key?(key)
     end
@@ -239,6 +242,9 @@ class User < ApplicationRecord
     end
     if src.key?("master_meter_mode") && VALID_METER_MODES.include?(src["master_meter_mode"].to_s)
       out["master_meter_mode"] = src["master_meter_mode"].to_s
+    end
+    if src.key?("playback_sync_mode") && VALID_PLAYBACK_SYNC_MODES.include?(src["playback_sync_mode"].to_s)
+      out["playback_sync_mode"] = src["playback_sync_mode"].to_s
     end
     if src.key?("zoom")
       zoom_num = src["zoom"].to_f
@@ -289,8 +295,8 @@ class User < ApplicationRecord
     root["global"] = {} unless root["global"].is_a?(Hash)
     root["projects"] = {} unless root["projects"].is_a?(Hash)
 
-    # Master audio sync & theme preferences apply globally across Workstation, DJ Deck, and Studio
-    global_patch = sanitized.slice("theme", "master_audio_sync", "master_audio_sources", "master_meter_mode", "updated_at_ms")
+    # Master audio sync, main DSP sync & theme preferences apply globally across Workstation, DJ Deck, and Studio
+    global_patch = sanitized.slice("theme", "master_audio_sync", "master_dsp_sync", "master_audio_sources", "master_meter_mode", "updated_at_ms")
     if global_patch.key?("master_audio_sources")
       existing_global_sources = root["global"]["master_audio_sources"].is_a?(Hash) ? root["global"]["master_audio_sources"] : {}
       global_patch["master_audio_sources"] = existing_global_sources.merge(global_patch["master_audio_sources"])

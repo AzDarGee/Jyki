@@ -2,6 +2,14 @@ import { Controller } from "@hotwired/stimulus"
 import { HybridLogicalClock } from "lib/crdt_clock"
 import { getJykiMasterBus } from "lib/master_audio_bus"
 import { MasterMeterEngine } from "lib/master_meter_engine"
+import {
+  DEFAULT_MAIN_DSP,
+  normalizePlaybackMode,
+  shouldBroadcastTransport,
+  shouldApplyRemoteTransport,
+  computeSyncedTick,
+  sanitizeMainDspConfig
+} from "lib/playback_sync"
 
 export default class extends Controller {
   static targets = [
@@ -19,6 +27,10 @@ export default class extends Controller {
     "masterAudioSyncButton",
     "masterAudioSyncLabel",
     "masterBusSourceButton",
+    "playbackModeButton",
+    "mainDspSyncButton",
+    "mainDspSyncBadge",
+    "masterDspInput",
     "masterMeterCanvas",
     "meterBarL",
     "meterBarR",
@@ -47,6 +59,8 @@ export default class extends Controller {
     project: Object,
     userId: { type: Number, default: 0 },
     masterAudioSync: { type: Boolean, default: true },
+    playbackSyncMode: { type: String, default: "sync" },
+    masterDspSync: { type: Boolean, default: true },
     masterMeterMode: { type: String, default: "wave" }
   }
 
@@ -84,9 +98,21 @@ export default class extends Controller {
     this.selectedSinkId = ""
     this.masterBus = getJykiMasterBus()
     this.masterBus.setSyncEnabled(this.masterAudioSyncValue, { broadcast: false, notify: false })
+    this.masterBus.setMainDspSynced(this.masterDspSyncValue, { broadcast: false, notify: false })
+    if (this.project?.master_out) {
+      this.masterBus.applyProjectMasterOutState(this.project.master_out, { source: "hydrate", broadcast: false, notify: false })
+    } else if (typeof this.project?.master_volume_db === "number" || this.project?.settings?.master_dsp) {
+      this.masterBus.applyProjectMasterOutState(
+        { master_volume_db: this.project.master_volume_db, master_dsp: this.project.settings?.master_dsp },
+        { source: "hydrate", broadcast: false, notify: false }
+      )
+    }
     this.unsubscribeMasterBus = this.masterBus.subscribe((evt) => this.onMasterBusEvent(evt))
     this.syncMasterAudioSyncButtonUi()
     this.syncMasterBusSourceButtons()
+    this.syncPlaybackModeUi()
+    this.syncMainDspSyncUi()
+    this.syncMasterDspControlsUi()
 
     this.masterMeterEngine = new MasterMeterEngine({
       masterBus: this.masterBus,
@@ -111,6 +137,8 @@ export default class extends Controller {
     }
     this.boundRemoteDelta = (e) => this.onRemoteDelta(e.detail)
     this.boundRemoteTelemetry = (e) => this.onRemoteTelemetry(e.detail)
+    this.boundMasterSyncState = (e) => this.onMasterSyncState(e.detail)
+    this.boundMasterSyncRequest = (e) => this.onMasterSyncRequest(e.detail)
     this.boundPeerLeave = (e) => this.onPeerLeave(e.detail)
     this.boundImGuiMidiClip = (e) => this.onImGuiMidiClipRecorded(e)
     this.boundDeviceChange = () => this.refreshAudioOutputDevices()
@@ -121,6 +149,8 @@ export default class extends Controller {
     this.element.addEventListener("crdt:ready", this.boundCrdtReady)
     this.element.addEventListener("crdt:remote-delta", this.boundRemoteDelta)
     this.element.addEventListener("crdt:remote-telemetry", this.boundRemoteTelemetry)
+    this.element.addEventListener("crdt:master-sync-state", this.boundMasterSyncState)
+    this.element.addEventListener("crdt:master-sync-request", this.boundMasterSyncRequest)
     this.element.addEventListener("crdt:peer-leave", this.boundPeerLeave)
     this.element.addEventListener("imgui:midi-clip-recorded", this.boundImGuiMidiClip)
     window.addEventListener("workstation:theme-changed", this.boundWorkstationThemeChanged)
@@ -150,6 +180,8 @@ export default class extends Controller {
     if (this.boundCrdtReady) this.element.removeEventListener("crdt:ready", this.boundCrdtReady)
     if (this.boundRemoteDelta) this.element.removeEventListener("crdt:remote-delta", this.boundRemoteDelta)
     if (this.boundRemoteTelemetry) this.element.removeEventListener("crdt:remote-telemetry", this.boundRemoteTelemetry)
+    if (this.boundMasterSyncState) this.element.removeEventListener("crdt:master-sync-state", this.boundMasterSyncState)
+    if (this.boundMasterSyncRequest) this.element.removeEventListener("crdt:master-sync-request", this.boundMasterSyncRequest)
     if (this.boundPeerLeave) this.element.removeEventListener("crdt:peer-leave", this.boundPeerLeave)
     if (this.boundImGuiMidiClip) this.element.removeEventListener("imgui:midi-clip-recorded", this.boundImGuiMidiClip)
     if (this.boundWorkstationThemeChanged) window.removeEventListener("workstation:theme-changed", this.boundWorkstationThemeChanged)
@@ -334,7 +366,146 @@ export default class extends Controller {
     this.masterAudioSyncValue = !this.masterAudioSyncValue
     this.masterBus?.setSyncEnabled(this.masterAudioSyncValue, { broadcast: true, notify: true })
     this.syncMasterAudioSyncButtonUi()
+    this.syncMainDspSyncUi()
+    this.syncMasterDspControlsUi()
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:playback-mode-change", {
+        detail: {
+          playback_mode: normalizePlaybackMode(this.playbackSyncModeValue),
+          master_out_synced: Boolean(this.masterAudioSyncValue),
+          main_dsp_synced: Boolean(this.masterDspSyncValue),
+          requestSync: Boolean(this.masterAudioSyncValue && this.masterDspSyncValue)
+        }
+      })
+    )
     this.persistStudioMasterSyncPreference(this.masterAudioSyncValue)
+  }
+
+  switchPlaybackMode(event) {
+    const requested = typeof event === "string" ? event : event?.currentTarget?.dataset?.playbackMode
+    const nextMode = normalizePlaybackMode(requested)
+    const prevMode = normalizePlaybackMode(this.playbackSyncModeValue)
+    this.playbackSyncModeValue = nextMode
+    this.element.dataset.playbackSyncMode = nextMode
+
+    if (nextMode === "sync" && this.masterAudioSyncValue && !this.masterDspSyncValue) {
+      this.masterDspSyncValue = true
+      this.masterBus?.setMainDspSynced(true, { broadcast: true, notify: true })
+    }
+
+    this.syncPlaybackModeUi()
+    this.syncMainDspSyncUi()
+    this.syncMasterDspControlsUi()
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:playback-mode-change", {
+        detail: {
+          playback_mode: nextMode,
+          master_out_synced: Boolean(this.masterAudioSyncValue),
+          main_dsp_synced: Boolean(this.masterDspSyncValue),
+          requestSync: nextMode === "sync" && prevMode !== "sync"
+        }
+      })
+    )
+
+    this.persistStudioUiState({
+      playback_sync_mode: nextMode,
+      master_dsp_sync: Boolean(this.masterDspSyncValue)
+    })
+  }
+
+  toggleMainDspSync() {
+    const nextSynced = !this.masterBus?.isSyncedToProjectMasterOut()
+    this.masterDspSyncValue = nextSynced
+    if (nextSynced && !this.masterAudioSyncValue) {
+      this.masterAudioSyncValue = true
+    }
+    this.masterBus?.setMainDspSynced(nextSynced, { broadcast: true, notify: true })
+    this.masterAudioSyncValue = Boolean(this.masterBus?.syncEnabled)
+    this.syncMasterAudioSyncButtonUi()
+    this.syncMainDspSyncUi()
+    this.syncMasterDspControlsUi()
+
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:playback-mode-change", {
+        detail: {
+          playback_mode: normalizePlaybackMode(this.playbackSyncModeValue),
+          master_out_synced: Boolean(this.masterAudioSyncValue),
+          main_dsp_synced: Boolean(this.masterDspSyncValue),
+          requestSync: nextSynced
+        }
+      })
+    )
+
+    this.persistStudioUiState({
+      master_audio_sync: Boolean(this.masterAudioSyncValue),
+      master_dsp_sync: Boolean(this.masterDspSyncValue)
+    })
+  }
+
+  syncPlaybackModeUi() {
+    const mode = normalizePlaybackMode(this.playbackSyncModeValue)
+    this.element.dataset.playbackSyncMode = mode
+    this.playbackModeButtonTargets.forEach((btn) => {
+      const active = normalizePlaybackMode(btn.dataset.playbackMode) === mode
+      btn.setAttribute("aria-checked", active ? "true" : "false")
+      btn.setAttribute("aria-pressed", active ? "true" : "false")
+    })
+  }
+
+  syncMainDspSyncUi() {
+    const synced = Boolean(this.masterBus?.isSyncedToProjectMasterOut())
+    this.element.dataset.masterDspSynced = String(synced)
+    this.mainDspSyncButtonTargets.forEach((btn) => {
+      btn.setAttribute("aria-pressed", synced ? "true" : "false")
+      btn.textContent = synced ? "🎚 Main DSP Sync" : "⛓ Local Master Out"
+    })
+    this.mainDspSyncBadgeTargets.forEach((btn) => {
+      btn.setAttribute("aria-pressed", synced ? "true" : "false")
+      btn.className = synced
+        ? "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#0f2422] border-[#14b8a6]/70 text-[#2dd4bf] font-semibold"
+        : "h-5 px-1.5 rounded-xs border cursor-pointer transition-colors bg-[#141312] border-[#262320] text-[#71717a]"
+    })
+  }
+
+  syncMasterDspControlsUi() {
+    const active = this.masterBus?.getActiveMasterOutState() || {
+      masterGainDb: Number(this.project?.master_volume_db || 0),
+      dsp: { ...DEFAULT_MAIN_DSP }
+    }
+    const db = Number(active.masterGainDb || 0)
+    if (this.hasMasterVolumeInputTarget) this.masterVolumeInputTarget.value = String(db)
+    if (this.hasMasterVolumeDisplayTarget) {
+      this.masterVolumeDisplayTarget.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`
+    }
+    this.masterDspInputTargets.forEach((input) => {
+      const param = input.dataset.dspParam
+      if (param && active.dsp && param in active.dsp) {
+        input.value = String(active.dsp[param])
+      }
+    })
+  }
+
+  changeMasterDspParam(event) {
+    const param = event.currentTarget?.dataset?.dspParam
+    const val = parseFloat(event.currentTarget?.value)
+    if (!param || Number.isNaN(val)) return
+
+    const syncedToProject = Boolean(this.masterBus?.isSyncedToProjectMasterOut())
+    const updatedDsp = this.masterBus?.setMainDspParams(
+      { [param]: val },
+      { origin: "studio", broadcast: true, target: syncedToProject ? "project" : "local" }
+    )
+    this.syncMasterDspControlsUi()
+
+    if (syncedToProject) {
+      const cleanDsp = sanitizeMainDspConfig(updatedDsp || { [param]: val })
+      this.project.settings = { ...(this.project.settings || {}), master_dsp: cleanDsp }
+      this.emitLocalTelemetry({ live_master_dsp: { [param]: cleanDsp[param] } })
+      this.debounce("master_dsp", 180, () => {
+        this.persistProject({ settings_jsonb: { master_dsp: cleanDsp } })
+      })
+    }
   }
 
   syncMasterAudioSyncButtonUi() {
@@ -424,12 +595,21 @@ export default class extends Controller {
     if (!evt) return
     if (evt.type === "sync-state") {
       this.masterAudioSyncValue = Boolean(evt.syncEnabled)
+      if (typeof evt.mainDspSynced === "boolean") {
+        this.masterDspSyncValue = evt.mainDspSynced
+      }
       this.syncMasterAudioSyncButtonUi()
       this.syncMasterBusSourceButtons()
+      this.syncMainDspSyncUi()
+      this.syncMasterDspControlsUi()
       return
     }
     if (evt.type === "source-state") {
       this.syncMasterBusSourceButtons()
+      return
+    }
+    if (evt.type === "master-dsp-state") {
+      this.syncMasterDspControlsUi()
       return
     }
     if (!this.masterAudioSyncValue) return
@@ -441,11 +621,7 @@ export default class extends Controller {
         if (this.hasBpmDisplayTarget) this.bpmDisplayTarget.textContent = evt.bpm.toFixed(1)
       }
     } else if (evt.type === "master-volume" && evt.origin !== "studio" && typeof evt.masterGainDb === "number") {
-      this.project.master_volume_db = evt.masterGainDb
-      if (this.hasMasterVolumeInputTarget) this.masterVolumeInputTarget.value = String(evt.masterGainDb)
-      if (this.hasMasterVolumeDisplayTarget) {
-        this.masterVolumeDisplayTarget.textContent = `${evt.masterGainDb >= 0 ? "+" : ""}${evt.masterGainDb.toFixed(1)} dB`
-      }
+      this.syncMasterDspControlsUi()
     }
   }
 
@@ -585,17 +761,17 @@ export default class extends Controller {
     const db = parseFloat(event.currentTarget.value)
     if (Number.isNaN(db)) return
 
-    this.project.master_volume_db = db
-    if (this.hasMasterVolumeDisplayTarget) {
-      this.masterVolumeDisplayTarget.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`
+    const syncedToProject = Boolean(this.masterBus?.isSyncedToProjectMasterOut())
+    this.masterBus?.setMasterGainDb(db, { origin: "studio", broadcast: true, target: syncedToProject ? "project" : "local" })
+    this.syncMasterDspControlsUi()
+
+    if (syncedToProject) {
+      this.project.master_volume_db = db
+      this.emitLocalTelemetry({ live_master_volume: db })
+      this.debounce("master_vol", 180, () => {
+        this.persistProject({ master_volume_db: db })
+      })
     }
-
-    this.masterBus?.setMasterGainDb(db, { origin: "studio", broadcast: true })
-    this.emitLocalTelemetry({ live_master_volume: db })
-
-    this.debounce("master_vol", 180, () => {
-      this.persistProject({ master_volume_db: db })
-    })
   }
 
   updateClockReadout() {
@@ -1527,11 +1703,94 @@ export default class extends Controller {
   }
 
   emitLocalTelemetry(payload) {
+    const mode = normalizePlaybackMode(this.playbackSyncModeValue)
+    const enriched = {
+      ...payload,
+      playback_mode: mode,
+      master_out_synced: Boolean(this.masterAudioSyncValue),
+      main_dsp_synced: Boolean(this.masterDspSyncValue)
+    }
+    if (enriched.transport) {
+      if (!shouldBroadcastTransport(mode)) {
+        delete enriched.transport
+      } else {
+        enriched.transport = {
+          ...enriched.transport,
+          bpm: Number(this.project?.bpm || 124),
+          sent_at_ms: Date.now()
+        }
+      }
+    }
+    if (!this.masterBus?.isSyncedToProjectMasterOut()) {
+      delete enriched.live_master_volume
+      delete enriched.live_master_dsp
+    }
     this.element.dispatchEvent(
       new CustomEvent("crdt:local-telemetry", {
-        detail: payload
+        detail: enriched
       })
     )
+  }
+
+  onMasterSyncState(data) {
+    if (!data) return
+    if (data.master_out && typeof data.master_out === "object") {
+      this.masterBus?.applyProjectMasterOutState(data.master_out, { source: "remote", broadcast: false, notify: false })
+      this.syncMasterDspControlsUi()
+    }
+    if (data.transport && shouldApplyRemoteTransport(this.playbackSyncModeValue)) {
+      this.applyRemoteStudioTransport(data.transport, data.server_time_ms)
+    }
+  }
+
+  onMasterSyncRequest(data) {
+    if (!data?.requester_node_id) return
+    if (!shouldBroadcastTransport(this.playbackSyncModeValue)) return
+    this.element.dispatchEvent(
+      new CustomEvent("crdt:respond-master-sync", {
+        detail: {
+          target_node_id: data.requester_node_id,
+          transport: {
+            playing: this.isPlaying,
+            current_tick: Math.round(this.currentTick),
+            loop_enabled: this.loopEnabled,
+            bpm: Number(this.project?.bpm || 124),
+            sent_at_ms: Date.now()
+          }
+        }
+      })
+    )
+  }
+
+  applyRemoteStudioTransport(transport, fallbackTimeMs = 0) {
+    if (!transport || typeof transport !== "object") return
+    if (typeof transport.playing === "boolean" && transport.playing !== this.isPlaying) {
+      this.isPlaying = transport.playing
+      this.lastFrameTime = performance.now()
+      if (this.hasPlayButtonTarget) {
+        this.playButtonTarget.textContent = this.isPlaying ? "⏸ Pause" : "▶ Play"
+        this.playButtonTarget.setAttribute("aria-pressed", this.isPlaying ? "true" : "false")
+      }
+    }
+    if (typeof transport.loop_enabled === "boolean") {
+      this.loopEnabled = transport.loop_enabled
+      if (this.hasLoopButtonTarget) {
+        this.loopButtonTarget.setAttribute("aria-pressed", this.loopEnabled ? "true" : "false")
+      }
+    }
+    if (typeof transport.current_tick === "number") {
+      this.currentTick = computeSyncedTick({
+        currentTick: transport.current_tick,
+        playing: Boolean(transport.playing),
+        bpm: Number(transport.bpm) || Number(this.project?.bpm || 124),
+        ppqn: this.ppqn,
+        totalTicks: this.totalTicks,
+        sentAtMs: Number(transport.sent_at_ms) || Number(fallbackTimeMs) || 0,
+        nowMs: Date.now(),
+        loopEnabled: this.loopEnabled
+      })
+      this.updateClockReadout()
+    }
   }
 
   onRemoteTelemetry(data) {
@@ -1555,30 +1814,22 @@ export default class extends Controller {
       }
     }
 
-    if (typeof data.live_master_volume === "number") {
-      this.project.master_volume_db = data.live_master_volume
-      this.syncProjectDOMControls()
+    if (typeof data.live_master_volume === "number" || (data.live_master_dsp && typeof data.live_master_dsp === "object")) {
+      this.masterBus?.applyProjectMasterOutState(
+        {
+          ...(typeof data.live_master_volume === "number" ? { master_volume_db: data.live_master_volume } : {}),
+          ...(data.live_master_dsp ? { master_dsp: data.live_master_dsp } : {})
+        },
+        { source: "remote", broadcast: false, notify: false }
+      )
+      if (typeof data.live_master_volume === "number") {
+        this.project.master_volume_db = data.live_master_volume
+      }
+      this.syncMasterDspControlsUi()
     }
 
-    if (data.transport && typeof data.transport === "object") {
-      if (typeof data.transport.playing === "boolean" && data.transport.playing !== this.isPlaying) {
-        this.isPlaying = data.transport.playing
-        this.lastFrameTime = performance.now()
-        if (this.hasPlayButtonTarget) {
-          this.playButtonTarget.textContent = this.isPlaying ? "⏸ Pause" : "▶ Play"
-          this.playButtonTarget.setAttribute("aria-pressed", this.isPlaying ? "true" : "false")
-        }
-      }
-      if (typeof data.transport.loop_enabled === "boolean") {
-        this.loopEnabled = data.transport.loop_enabled
-        if (this.hasLoopButtonTarget) {
-          this.loopButtonTarget.setAttribute("aria-pressed", this.loopEnabled ? "true" : "false")
-        }
-      }
-      if (typeof data.transport.current_tick === "number") {
-        this.currentTick = Math.max(0, Math.min(this.totalTicks, data.transport.current_tick))
-        this.updateClockReadout()
-      }
+    if (data.transport && typeof data.transport === "object" && shouldApplyRemoteTransport(this.playbackSyncModeValue)) {
+      this.applyRemoteStudioTransport(data.transport, data.timestamp_ms)
     }
 
     if (data.dj_state && typeof data.dj_state === "object") {
@@ -1617,7 +1868,15 @@ export default class extends Controller {
           HybridLogicalClock.recordFieldWatermark(this.project, field, hlc, actor)
         }
       })
+      this.masterBus?.applyProjectMasterOutState(
+        {
+          ...(typeof this.project.master_volume_db === "number" ? { master_volume_db: this.project.master_volume_db } : {}),
+          ...(this.project.settings_jsonb?.master_dsp ? { master_dsp: this.project.settings_jsonb.master_dsp } : {})
+        },
+        { source: "remote", broadcast: false, notify: false }
+      )
       this.syncProjectDOMControls()
+      this.syncMasterDspControlsUi()
     } else if (entityType === "Track") {
       if (action === "create" && serialized) {
         const exists = (this.project.tracks || []).some((t) => t.uuid === serialized.uuid || t.id === serialized.id)
