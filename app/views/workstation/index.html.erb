@@ -103,7 +103,7 @@
           <%= render "workstation/track_list", tracks: @tracks, ui_state: ui_state %>
 
           <%# Sub-Column 2B: Multi-Backend DAW Timeline Canvas %>
-          <%= render "workstation/timeline_canvas", tracks: @tracks, transport: @transport, timeline_config: @timeline_config, ui_state: ui_state %>
+          <%= render "workstation/timeline_canvas", project: @project, tracks: @tracks, transport: @transport, timeline_config: @timeline_config, ui_state: ui_state %>
         </div>
 
         <%# IDEAS MODE: Session / Clip Launcher Matrix (Toggled via Ideas pill in Zone C) %>

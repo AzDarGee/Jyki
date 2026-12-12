@@ -690,6 +690,16 @@ export default class extends Controller {
     this.ensureRootUrlLocked()
   }
 
+  currentTransportPlayheadBar({ startingPlayback = false } = {}) {
+    if (!this.hasTimelineCanvasTarget) return 1.0
+    const dataset = this.timelineCanvasTarget.dataset
+    const raw = startingPlayback
+      ? (dataset.editCursorBar ?? dataset.playheadBar)
+      : (dataset.playheadBar ?? dataset.editCursorBar)
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed >= 1.0 ? Number(parsed.toFixed(4)) : 1.0
+  }
+
   // ZONE C: Transport Play / Stop / Record
   togglePlay(_event, { remote = false } = {}) {
     this.playingValue = !this.playingValue
@@ -707,10 +717,15 @@ export default class extends Controller {
     }
 
     if (!remote) {
+      const playheadBar = this.currentTransportPlayheadBar({ startingPlayback: this.playingValue })
       this.masterBus?.broadcastTransport(this.playingValue, { origin: "workstation" })
       this.emitCrdtTelemetry({
         immediate: true,
-        transport: { playing: this.playingValue, recording: this.recordingValue }
+        transport: {
+          playing: this.playingValue,
+          recording: this.recordingValue,
+          playhead_bar: playheadBar
+        }
       })
     }
   }
@@ -754,7 +769,11 @@ export default class extends Controller {
     if (!remote) {
       this.emitCrdtTelemetry({
         immediate: true,
-        transport: { playing: this.playingValue, recording: this.recordingValue }
+        transport: {
+          playing: this.playingValue,
+          recording: this.recordingValue,
+          playhead_bar: this.currentTransportPlayheadBar({ startingPlayback: this.playingValue })
+        }
       })
     }
   }
@@ -793,7 +812,11 @@ export default class extends Controller {
     this.syncTransportUi()
     this.emitCrdtTelemetry({
       immediate: true,
-      transport: { playing: this.playingValue, recording: this.recordingValue }
+      transport: {
+        playing: this.playingValue,
+        recording: this.recordingValue,
+        playhead_bar: this.currentTransportPlayheadBar()
+      }
     })
   }
 
@@ -2015,10 +2038,12 @@ export default class extends Controller {
 
   onRemoteCrdtTelemetry(data) {
     if (!data || !data.transport) return
-    const { playing, recording } = data.transport
+    const { playing, recording, playhead_bar: playheadBar } = data.transport
+    let playingChanged = false
     let changed = false
     if (typeof playing === "boolean" && playing !== this.playingValue) {
       this.playingValue = playing
+      playingChanged = true
       changed = true
     }
     if (typeof recording === "boolean" && recording !== this.recordingValue) {
@@ -2028,6 +2053,9 @@ export default class extends Controller {
     if (changed) {
       this.syncTransportUi()
       if (this.hasTimelineCanvasTarget) {
+        if (playingChanged && typeof playheadBar === "number" && Number.isFinite(playheadBar)) {
+          this.timelineCanvasTarget.dataset.dawTimelineRemotePlayheadBar = String(playheadBar)
+        }
         this.timelineCanvasTarget.dataset.dawTimelinePlayingValue = String(this.playingValue)
       }
       if (this.hasDjWorkspaceTarget) {

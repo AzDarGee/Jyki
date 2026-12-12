@@ -191,7 +191,7 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     assert_equal "Drop", config_json["markers"].second["label"]
     assert_equal 134, canvas["data-daw-timeline-bpm-value"].to_i
 
-    # Another signed-in collaborator must NOT receive the original owner's private SoundLibraryItem blob URL
+    # Another signed-in collaborator receives the playable blob URL on the timeline while ownership stays with the uploader
     other_user = User.create!(
       username: "other_producer",
       email: "other_producer@example.com",
@@ -205,10 +205,12 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
 
     get workstation_url
     assert_response :success
+    assert_select "#sound_library_item_#{sound_item.id}", count: 0
+    assert_equal @user.id, sound_item.reload.user_id
     other_canvas = css_select("#jaku-daw-timeline-canvas").first
     other_tracks = JSON.parse(other_canvas["data-daw-timeline-tracks-value"])
     other_clip = other_tracks.find { |t| t["id"] == target_track.id }["clips"].first
-    assert_nil other_clip["url"]
+    assert_match(%r{\A/rails/active_storage/blobs/}, other_clip["url"])
   end
 
   test "timeline updates write per-field CRDT HLC watermarks and reject stale concurrent overwrites" do
@@ -352,5 +354,100 @@ class WorkstationTimelineTest < ActionDispatch::IntegrationTest
     get studio_url
     assert_response :success
     assert_select "button[data-studio-target='masterAudioSyncButton']"
+  end
+
+  test "loads owner uploaded sound elements on collaborator timeline while keeping ownership with uploader" do
+    collaborator = User.create!(
+      username: "collab_listener",
+      email: "collab_listener@example.com",
+      password: "password123",
+      password_confirmation: "password123",
+      confirmed_at: Time.current
+    )
+
+    sign_in @user
+    get workstation_url
+    assert_response :success
+
+    project = Project.find_by!(name: WorkstationController::WORKSTATION_PROJECT_NAME)
+    track = project.tracks.order(:position, :id).first
+
+    sound_item = @user.sound_library_items.new(project: project)
+    sound_item.file.attach(
+      io: StringIO.new("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00"),
+      filename: "owner_sitar_riff.wav",
+      content_type: "audio/wav"
+    )
+    sound_item.save!
+
+    patch workstation_timeline_url, params: {
+      timeline: {
+        tracks: [
+          {
+            id: track.id,
+            clips: [
+              {
+                id: "clip_shared_sitar",
+                title: "owner_sitar_riff.wav",
+                kind: "audio",
+                start_bar: 2.0,
+                length_bars: 4.0,
+                sound_library_item_id: sound_item.id
+              }
+            ]
+          }
+        ]
+      }
+    }, as: :json
+    assert_response :success
+
+    ProjectCollaborator.create!(
+      project_slug: project.acl_slug,
+      username: collaborator.username,
+      email: collaborator.email,
+      role: "EDITOR"
+    )
+
+    sign_out @user
+    sign_in collaborator
+
+    get workstation_url(project_uuid: project.uuid)
+    assert_response :success
+
+    # Collaborator does not own the file in their Sound Browser
+    assert_select "#sound_library_item_#{sound_item.id}", count: 0
+    assert_equal @user.id, sound_item.reload.user_id
+
+    # Collaborator cannot delete the owner's sound library item
+    assert_no_difference "SoundLibraryItem.count" do
+      delete workstation_sound_library_item_url(sound_item)
+      assert_response :not_found
+    end
+
+    # Collaborator's timeline canvas receives the clip with a playable blob URL
+    get workstation_url(project_uuid: project.uuid)
+    assert_response :success
+
+    canvas = css_select("canvas#jaku-daw-timeline-canvas").first
+    tracks_json = JSON.parse(canvas["data-daw-timeline-tracks-value"])
+    rendered_track = tracks_json.find { |t| t["id"] == track.id }
+    rendered_clip = rendered_track["clips"].find { |c| c["id"] == "clip_shared_sitar" }
+
+    assert_not_nil rendered_clip
+    assert_equal sound_item.id, rendered_clip["sound_library_item_id"]
+    assert_match %r{\A/rails/active_storage/blobs/}, rendered_clip["url"].to_s
+
+    # The resolved blob URL is actually fetchable/playable by the collaborator
+    get rendered_clip["url"]
+    assert_includes [ 200, 302 ], response.status
+
+    # Hydration payloads (for collaborator and broadcast user: nil) also resolve the clip URL
+    collab_hydration = WorkstationController.build_hydration_payload(project.reload, user: collaborator)
+    collab_clip = collab_hydration[:tracks].find { |t| t[:id] == track.id }[:clips].find { |c| c[:id] == "clip_shared_sitar" }
+    assert_match %r{\A/rails/active_storage/blobs/}, collab_clip[:url].to_s
+
+    broadcast_hydration = WorkstationController.build_hydration_payload(project.reload, user: nil)
+    broadcast_clip = broadcast_hydration[:tracks].find { |t| t[:id] == track.id }[:clips].find { |c| c[:id] == "clip_shared_sitar" }
+    assert_match %r{\A/rails/active_storage/blobs/}, broadcast_clip[:url].to_s
   end
 end

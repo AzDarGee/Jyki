@@ -37,6 +37,7 @@ const MARKER_PALETTE = [ "#f59e0b", "#14b8a6", "#ea580c", "#a855f7", "#38bdf8", 
 // Full-Featured Multi-Backend DAW Timeline Controller (WebGPU WGSL / WebGL2 GLSL3 / Canvas2D)
 export default class extends Controller {
   static values = {
+    projectUuid: { type: String, default: "" },
     renderer: { type: String, default: "webgpu" },
     zoom: { type: Number, default: 100 },
     autoLanes: { type: Boolean, default: true },
@@ -541,6 +542,68 @@ export default class extends Controller {
   }
 
   // Stimulus Value Observers
+  projectUuidValueChanged(value, previousValue) {
+    if (!this.isReady) return
+    if (!previousValue || !value || value === previousValue) return
+    this.reloadProjectState()
+  }
+
+  reloadProjectState() {
+    this.isReloadingProject = true
+    try {
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer)
+        this.persistTimer = null
+      }
+      this.audioEngine?.stopAllPlayback()
+      this.activeRecording = null
+      this.interaction = null
+      this.marqueeRect = null
+      this.razorPreview = null
+      this.dropPreview = null
+      this.tooltip = null
+      this.playheadBar = 1.0
+      this.prevPlayheadBar = 1.0
+      this.editCursorBar = 1.0
+      this.scrollX = 0
+      this.scrollY = 0
+      this.selectedClipIds = new Set()
+      this.clipSelection = null
+      this.selectedMarkerId = null
+      this.hoveredClipId = null
+      this.hoveredClipRange = null
+      this.hoveredMarkerId = null
+      this.hoveredMarkerDeleteId = null
+      this.editingMarkerId = null
+      this.hoveredNode = null
+      this.undoStack = []
+      this.redoStack = []
+      this.remotePeers = new Map()
+      this.crdtHost = this.element.closest("[data-controller*='crdt-sync']")
+      this.clientNodeId = this.crdtHost?.dataset?.crdtNodeId || null
+
+      this.applyConfigValue()
+      this.tracks = this.buildInitialTracks()
+      if (this.tracks.length > 0) {
+        this.selectedTrackId = this.tracks[0].id
+        this.selectedTrackIds = new Set([ Number(this.tracks[0].id) ])
+      } else {
+        this.selectedTrackId = null
+        this.selectedTrackIds = new Set()
+      }
+      this.captureSyncedBaseline()
+      this.hydrateRemoteClipAssets()
+      this.resizeAndRender()
+      this.syncScrollerGeometry()
+      this.emitPlayheadPosition()
+      this.emitCursorPosition()
+      this.emitHistoryState()
+      this.updateClipInspector()
+    } finally {
+      this.isReloadingProject = false
+    }
+  }
+
   rendererValueChanged() {
     if (!this.isReady) return
     this.resizeSurfaces()
@@ -574,12 +637,27 @@ export default class extends Controller {
 
   playingValueChanged() {
     this.lastTickTime = performance.now()
+    const remotePlayheadRaw = this.element.dataset.dawTimelineRemotePlayheadBar
+    const hasRemotePlayhead = remotePlayheadRaw !== undefined
+    const remotePlayheadBar = hasRemotePlayhead ? Math.max(1.0, Number(remotePlayheadRaw) || 1.0) : null
+    if (hasRemotePlayhead) {
+      delete this.element.dataset.dawTimelineRemotePlayheadBar
+    }
+
     if (!this.playingValue) {
       this.audioEngine.stopAllPlayback()
+      if (this.isReady && remotePlayheadBar !== null) {
+        this.playheadBar = Number(remotePlayheadBar.toFixed(4))
+        this.prevPlayheadBar = this.playheadBar
+        this.ensureHorizonForBar(this.playheadBar)
+        this.emitPlayheadPosition()
+        this.renderFrame()
+      }
     } else {
       if (this.isReady && this.activeRecording === null) {
-        this.playheadBar = this.editCursorBar
-        this.prevPlayheadBar = this.editCursorBar
+        const startBar = remotePlayheadBar !== null ? Number(remotePlayheadBar.toFixed(4)) : this.editCursorBar
+        this.playheadBar = startBar
+        this.prevPlayheadBar = startBar
         this.ensureHorizonForBar(this.playheadBar)
         if (this.followPlayhead) this.ensurePlayheadVisible()
         this.emitPlayheadPosition()
@@ -590,7 +668,7 @@ export default class extends Controller {
   }
 
   bpmValueChanged() {
-    if (!this.isReady) return
+    if (!this.isReady || this.isReloadingProject) return
     if (this.element.dataset.dawTimelineRemoteBpm === "true") {
       delete this.element.dataset.dawTimelineRemoteBpm
       this.lastSyncedSnapshot.project.bpm = this.bpmValue
@@ -3539,8 +3617,13 @@ export default class extends Controller {
       })
       this.renderFrame()
     }
-    if (data.transport && typeof data.transport.playhead_bar === "number") {
-      this.setPlayheadBar(data.transport.playhead_bar)
+    if (data.transport && typeof data.transport.playhead_bar === "number" && Number.isFinite(data.transport.playhead_bar)) {
+      const remoteBar = Math.max(1.0, Number(data.transport.playhead_bar) || 1.0)
+      if (typeof data.transport.playing === "boolean" && data.transport.playing !== this.playingValue) {
+        this.element.dataset.dawTimelineRemotePlayheadBar = String(remoteBar)
+      }
+      this.setPlayheadBar(remoteBar, { autoScroll: this.followPlayhead })
+      this.prevPlayheadBar = this.playheadBar
     }
   }
 

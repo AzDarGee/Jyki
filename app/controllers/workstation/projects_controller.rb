@@ -105,7 +105,14 @@ module Workstation
           }
         end
         format.html { redirect_to root_path, status: :see_other }
-        format.turbo_stream { redirect_to root_path, status: :see_other }
+        format.turbo_stream do
+          load_workstation_state
+          render turbo_stream: turbo_stream.replace(
+            "jaku_workstation",
+            template: "workstation/index",
+            layout: false
+          )
+        end
       end
     end
 
@@ -147,7 +154,14 @@ module Workstation
       respond_to do |format|
         format.json { render json: { ok: true, deleted_id: @project.id, active_project_uuid: session[:active_workstation_project_uuid] } }
         format.html { redirect_to root_path, status: :see_other }
-        format.turbo_stream { redirect_to root_path, status: :see_other }
+        format.turbo_stream do
+          load_workstation_state
+          render turbo_stream: turbo_stream.replace(
+            "jaku_workstation",
+            template: "workstation/index",
+            layout: false
+          )
+        end
       end
     end
 

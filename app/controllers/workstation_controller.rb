@@ -703,9 +703,28 @@ class WorkstationController < ApplicationController
     }
   end
 
+  def self.resolve_sound_items_by_id(tracks, base_items_by_id: {})
+    referenced_ids = tracks.flat_map do |db_track|
+      Array(db_track.input_routing_jsonb&.dig("clips")).filter_map do |clip|
+        next unless clip.respond_to?(:[])
+
+        id = (clip["sound_library_item_id"] || clip[:sound_library_item_id]).to_i
+        id if id > 0
+      end
+    end.uniq
+
+    missing_ids = referenced_ids - base_items_by_id.keys
+    return base_items_by_id if missing_ids.empty?
+
+    extra_items = SoundLibraryItem.with_attached_file.where(id: missing_ids).index_by(&:id)
+    base_items_by_id.merge(extra_items)
+  end
+
   def self.build_hydration_payload(project, user: nil)
-    sound_items_by_id = user.present? ? user.sound_library_items.recent_first.to_a.index_by(&:id) : {}
-    tracks = project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|
+    base_sound_items_by_id = user.present? ? user.sound_library_items.recent_first.to_a.index_by(&:id) : {}
+    project_tracks = project.tracks.order(:position, :id).to_a
+    sound_items_by_id = resolve_sound_items_by_id(project_tracks, base_items_by_id: base_sound_items_by_id)
+    tracks = project_tracks.each_with_index.map do |db_track, idx|
       build_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: sound_items_by_id)
     end
     stored_timeline = project.settings_jsonb&.dig("timeline") || {}

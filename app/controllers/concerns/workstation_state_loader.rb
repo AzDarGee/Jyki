@@ -54,8 +54,13 @@ module WorkstationStateLoader
 
       @tracks =
         if @project_access_granted
-          @project.tracks.order(:position, :id).each_with_index.map do |db_track, idx|
-            build_workstation_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: sound_items_by_id)
+          project_tracks = @project.tracks.order(:position, :id).to_a
+          resolved_sound_items_by_id = WorkstationController.resolve_sound_items_by_id(
+            project_tracks,
+            base_items_by_id: sound_items_by_id
+          )
+          project_tracks.each_with_index.map do |db_track, idx|
+            build_workstation_track_hash(db_track, idx + 1, selected: idx.zero?, sound_items_by_id: resolved_sound_items_by_id)
           end
         else
           []

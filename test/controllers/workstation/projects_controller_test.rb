@@ -199,4 +199,52 @@ class Workstation::ProjectsControllerTest < ActionDispatch::IntegrationTest
       end
     end
   end
+
+  test "turbo_stream switch reloads workstation in place and updates daw timeline for the selected project" do
+    sign_in @owner
+
+    post workstation_projects_url,
+         params: { project: { name: "Album Session", project_type: "album", bpm: 118, seed_starter_tracks: "1" } },
+         as: :json
+    assert_response :created
+    album = Project.find(JSON.parse(response.body).dig("project", "id"))
+
+    post workstation_projects_url,
+         params: { project: { name: "Ringtone Session", project_type: "ringtone", bpm: 132, seed_starter_tracks: "1" } },
+         as: :json
+    assert_response :created
+    ringtone = Project.find(JSON.parse(response.body).dig("project", "id"))
+
+    # Switch back to Album via turbo_stream
+    post switch_workstation_project_url(album), as: :turbo_stream
+    assert_response :success
+    assert_equal "text/vnd.turbo-stream.html", response.media_type
+
+    assert_select "turbo-stream[action='replace'][target='jaku_workstation']" do
+      assert_select "turbo-frame#jaku_workstation[data-workstation-project-uuid-value='#{album.uuid}'][data-workstation-bpm-value='118']"
+      assert_select "[data-zone='header']", /Album Session/
+      assert_select "#track_headers_list", /01\. Lead Vocals/
+      assert_select "canvas#jaku-daw-timeline-canvas[data-daw-timeline-project-uuid-value='#{album.uuid}'][data-daw-timeline-bpm-value='118']" do |canvases|
+        tracks_json = JSON.parse(canvases.first["data-daw-timeline-tracks-value"])
+        config_json = JSON.parse(canvases.first["data-daw-timeline-config-value"])
+        assert_includes tracks_json.map { |t| t["name"] }, "01. Lead Vocals"
+        assert_equal 64, config_json["total_bars"]
+      end
+    end
+
+    # Switch to Ringtone via turbo_stream and verify timeline updates to ringtone's tracks & config
+    post switch_workstation_project_url(ringtone), as: :turbo_stream
+    assert_response :success
+    assert_equal "text/vnd.turbo-stream.html", response.media_type
+
+    assert_select "turbo-stream[action='replace'][target='jaku_workstation']" do
+      assert_select "turbo-frame#jaku_workstation[data-workstation-project-uuid-value='#{ringtone.uuid}'][data-workstation-bpm-value='132']"
+      assert_select "canvas#jaku-daw-timeline-canvas[data-daw-timeline-project-uuid-value='#{ringtone.uuid}'][data-daw-timeline-bpm-value='132']" do |canvases|
+        tracks_json = JSON.parse(canvases.first["data-daw-timeline-tracks-value"])
+        config_json = JSON.parse(canvases.first["data-daw-timeline-config-value"])
+        assert_includes tracks_json.map { |t| t["name"] }, "01. Signature Chime"
+        assert_equal 16, config_json["total_bars"]
+      end
+    end
+  end
 end

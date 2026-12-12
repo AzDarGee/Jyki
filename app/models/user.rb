@@ -56,7 +56,7 @@ class User < ApplicationRecord
 
   attr_accessor :login
 
-  has_many :projects, dependent: :nullify, inverse_of: :user
+  has_many :projects, dependent: :destroy, inverse_of: :user
   has_many :sound_library_items, dependent: :destroy, inverse_of: :user
 
   def accessible_projects
